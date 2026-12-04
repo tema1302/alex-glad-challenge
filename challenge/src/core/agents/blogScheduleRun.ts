@@ -91,6 +91,7 @@ export function createBlogScheduleRunner(
     runId: number,
     profile: ProfileManager | null,
     blog: BlogRow,
+    startedAt: string | null,
   ): Promise<ScheduleRunOutcome> {
     let postId: number | null = null;
     try {
@@ -105,6 +106,10 @@ export function createBlogScheduleRunner(
         opts.blogDb.insertPost(v.content, null, null, blog.id, topic, v.variant),
       );
       postId = ids[0] ?? null;
+      // Сохраняем сразу: crash после вставки/публикации не должен приводить к
+      // генерации второго поста на retry — runner увидит post_id и опубликует
+      // существующий черновик.
+      if (postId !== null) opts.store.setRunPost(runId, postId);
 
       const rule = opts.getRule(blog.id);
       let published = false;
@@ -118,7 +123,7 @@ export function createBlogScheduleRunner(
       const message = `Создано вариантов: ${ids.length}${
         published ? '; первый опубликован в TG' : ' (черновики)'
       }`;
-      opts.store.finish(runId, 'success', postId, message, now());
+      opts.store.finish(runId, 'success', postId, message, now(), startedAt);
       return {
         kind: 'weekly',
         scheduleId: slot.schedule.id,
@@ -130,7 +135,7 @@ export function createBlogScheduleRunner(
       };
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
-      opts.store.finish(runId, 'error', postId, message, now());
+      opts.store.finish(runId, 'error', postId, message, now(), startedAt);
       return {
         kind: 'weekly',
         scheduleId: slot.schedule.id,
@@ -153,6 +158,7 @@ export function createBlogScheduleRunner(
     runId: number,
     postId: number,
     blog: BlogRow,
+    startedAt: string | null,
   ): Promise<ScheduleRunOutcome> {
     try {
       const post = opts.blogDb.getPost(postId);
@@ -168,7 +174,7 @@ export function createBlogScheduleRunner(
       const message = published
         ? 'Ранее созданный вариант опубликован в TG'
         : 'Черновик уже создан (без автопубликации)';
-      opts.store.finish(runId, 'success', post.id, message, now());
+      opts.store.finish(runId, 'success', post.id, message, now(), startedAt);
       return {
         kind: 'weekly',
         scheduleId: slot.schedule.id,
@@ -180,7 +186,7 @@ export function createBlogScheduleRunner(
       };
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
-      opts.store.finish(runId, 'error', postId, message, now());
+      opts.store.finish(runId, 'error', postId, message, now(), startedAt);
       return {
         kind: 'weekly',
         scheduleId: slot.schedule.id,
@@ -198,6 +204,7 @@ export function createBlogScheduleRunner(
     runId: number,
     profile: ProfileManager | null,
     blog: BlogRow,
+    startedAt: string | null,
   ): Promise<ScheduleRunOutcome> {
     let postId: number | null = null;
     try {
@@ -212,6 +219,7 @@ export function createBlogScheduleRunner(
         opts.blogDb.insertPost(v.content, null, null, blog.id, slot.oneOff.topic, v.variant),
       );
       postId = ids[0] ?? null;
+      if (postId !== null) opts.store.setOneOffPost(runId, postId);
 
       let published = false;
       if (slot.oneOff.auto_publish === 1) {
@@ -224,7 +232,7 @@ export function createBlogScheduleRunner(
       const message = `Создано вариантов: ${ids.length}${
         published ? '; первый опубликован в TG' : ' (черновики)'
       }`;
-      opts.store.finishOneOff(runId, 'success', postId, message, now());
+      opts.store.finishOneOff(runId, 'success', postId, message, now(), startedAt);
       return {
         kind: 'oneoff',
         scheduleId: 0,
@@ -237,7 +245,7 @@ export function createBlogScheduleRunner(
       };
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
-      opts.store.finishOneOff(runId, 'error', postId, message, now());
+      opts.store.finishOneOff(runId, 'error', postId, message, now(), startedAt);
       return {
         kind: 'oneoff',
         scheduleId: 0,
@@ -256,6 +264,7 @@ export function createBlogScheduleRunner(
     runId: number,
     postId: number,
     blog: BlogRow,
+    startedAt: string | null,
   ): Promise<ScheduleRunOutcome> {
     try {
       const post = opts.blogDb.getPost(postId);
@@ -270,7 +279,7 @@ export function createBlogScheduleRunner(
       const message = published
         ? 'Ранее созданный вариант опубликован в TG'
         : 'Черновик уже создан (без автопубликации)';
-      opts.store.finishOneOff(runId, 'success', post.id, message, now());
+      opts.store.finishOneOff(runId, 'success', post.id, message, now(), startedAt);
       return {
         kind: 'oneoff',
         scheduleId: 0,
@@ -283,7 +292,7 @@ export function createBlogScheduleRunner(
       };
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
-      opts.store.finishOneOff(runId, 'error', postId, message, now());
+      opts.store.finishOneOff(runId, 'error', postId, message, now(), startedAt);
       return {
         kind: 'oneoff',
         scheduleId: 0,
@@ -300,14 +309,17 @@ export function createBlogScheduleRunner(
   async function processOneOffSlot(slot: OneOffSlot): Promise<ScheduleRunOutcome | null> {
     const runId = opts.store.claimOneOff(slot, now());
     if (runId === null) return null;
+    // Токен попытки: старый воркер после lease-перехвата не перезапишет статус.
+    const claimed = opts.store.getOneOffRun(runId);
+    const startedAt = claimed?.started_at ?? null;
     // Не теряем уже созданный черновик, если блог исчез/ушёл в архив между
     // попытками: иначе следующая попытка сгенерирует дубль.
-    const previousPostId = opts.store.getOneOffRun(runId)?.post_id ?? null;
+    const previousPostId = claimed?.post_id ?? null;
 
     const blog = opts.blogDb.getBlog(slot.blogId);
     if (!blog) {
       const message = `Блог ${slot.blogId} не найден`;
-      opts.store.finishOneOff(runId, 'error', previousPostId, message, now());
+      opts.store.finishOneOff(runId, 'error', previousPostId, message, now(), startedAt);
       return {
         kind: 'oneoff',
         scheduleId: 0,
@@ -321,7 +333,7 @@ export function createBlogScheduleRunner(
     }
     if (blog.archived_at) {
       const message = `Блог «${blog.name}» в архиве — слот пропущен`;
-      opts.store.finishOneOff(runId, 'error', previousPostId, message, now());
+      opts.store.finishOneOff(runId, 'error', previousPostId, message, now(), startedAt);
       return {
         kind: 'oneoff',
         scheduleId: 0,
@@ -334,13 +346,12 @@ export function createBlogScheduleRunner(
       };
     }
 
-    const claimed = opts.store.getOneOffRun(runId);
     if (claimed?.post_id != null && opts.blogDb.getPost(claimed.post_id)) {
-      return retryExistingOneOff(slot, runId, claimed.post_id, blog);
+      return retryExistingOneOff(slot, runId, claimed.post_id, blog, startedAt);
     }
 
     const profile = loadBlogProfile(opts.profileDir, blog);
-    return runOneOffSlot(slot, runId, profile, blog);
+    return runOneOffSlot(slot, runId, profile, blog, startedAt);
   }
 
   return {
@@ -350,11 +361,13 @@ export function createBlogScheduleRunner(
       for (const slot of slots) {
         const runId = opts.store.claim(slot, now());
         if (runId === null) continue;
+        const claimed = opts.store.getRun(runId);
+        const startedAt = claimed?.started_at ?? null;
 
         const blog = opts.blogDb.getBlog(slot.blogId);
         if (!blog) {
           const message = `Блог ${slot.blogId} не найден`;
-          opts.store.finish(runId, 'error', null, message, now());
+          opts.store.finish(runId, 'error', null, message, now(), startedAt);
           out.push({
             kind: 'weekly',
             scheduleId: slot.schedule.id,
@@ -368,7 +381,7 @@ export function createBlogScheduleRunner(
         }
         if (blog.archived_at) {
           const message = `Блог «${blog.name}» в архиве — слот пропущен`;
-          opts.store.finish(runId, 'error', null, message, now());
+          opts.store.finish(runId, 'error', null, message, now(), startedAt);
           out.push({
             kind: 'weekly',
             scheduleId: slot.schedule.id,
@@ -381,14 +394,13 @@ export function createBlogScheduleRunner(
           continue;
         }
 
-        const claimed = opts.store.getRun(runId);
         if (claimed?.post_id != null && opts.blogDb.getPost(claimed.post_id)) {
-          out.push(await retryExistingPost(slot, runId, claimed.post_id, blog));
+          out.push(await retryExistingPost(slot, runId, claimed.post_id, blog, startedAt));
           continue;
         }
 
         const profile = loadBlogProfile(opts.profileDir, blog);
-        out.push(await runSlot(slot, runId, profile, blog));
+        out.push(await runSlot(slot, runId, profile, blog, startedAt));
       }
       for (const slot of opts.store.dueOneOff(now(), opts.windowMinutes ?? 180)) {
         const result = await processOneOffSlot(slot);

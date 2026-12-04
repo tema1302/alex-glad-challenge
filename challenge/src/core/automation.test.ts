@@ -77,6 +77,59 @@ test('automation: runNow записывает success; ошибка не вал�
   }
 });
 
+test('automation: параллельный runDue не запускает правило дважды', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'auto-'));
+  let calls = 0;
+  const svc = make(
+    dir,
+    () => new Date('2026-10-23T10:00:00Z'),
+    async (id) => {
+      calls++;
+      return { postId: id, message: 'ok' };
+    },
+  );
+  try {
+    svc.upsertRule(1, { enabled: true, intervalMinutes: 60 });
+    const [a, b] = await Promise.all([svc.runDue(), svc.runDue()]);
+    assert.equal(calls, 1, 'ровно один прогон');
+    assert.equal(a.length + b.length, 1);
+  } finally {
+    svc.close();
+    safeRm(dir);
+  }
+});
+
+test('automation: runNow не дублирует уже идущий runDue по тому же блогу', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'auto-'));
+  let calls = 0;
+  let release!: () => void;
+  const svc = make(
+    dir,
+    () => new Date('2026-10-23T10:00:00Z'),
+    async (id) => {
+      calls++;
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return { postId: id, message: 'ok' };
+    },
+  );
+  try {
+    svc.upsertRule(1, { enabled: true, intervalMinutes: 60 });
+    const due = svc.runDue();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const now = await svc.runNow(1);
+    assert.equal(now.status, 'skipped');
+    assert.match(now.message, /уже выполняется/);
+    release();
+    await due;
+    assert.equal(calls, 1);
+  } finally {
+    svc.close();
+    safeRm(dir);
+  }
+});
+
 test('automation: runDue запускает только наступившие правила', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'auto-'));
   let now = new Date('2026-10-23T10:00:00Z');

@@ -174,11 +174,17 @@ export default function BlogPostDetailPage() {
       const resp = await fetch(`/api/blog/posts/${id}/publish`, { method: 'POST' });
       const j = (await resp.json().catch(() => ({}))) as {
         ok?: boolean;
+        deduped?: boolean;
         error?: string;
         messageId?: number;
       };
       if (!resp.ok || !j.ok) throw new Error(j.error ?? `HTTP ${resp.status}`);
-      toast('ok', `Опубликовано в Telegram (message_id=${j.messageId ?? '?'})`);
+      toast(
+        'ok',
+        j.deduped
+          ? 'Этот пост уже опубликован — повторная отправка не выполнялась'
+          : `Опубликовано в Telegram (message_id=${j.messageId ?? '?'})`,
+      );
       // Список показывает TG-статус: снапшот устарел (draft → published).
       clearListSnapshot('/blog/posts');
       void load();

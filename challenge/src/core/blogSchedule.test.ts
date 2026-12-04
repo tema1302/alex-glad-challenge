@@ -9,6 +9,7 @@ import path from 'node:path';
 
 import {
   BlogScheduleStore,
+  LEASE_MINUTES,
   MAX_ATTEMPTS,
   dueOneOffSlots,
   dueScheduleSlots,
@@ -367,6 +368,95 @@ test('blogSchedule: claim идемпотентен, error ретраится н�
     assert.equal(runs.length, 2, 'success-слот + один переиспользуемый error-слот');
     assert.equal(runs[0].attempts, MAX_ATTEMPTS);
     assert.equal(runs[0].status, 'error');
+  } finally {
+    store.close();
+    safeRm(dir);
+  }
+});
+
+test('blogSchedule: зависший running перезапускается только после аренды', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'schedule-'));
+  const store = new BlogScheduleStore(path.join(dir, 'schedule.sqlite'));
+  try {
+    const now = new Date('2026-10-24T07:00:00Z');
+    const [s] = store.replaceForBlog(1, [{ dayOfWeek: 6, timeLocal: '10:00' }]);
+    const slot = slotOf(s);
+    const first = store.claim(slot, now);
+    assert.notEqual(first, null);
+    assert.equal(store.claim(slot, now), null, 'свежий running не трогаем');
+
+    const firstStarted = store.getRun(first!)?.started_at ?? null;
+    const staleAt = new Date(now.getTime() + (LEASE_MINUTES + 1) * 60_000);
+    const reclaimed = store.claim(slot, staleAt);
+    assert.equal(reclaimed, first, 'тот же run переиспользован');
+    assert.equal(store.getRun(first!)?.attempts, 2);
+    const secondStarted = store.getRun(reclaimed!)?.started_at ?? null;
+    assert.equal(
+      store.finish(reclaimed!, 'success', 1, 'stale worker', staleAt, firstStarted),
+      false,
+      'старый воркер не перезаписывает новую попытку',
+    );
+    assert.equal(
+      store.finish(reclaimed!, 'success', 77, 'recovered', staleAt, secondStarted),
+      true,
+    );
+    assert.equal(store.claim(slot, staleAt), null);
+  } finally {
+    store.close();
+    safeRm(dir);
+  }
+});
+
+test('blogSchedule: зависший one-off running перезапускается после аренды', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'schedule-'));
+  const store = new BlogScheduleStore(path.join(dir, 'schedule.sqlite'));
+  try {
+    const now = new Date('2027-01-01T09:00:00Z');
+    const row = store.createOneOff(
+      1,
+      { runDate: '2027-01-07', timeLocal: '10:00', topic: 'Рождество' },
+      now,
+    );
+    const slot = {
+      oneOff: row,
+      blogId: 1,
+      slotKey: `oneoff:${row.id}`,
+      localDate: row.run_date_local,
+    };
+    const first = store.claimOneOff(slot, now);
+    assert.notEqual(first, null);
+    assert.equal(store.claimOneOff(slot, now), null, 'свежий running не трогаем');
+
+    const staleAt = new Date(now.getTime() + (LEASE_MINUTES + 1) * 60_000);
+    const reclaimed = store.claimOneOff(slot, staleAt);
+    assert.equal(reclaimed, first, 'тот же run переиспользован');
+    store.finishOneOff(reclaimed!, 'success', 88, 'recovered', staleAt);
+    assert.equal(store.claimOneOff(slot, staleAt), null);
+  } finally {
+    store.close();
+    safeRm(dir);
+  }
+});
+
+test('blogSchedule: stale running на последней попытке закрывается error, не залипает', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'schedule-'));
+  const store = new BlogScheduleStore(path.join(dir, 'schedule.sqlite'));
+  try {
+    const now = new Date('2026-10-24T07:00:00Z');
+    const [s] = store.replaceForBlog(1, [{ dayOfWeek: 6, timeLocal: '10:00' }]);
+    const slot = slotOf(s);
+    for (let attempt = 1; attempt < MAX_ATTEMPTS; attempt++) {
+      const runId = store.claim(slot, now);
+      assert.notEqual(runId, null);
+      store.finish(runId!, 'error', null, 'boom', now);
+    }
+    const last = store.claim(slot, now);
+    assert.notEqual(last, null, 'последняя попытка занята');
+    const staleAt = new Date(now.getTime() + (LEASE_MINUTES + 1) * 60_000);
+    assert.equal(store.claim(slot, staleAt), null);
+    const row = store.getRun(last!);
+    assert.equal(row?.status, 'error');
+    assert.match(row?.message ?? '', /stale running/);
   } finally {
     store.close();
     safeRm(dir);

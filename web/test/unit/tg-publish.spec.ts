@@ -1,6 +1,7 @@
 // Unit: единый publish-путь publishToTelegram — гейт TG-env, санитайз, карта
 // ошибок Bot API (§7.4), запись outbox (ok/error), tgPublishResponse, rate-limit.
 // core (challenge) мокается: интересует оркестрация, не сам HTTP.
+import { createHash } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -20,7 +21,14 @@ vi.mock('../../lib/server/challenge', async (importOriginal) => {
   };
 });
 
-type Out = { ok: boolean; messageId?: number; error?: string; errorKind?: string; retryAfter?: number };
+type Out = {
+  ok: boolean;
+  messageId?: number;
+  deduped?: boolean;
+  error?: string;
+  errorKind?: string;
+  retryAfter?: number;
+};
 
 let publishToTelegram: (
   text: string,
@@ -36,6 +44,13 @@ let isTelegramConfigured: ReturnType<typeof vi.fn>;
 let getOutboxDb: () => {
   insert: (row: Record<string, unknown>) => number;
   recent: (limit?: number) => Array<{ status?: string; source?: string; message_id?: number | null; blog_post_id?: number | null; text?: string; error?: string | null }>;
+  claimPublish: (
+    key: string,
+    now?: Date,
+    leaseMs?: number,
+    force?: boolean,
+    legacyKey?: string,
+  ) => { state: string; token?: string };
 };
 
 beforeAll(async () => {
@@ -83,8 +98,47 @@ describe('publishToTelegram — happy path', () => {
   });
 
   it('chatId блога пробрасывается пятым аргументом (мульти-блог)', async () => {
-    await publishToTelegram('пост', 'blog', 24, 'HTML', '-100123');
+    await publishToTelegram('пост', 'blog', 25, 'HTML', '-100123');
     expect(publishPost).toHaveBeenCalledWith('пост', 'HTML', '-100123');
+  });
+
+  it('повторная публикация того же post_id → deduped, без второго sendMessage', async () => {
+    const postId = 26;
+    vi.mocked(publishPost).mockClear();
+    const first = await publishToTelegram('пост', 'blog', postId);
+    const second = await publishToTelegram('пост', 'blog', postId);
+    expect(first).toMatchObject({ ok: true, messageId: 7 });
+    expect(second).toMatchObject({ ok: true, deduped: true, messageId: 7 });
+    expect(publishPost).toHaveBeenCalledTimes(1);
+  });
+
+  it('параллельная отправка того же post_id → in-progress 409', async () => {
+    const postId = 27;
+    const hash = createHash('sha256').update('пост').digest('hex').slice(0, 12);
+    getOutboxDb().claimPublish(`blog:${postId}:default:${hash}`);
+    const out = await publishToTelegram('пост', 'blog', postId);
+    expect(out.ok).toBe(false);
+    expect(out.errorKind).toBe('in-progress');
+    expect(tgPublishResponse(out).status).toBe(409);
+  });
+
+  it('правка текста опубликованного поста → новая отправка', async () => {
+    const postId = 29;
+    vi.mocked(publishPost).mockClear();
+    await publishToTelegram('версия 1', 'blog', postId);
+    await publishToTelegram('версия 2', 'blog', postId);
+    expect(publishPost).toHaveBeenCalledTimes(2);
+  });
+
+  it('сетевой таймаут не повторяется автоматически (ambiguous 409)', async () => {
+    const postId = 28;
+    vi.mocked(publishPost).mockResolvedValue({ ok: false, error: 'timeout' });
+    const first = await publishToTelegram('пост', 'blog', postId);
+    expect(first.errorKind).toBe('network');
+    const second = await publishToTelegram('пост', 'blog', postId);
+    expect(second.errorKind).toBe('ambiguous');
+    expect(tgPublishResponse(second).status).toBe(409);
+    expect(publishPost).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -139,7 +193,7 @@ describe('publishToTelegram — карта ошибок (ТЗ §7.4)', () => {
     vi.mocked(publishPost).mockResolvedValue({ ok: false, error: 'fetch failed' });
     const out = await publishToTelegram('x', 'manual');
     expect(out.errorKind).toBe('network');
-    expect(out.error).toContain('недоступен');
+    expect(out.error).toContain('Проверьте канал');
   });
 
   it('неизвестная ошибка проходит через safeMessage (URL режется)', async () => {

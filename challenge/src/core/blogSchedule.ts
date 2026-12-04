@@ -15,6 +15,8 @@ import path from 'node:path';
 
 export const DEFAULT_TIMEZONE = 'Europe/Moscow';
 export const MAX_ATTEMPTS = 3;
+/** Через сколько минут зависший running можно считать упавшим и повторить. */
+export const LEASE_MINUTES = 15;
 /** -1 = наследовать публикацию из правила блога (обратная совместимость). */
 export const AUTO_PUBLISH_INHERIT = -1;
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -627,16 +629,53 @@ export class BlogScheduleStore {
         throw e;
       }
     }
+    if (existing.status === 'running') {
+      const started = Date.parse(existing.started_at);
+      if (Number.isFinite(started) && now.getTime() - started < LEASE_MINUTES * 60_000) {
+        return null;
+      }
+      if (existing.attempts >= MAX_ATTEMPTS) {
+        // Процесс упал на последней попытке: фиксируем error, чтобы слот не
+        // остался вечным running и был виден в истории.
+        this.db
+          .prepare(
+            `UPDATE blog_one_off_runs
+             SET status = 'error', message = 'stale running after crash', finished_at = ?
+             WHERE id = ? AND status = 'running'`,
+          )
+          .run(nowIso, existing.id);
+        return null;
+      }
+      const res = this.db
+        .prepare(
+          `UPDATE blog_one_off_runs
+           SET attempts = attempts + 1, message = '', started_at = ?, finished_at = NULL
+           WHERE id = ? AND status = 'running' AND started_at = ?`,
+        )
+        .run(nowIso, existing.id, existing.started_at);
+      return Number(res.changes) === 1 ? existing.id : null;
+    }
     if (existing.status !== 'error' || existing.attempts >= MAX_ATTEMPTS) return null;
-    this.db
+    const res = this.db
       .prepare(
         `UPDATE blog_one_off_runs
          SET status = 'running', attempts = attempts + 1,
              message = '', started_at = ?, finished_at = NULL
-         WHERE id = ?`,
+         WHERE id = ? AND status = 'error' AND attempts = ?`,
       )
-      .run(nowIso, existing.id);
-    return existing.id;
+      .run(nowIso, existing.id, existing.attempts);
+    return Number(res.changes) === 1 ? existing.id : null;
+  }
+
+  /** Сохранить post_id до публикации: crash-retry переиспользует черновик. */
+  setOneOffPost(runId: number, postId: number): boolean {
+    const res = this.db
+      .prepare(
+        `UPDATE blog_one_off_runs SET post_id = ?
+          WHERE id = ? AND status = 'running'`,
+      )
+      .run(postId, runId);
+    return Number(res.changes) === 1;
   }
 
   getOneOffRun(id: number): BlogOneOffRunRow | null {
@@ -650,14 +689,19 @@ export class BlogScheduleStore {
     postId: number | null,
     message: string,
     now: Date,
-  ): void {
-    this.db
-      .prepare(
-        `UPDATE blog_one_off_runs
+    startedAt?: string | null,
+  ): boolean {
+    const sql = startedAt
+      ? `UPDATE blog_one_off_runs
          SET status = ?, post_id = ?, message = ?, finished_at = ?
-         WHERE id = ?`,
-      )
-      .run(status, postId, message.slice(0, 500), now.toISOString(), runId);
+         WHERE id = ? AND status = 'running' AND started_at = ?`
+      : `UPDATE blog_one_off_runs
+         SET status = ?, post_id = ?, message = ?, finished_at = ?
+         WHERE id = ? AND status = 'running'`;
+    const res = this.db
+      .prepare(sql)
+      .run(status, postId, message.slice(0, 500), now.toISOString(), runId, ...(startedAt ? [startedAt] : []));
+    return Number(res.changes) === 1;
   }
 
   listOneOffRuns(limit = 30, blogId?: number): BlogOneOffRunRow[] {
@@ -695,16 +739,53 @@ export class BlogScheduleStore {
         throw e;
       }
     }
+    if (existing.status === 'running') {
+      const started = Date.parse(existing.started_at);
+      if (Number.isFinite(started) && now.getTime() - started < LEASE_MINUTES * 60_000) {
+        return null;
+      }
+      if (existing.attempts >= MAX_ATTEMPTS) {
+        // Процесс упал на последней попытке: фиксируем error, чтобы слот не
+        // остался вечным running и был виден в истории.
+        this.db
+          .prepare(
+            `UPDATE blog_schedule_runs
+             SET status = 'error', message = 'stale running after crash', finished_at = ?
+             WHERE id = ? AND status = 'running'`,
+          )
+          .run(nowIso, existing.id);
+        return null;
+      }
+      const res = this.db
+        .prepare(
+          `UPDATE blog_schedule_runs
+           SET attempts = attempts + 1, message = '', started_at = ?, finished_at = NULL
+           WHERE id = ? AND status = 'running' AND started_at = ?`,
+        )
+        .run(nowIso, existing.id, existing.started_at);
+      return Number(res.changes) === 1 ? existing.id : null;
+    }
     if (existing.status !== 'error' || existing.attempts >= MAX_ATTEMPTS) return null;
-    this.db
+    const res = this.db
       .prepare(
         `UPDATE blog_schedule_runs
          SET status = 'running', attempts = attempts + 1,
              message = '', started_at = ?, finished_at = NULL
-         WHERE id = ?`,
+         WHERE id = ? AND status = 'error' AND attempts = ?`,
       )
-      .run(nowIso, existing.id);
-    return existing.id;
+      .run(nowIso, existing.id, existing.attempts);
+    return Number(res.changes) === 1 ? existing.id : null;
+  }
+
+  /** Сохранить post_id до публикации: crash-retry переиспользует черновик. */
+  setRunPost(runId: number, postId: number): boolean {
+    const res = this.db
+      .prepare(
+        `UPDATE blog_schedule_runs SET post_id = ?
+          WHERE id = ? AND status = 'running'`,
+      )
+      .run(postId, runId);
+    return Number(res.changes) === 1;
   }
 
   getRun(id: number): BlogScheduleRunRow | null {
@@ -718,14 +799,19 @@ export class BlogScheduleStore {
     postId: number | null,
     message: string,
     now: Date,
-  ): void {
-    this.db
-      .prepare(
-        `UPDATE blog_schedule_runs
+    startedAt?: string | null,
+  ): boolean {
+    const sql = startedAt
+      ? `UPDATE blog_schedule_runs
          SET status = ?, post_id = ?, message = ?, finished_at = ?
-         WHERE id = ?`,
-      )
-      .run(status, postId, message.slice(0, 500), now.toISOString(), runId);
+         WHERE id = ? AND status = 'running' AND started_at = ?`
+      : `UPDATE blog_schedule_runs
+         SET status = ?, post_id = ?, message = ?, finished_at = ?
+         WHERE id = ? AND status = 'running'`;
+    const res = this.db
+      .prepare(sql)
+      .run(status, postId, message.slice(0, 500), now.toISOString(), runId, ...(startedAt ? [startedAt] : []));
+    return Number(res.changes) === 1;
   }
 
   listRuns(limit = 30, blogId?: number): BlogScheduleRunRow[] {

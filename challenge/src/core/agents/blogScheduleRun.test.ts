@@ -198,6 +198,45 @@ test('scheduleRun: autoPublish=false слота не публикует при �
   }
 });
 
+test('scheduleRun: crash после insert — stale retry публикует существующий пост', async () => {
+  const { dir, db, store, blog, now } = setup();
+  const calls: number[] = [];
+  try {
+    store.replaceForBlog(blog.id, [
+      { dayOfWeek: 6, timeLocal: '10:00', topic: 'Праздник', variants: 1 },
+    ]);
+    const [dueSlot] = store.due(now);
+    assert.ok(dueSlot, 'слот должен быть due');
+    const runId = store.claim(dueSlot, now);
+    assert.notEqual(runId, null);
+    const postId = db.insertPost('Черновик до падения', null, null, blog.id, 'Праздник', 0);
+    store.setRunPost(runId!, postId);
+
+    const staleAt = new Date(now.getTime() + 16 * 60_000);
+    const runner = createBlogScheduleRunner({
+      blogDb: db,
+      store,
+      client: fakeClient(() => 'Новый текст не должен использоваться'),
+      getRule: () => rule(true),
+      publish: async (_content, _blog, id): Promise<PublishResult> => {
+        calls.push(id);
+        return { ok: true, messageId: 3 };
+      },
+      now: () => staleAt,
+    });
+
+    const [outcome] = await runner.runDue();
+    assert.equal(outcome.status, 'success');
+    assert.equal(outcome.postId, postId);
+    assert.deepEqual(calls, [postId]);
+    assert.equal(db.recentPosts(10, blog.id).length, 1, 'второй черновик не создан');
+  } finally {
+    store.close();
+    db.close();
+    safeRm(dir);
+  }
+});
+
 test('scheduleRun: сбой публикации ретраится тем же постом, без дубля черновика', async () => {
   const { dir, db, store, blog, now } = setup();
   let publishCalls = 0;

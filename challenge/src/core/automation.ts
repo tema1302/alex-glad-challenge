@@ -97,11 +97,14 @@ export class BlogAutomation {
   private readonly runBlog: (blogId: number) => Promise<BlogRunOutcome>;
   private readonly blogExists: (blogId: number) => boolean;
   private readonly now: () => Date;
+  private readonly inFlight = new Set<number>();
 
   constructor(dbPath: string, opts: BlogAutomationOptions) {
     mkdirSync(path.dirname(dbPath), { recursive: true });
     this.db = new DatabaseSync(dbPath);
     this.db.exec('PRAGMA journal_mode = WAL');
+    // automation.sqlite делят web-планировщик и TG-бот.
+    this.db.exec('PRAGMA busy_timeout = 5000');
     this.db.exec(SCHEMA);
     this.runBlog = opts.runBlog;
     this.blogExists = opts.blogExists;
@@ -157,15 +160,34 @@ export class BlogAutomation {
 
   /** Запускает все включённые правила, чей next_run_at наступил. */
   async runDue(): Promise<AutomationRunResult[]> {
-    const nowIso = this.now().toISOString();
+    const now = this.now();
+    const nowIso = now.toISOString();
     const due = this.listRules().filter(
       (r) => r.enabled === 1 && r.next_run_at !== null && r.next_run_at <= nowIso,
     );
     const results: AutomationRunResult[] = [];
     for (const rule of due) {
+      // Атомарно сдвигаем next_run_at до запуска: два процесса/два тика не
+      // создадут два поста по одному правилу. Ошибка прогона не откатывает
+      // сдвиг — следующий шанс через interval, без дубля.
+      if (!this.claimDueRule(rule, now)) continue;
       results.push(await this.runOne(rule.blog_id));
     }
     return results;
+  }
+
+  private claimDueRule(rule: AutomationRuleRow, now: Date): boolean {
+    if (rule.enabled !== 1 || rule.next_run_at === null) return false;
+    if (rule.next_run_at > now.toISOString()) return false;
+    const next = nextRunAfter(now.toISOString(), rule.interval_minutes, now);
+    const res = this.db
+      .prepare(
+        `UPDATE automation_rules
+            SET next_run_at = ?, updated_at = datetime('now')
+          WHERE blog_id = ? AND enabled = 1 AND next_run_at = ?`,
+      )
+      .run(next, rule.blog_id, rule.next_run_at);
+    return Number(res.changes) === 1;
   }
 
   async runNow(blogId: number): Promise<AutomationRunResult> {
@@ -174,33 +196,43 @@ export class BlogAutomation {
   }
 
   private async runOne(blogId: number): Promise<AutomationRunResult> {
-    const startedAt = this.now().toISOString();
-    const insertId = Number(
-      this.db
-        .prepare(
-          "INSERT INTO automation_runs (blog_id, status, message, started_at) VALUES (?, 'skipped', '', ?)",
-        )
-        .run(blogId, startedAt).lastInsertRowid,
-    );
+    // runNow и тик в одном процессе не должны идти параллельно по одному блогу
+    // (кросс-процессный overlap остаётся: lease правила — следующий шаг).
+    if (this.inFlight.has(blogId)) {
+      return { blogId, status: 'skipped', message: 'Прогон уже выполняется', postId: null };
+    }
+    this.inFlight.add(blogId);
     try {
-      const outcome = await this.runBlog(blogId);
-      const finishedAt = this.now().toISOString();
-      this.db
-        .prepare(
-          `UPDATE automation_runs SET status = 'success', post_id = ?, message = ?, finished_at = ?
-           WHERE id = ?`,
-        )
-        .run(outcome.postId ?? null, outcome.message, finishedAt, insertId);
-      this.touchRule(blogId, startedAt);
-      return { blogId, status: 'success', message: outcome.message, postId: outcome.postId ?? null };
-    } catch (e) {
-      const finishedAt = this.now().toISOString();
-      const message = e instanceof Error ? e.message : 'automation failed';
-      this.db
-        .prepare("UPDATE automation_runs SET status = 'error', message = ?, finished_at = ? WHERE id = ?")
-        .run(message, finishedAt, insertId);
-      this.touchRule(blogId, startedAt);
-      return { blogId, status: 'error', message, postId: null };
+      const startedAt = this.now().toISOString();
+      const insertId = Number(
+        this.db
+          .prepare(
+            "INSERT INTO automation_runs (blog_id, status, message, started_at) VALUES (?, 'skipped', '', ?)",
+          )
+          .run(blogId, startedAt).lastInsertRowid,
+      );
+      try {
+        const outcome = await this.runBlog(blogId);
+        const finishedAt = this.now().toISOString();
+        this.db
+          .prepare(
+            `UPDATE automation_runs SET status = 'success', post_id = ?, message = ?, finished_at = ?
+             WHERE id = ?`,
+          )
+          .run(outcome.postId ?? null, outcome.message, finishedAt, insertId);
+        this.touchRule(blogId, startedAt);
+        return { blogId, status: 'success', message: outcome.message, postId: outcome.postId ?? null };
+      } catch (e) {
+        const finishedAt = this.now().toISOString();
+        const message = e instanceof Error ? e.message : 'automation failed';
+        this.db
+          .prepare("UPDATE automation_runs SET status = 'error', message = ?, finished_at = ? WHERE id = ?")
+          .run(message, finishedAt, insertId);
+        this.touchRule(blogId, startedAt);
+        return { blogId, status: 'error', message, postId: null };
+      }
+    } finally {
+      this.inFlight.delete(blogId);
     }
   }
 
