@@ -487,6 +487,9 @@ export const blogScheduleEntrySchema = z.object({
   timezone: z.string().trim().min(1).max(64).optional(),
   topic: z.string().trim().max(500, 'Тема: до 500 символов').optional(),
   variants: z.number().int().min(1).max(3).optional(),
+  // null = наследовать automation_rules.auto_publish; undefined = сохранить
+  // прежнее значение слота (старые Android/web-клиенты при полной замене).
+  autoPublish: z.boolean().nullable().optional(),
   enabled: z.boolean().optional(),
 });
 export const blogScheduleSchema = z.object({
@@ -494,6 +497,26 @@ export const blogScheduleSchema = z.object({
 });
 export type BlogScheduleEntryInput = z.infer<typeof blogScheduleEntrySchema>;
 export type BlogScheduleUpdateInput = z.infer<typeof blogScheduleSchema>;
+
+// POST /api/blogs/[slug]/one-off-posts — разовый праздничный пост на дату.
+// runDate — локальная дата YYYY-MM-DD в таймзоне; core отклоняет прошлое и дубль.
+export const blogOneOffCreateSchema = z.object({
+  runDate: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Дата: строго YYYY-MM-DD'),
+  timeLocal: z
+    .string()
+    .trim()
+    .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Время: строго HH:MM'),
+  timezone: z.string().trim().min(1).max(64).optional(),
+  topic: z.string().trim().min(3, 'Тема: минимум 3 символа').max(500, 'Тема: до 500 символов'),
+  comment: z.string().trim().max(1000, 'Комментарий: до 1000 символов').optional(),
+  variants: z.number().int().min(1).max(3).optional(),
+  autoPublish: z.boolean().optional(),
+  enabled: z.boolean().optional(),
+});
+export type BlogOneOffCreateInput = z.infer<typeof blogOneOffCreateSchema>;
 
 // --- Day 36: admin-auth ---
 

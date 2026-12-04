@@ -89,6 +89,14 @@ test('parseCommand: старые короткие имена остаются а
     name: 'пост',
     args: 'nevsky-hram Рождество',
   });
+  assert.deepEqual(parseCommand('/отложить nevsky-hram 2027-01-07 09:00 Рождество'), {
+    name: 'отложить',
+    args: 'nevsky-hram 2027-01-07 09:00 Рождество',
+  });
+  assert.deepEqual(parseCommand('/schedule nevsky-hram 2027-01-07 09:00 Рождество'), {
+    name: 'отложить',
+    args: 'nevsky-hram 2027-01-07 09:00 Рождество',
+  });
   assert.deepEqual(parseCommand('/alias сёва Saveliy'), { name: 'алиас', args: 'сёва Saveliy' });
   assert.deepEqual(parseCommand('/reindex'), { name: 'reindex', args: '' });
 });
@@ -117,6 +125,7 @@ test('BOT_COMMANDS: фиксированный набор M1 + брендиро�
       'игра',
       'изобрази',
       'какбы',
+      'отложить',
       'пост',
       'сказал',
       'стат',

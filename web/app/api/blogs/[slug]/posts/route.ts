@@ -9,7 +9,14 @@ import { NextRequest } from 'next/server';
 
 import { requireApiAuth } from '../../../../../lib/auth';
 import { blogTopicPostSchema } from '../../../../../lib/shared/forms';
-import { clean, safeSlice, ProfileManager, TopicPostWriter, dataPath } from '../../../../../lib/server/challenge';
+import {
+  assertPublishableBlog,
+  clean,
+  safeSlice,
+  ProfileManager,
+  TopicPostWriter,
+  dataPath,
+} from '../../../../../lib/server/challenge';
 import { getBlogDb, withDb } from '../../../../../lib/server/db';
 import { jsonError, jsonOk } from '../../../../../lib/server/http';
 import { blogArchivedError } from '../../../../../lib/server/blogs';
@@ -56,6 +63,13 @@ export async function POST(
   const { blog, recent } = prepared;
   const archived = blogArchivedError(blog);
   if (archived) return jsonError(archived, 400);
+  if (input.publishNow) {
+    try {
+      assertPublishableBlog(blog);
+    } catch (e) {
+      return jsonError(e instanceof Error ? e.message : 'канал не настроен', 400);
+    }
+  }
   let profile: ProfileManager | undefined;
   if (blog.profile) {
     const mgr = new ProfileManager(dataPath('profiles'));

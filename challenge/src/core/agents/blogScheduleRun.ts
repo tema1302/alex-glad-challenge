@@ -7,8 +7,14 @@
 import type { LlmClient } from '../client.js';
 import type { AutomationRuleRow } from '../automation.js';
 import type { BlogDb, BlogRow } from '../db.js';
+import { assertPublishableBlog } from './blogChannel.js';
 import type { ProfileManager } from '../profile.js';
-import type { BlogScheduleRow, BlogScheduleStore, ScheduleSlot } from '../blogSchedule.js';
+import type {
+  BlogScheduleRow,
+  BlogScheduleStore,
+  OneOffSlot,
+  ScheduleSlot,
+} from '../blogSchedule.js';
 import { TopicPostWriter } from './topicWriter.js';
 import { loadBlogProfile } from './automationRun.js';
 import { publishPost, type PublishResult } from './telegram.js';
@@ -34,7 +40,10 @@ export interface BlogScheduleRunnerOptions {
 }
 
 export interface ScheduleRunOutcome {
+  readonly kind: 'weekly' | 'oneoff';
+  /** id недельного слота; для oneoff — 0. */
   readonly scheduleId: number;
+  readonly oneOffId?: number;
   readonly blogId: number;
   readonly slotKey: string;
   readonly status: 'success' | 'error';
@@ -50,6 +59,22 @@ export interface BlogScheduleRunner {
 function defaultTopic(blog: BlogRow, schedule: BlogScheduleRow): string {
   return schedule.topic.trim() || `Регулярный пост блога «${blog.name}»`;
 }
+
+/**
+ * Публикация слота: явный выбор слота сильнее правила блога. -1/null —
+ * обратная совместимость: слоты, созданные до per-slot флага, наследуют
+ * automation_rules.auto_publish.
+ */
+export function shouldPublishSlot(
+  slot: Pick<BlogScheduleRow, 'auto_publish'>,
+  rule: AutomationRuleRow | null,
+): boolean {
+  if (slot.auto_publish === 1) return true;
+  if (slot.auto_publish === 0) return false;
+  return rule?.auto_publish === 1;
+}
+
+export { assertPublishableBlog } from './blogChannel.js';
 
 export function createBlogScheduleRunner(
   opts: BlogScheduleRunnerOptions,
@@ -83,7 +108,8 @@ export function createBlogScheduleRunner(
 
       const rule = opts.getRule(blog.id);
       let published = false;
-      if (rule && rule.auto_publish === 1) {
+      if (shouldPublishSlot(slot.schedule, rule)) {
+        assertPublishableBlog(blog);
         const pub = await publish(variants[0].content, blog, ids[0]);
         if (!pub.ok) throw new Error(`Публикация не удалась: ${pub.error ?? 'unknown'}`);
         published = true;
@@ -94,6 +120,7 @@ export function createBlogScheduleRunner(
       }`;
       opts.store.finish(runId, 'success', postId, message, now());
       return {
+        kind: 'weekly',
         scheduleId: slot.schedule.id,
         blogId: slot.blogId,
         slotKey: slot.slotKey,
@@ -105,6 +132,7 @@ export function createBlogScheduleRunner(
       const message = e instanceof Error ? e.message : String(e);
       opts.store.finish(runId, 'error', postId, message, now());
       return {
+        kind: 'weekly',
         scheduleId: slot.schedule.id,
         blogId: slot.blogId,
         slotKey: slot.slotKey,
@@ -131,7 +159,8 @@ export function createBlogScheduleRunner(
       if (!post) throw new Error('Ранее созданный пост не найден');
       const rule = opts.getRule(blog.id);
       let published = false;
-      if (rule && rule.auto_publish === 1) {
+      if (shouldPublishSlot(slot.schedule, rule)) {
+        assertPublishableBlog(blog);
         const pub = await publish(post.content, blog, post.id);
         if (!pub.ok) throw new Error(`Публикация не удалась: ${pub.error ?? 'unknown'}`);
         published = true;
@@ -141,6 +170,7 @@ export function createBlogScheduleRunner(
         : 'Черновик уже создан (без автопубликации)';
       opts.store.finish(runId, 'success', post.id, message, now());
       return {
+        kind: 'weekly',
         scheduleId: slot.schedule.id,
         blogId: slot.blogId,
         slotKey: slot.slotKey,
@@ -152,6 +182,7 @@ export function createBlogScheduleRunner(
       const message = e instanceof Error ? e.message : String(e);
       opts.store.finish(runId, 'error', postId, message, now());
       return {
+        kind: 'weekly',
         scheduleId: slot.schedule.id,
         blogId: slot.blogId,
         slotKey: slot.slotKey,
@@ -160,6 +191,156 @@ export function createBlogScheduleRunner(
         message,
       };
     }
+  }
+
+  async function runOneOffSlot(
+    slot: OneOffSlot,
+    runId: number,
+    profile: ProfileManager | null,
+    blog: BlogRow,
+  ): Promise<ScheduleRunOutcome> {
+    let postId: number | null = null;
+    try {
+      const writer = new TopicPostWriter(resolveClient());
+      const variants = await writer.writeMany(opts.blogDb, blog, {
+        topic: slot.oneOff.topic,
+        ...(slot.oneOff.comment ? { comment: slot.oneOff.comment } : {}),
+        count: slot.oneOff.variants,
+        profile: profile ?? undefined,
+      });
+      const ids = variants.map((v) =>
+        opts.blogDb.insertPost(v.content, null, null, blog.id, slot.oneOff.topic, v.variant),
+      );
+      postId = ids[0] ?? null;
+
+      let published = false;
+      if (slot.oneOff.auto_publish === 1) {
+        assertPublishableBlog(blog);
+        const pub = await publish(variants[0].content, blog, ids[0]);
+        if (!pub.ok) throw new Error(`Публикация не удалась: ${pub.error ?? 'unknown'}`);
+        published = true;
+      }
+
+      const message = `Создано вариантов: ${ids.length}${
+        published ? '; первый опубликован в TG' : ' (черновики)'
+      }`;
+      opts.store.finishOneOff(runId, 'success', postId, message, now());
+      return {
+        kind: 'oneoff',
+        scheduleId: 0,
+        oneOffId: slot.oneOff.id,
+        blogId: slot.blogId,
+        slotKey: slot.slotKey,
+        status: 'success',
+        postId,
+        message,
+      };
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      opts.store.finishOneOff(runId, 'error', postId, message, now());
+      return {
+        kind: 'oneoff',
+        scheduleId: 0,
+        oneOffId: slot.oneOff.id,
+        blogId: slot.blogId,
+        slotKey: slot.slotKey,
+        status: 'error',
+        postId,
+        message,
+      };
+    }
+  }
+
+  async function retryExistingOneOff(
+    slot: OneOffSlot,
+    runId: number,
+    postId: number,
+    blog: BlogRow,
+  ): Promise<ScheduleRunOutcome> {
+    try {
+      const post = opts.blogDb.getPost(postId);
+      if (!post) throw new Error('Ранее созданный пост не найден');
+      let published = false;
+      if (slot.oneOff.auto_publish === 1) {
+        assertPublishableBlog(blog);
+        const pub = await publish(post.content, blog, post.id);
+        if (!pub.ok) throw new Error(`Публикация не удалась: ${pub.error ?? 'unknown'}`);
+        published = true;
+      }
+      const message = published
+        ? 'Ранее созданный вариант опубликован в TG'
+        : 'Черновик уже создан (без автопубликации)';
+      opts.store.finishOneOff(runId, 'success', post.id, message, now());
+      return {
+        kind: 'oneoff',
+        scheduleId: 0,
+        oneOffId: slot.oneOff.id,
+        blogId: slot.blogId,
+        slotKey: slot.slotKey,
+        status: 'success',
+        postId: post.id,
+        message,
+      };
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      opts.store.finishOneOff(runId, 'error', postId, message, now());
+      return {
+        kind: 'oneoff',
+        scheduleId: 0,
+        oneOffId: slot.oneOff.id,
+        blogId: slot.blogId,
+        slotKey: slot.slotKey,
+        status: 'error',
+        postId,
+        message,
+      };
+    }
+  }
+
+  async function processOneOffSlot(slot: OneOffSlot): Promise<ScheduleRunOutcome | null> {
+    const runId = opts.store.claimOneOff(slot, now());
+    if (runId === null) return null;
+    // Не теряем уже созданный черновик, если блог исчез/ушёл в архив между
+    // попытками: иначе следующая попытка сгенерирует дубль.
+    const previousPostId = opts.store.getOneOffRun(runId)?.post_id ?? null;
+
+    const blog = opts.blogDb.getBlog(slot.blogId);
+    if (!blog) {
+      const message = `Блог ${slot.blogId} не найден`;
+      opts.store.finishOneOff(runId, 'error', previousPostId, message, now());
+      return {
+        kind: 'oneoff',
+        scheduleId: 0,
+        oneOffId: slot.oneOff.id,
+        blogId: slot.blogId,
+        slotKey: slot.slotKey,
+        status: 'error',
+        postId: previousPostId,
+        message,
+      };
+    }
+    if (blog.archived_at) {
+      const message = `Блог «${blog.name}» в архиве — слот пропущен`;
+      opts.store.finishOneOff(runId, 'error', previousPostId, message, now());
+      return {
+        kind: 'oneoff',
+        scheduleId: 0,
+        oneOffId: slot.oneOff.id,
+        blogId: slot.blogId,
+        slotKey: slot.slotKey,
+        status: 'error',
+        postId: previousPostId,
+        message,
+      };
+    }
+
+    const claimed = opts.store.getOneOffRun(runId);
+    if (claimed?.post_id != null && opts.blogDb.getPost(claimed.post_id)) {
+      return retryExistingOneOff(slot, runId, claimed.post_id, blog);
+    }
+
+    const profile = loadBlogProfile(opts.profileDir, blog);
+    return runOneOffSlot(slot, runId, profile, blog);
   }
 
   return {
@@ -175,6 +356,7 @@ export function createBlogScheduleRunner(
           const message = `Блог ${slot.blogId} не найден`;
           opts.store.finish(runId, 'error', null, message, now());
           out.push({
+            kind: 'weekly',
             scheduleId: slot.schedule.id,
             blogId: slot.blogId,
             slotKey: slot.slotKey,
@@ -188,6 +370,7 @@ export function createBlogScheduleRunner(
           const message = `Блог «${blog.name}» в архиве — слот пропущен`;
           opts.store.finish(runId, 'error', null, message, now());
           out.push({
+            kind: 'weekly',
             scheduleId: slot.schedule.id,
             blogId: slot.blogId,
             slotKey: slot.slotKey,
@@ -206,6 +389,10 @@ export function createBlogScheduleRunner(
 
         const profile = loadBlogProfile(opts.profileDir, blog);
         out.push(await runSlot(slot, runId, profile, blog));
+      }
+      for (const slot of opts.store.dueOneOff(now(), opts.windowMinutes ?? 180)) {
+        const result = await processOneOffSlot(slot);
+        if (result) out.push(result);
       }
       return out;
     },

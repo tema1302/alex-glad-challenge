@@ -48,6 +48,7 @@ beforeEach(() => {
       timezone: 'Europe/Moscow',
       topic: 'Субботняя заметка',
       variants: 1,
+      auto_publish: 1,
       enabled: 1,
       created_at: '2026-10-01 10:00:00',
       updated_at: '2026-10-01 10:00:00',
@@ -94,6 +95,7 @@ beforeEach(() => {
         timezone: e.timezone ?? 'Europe/Moscow',
         topic: e.topic ?? '',
         variants: e.variants ?? 1,
+        auto_publish: e.autoPublish === true ? 1 : e.autoPublish === false ? 0 : -1,
         enabled: e.enabled === false ? 0 : 1,
         created_at: '2026-10-01 10:00:00',
         updated_at: '2026-10-01 10:00:00',
@@ -141,6 +143,7 @@ describe('/api/blogs/[slug]/schedule', () => {
           timezone: 'Europe/Moscow',
           topic: 'Субботняя заметка',
           variants: 1,
+          autoPublish: true,
           enabled: true,
         },
       ],
@@ -161,8 +164,8 @@ describe('/api/blogs/[slug]/schedule', () => {
 
   it('PUT заменяет расписание и возвращает слоты', async () => {
     const entries = [
-      { dayOfWeek: 6, timeLocal: '10:00', topic: 'Сб', variants: 2, enabled: true },
-      { dayOfWeek: 0, timeLocal: '09:30', timezone: 'Europe/Moscow', enabled: false },
+      { dayOfWeek: 6, timeLocal: '10:00', topic: 'Сб', variants: 2, autoPublish: true, enabled: true },
+      { dayOfWeek: 0, timeLocal: '09:30', timezone: 'Europe/Moscow', autoPublish: null, enabled: false },
     ];
     const res = await PUT(req('PUT', { entries }), ctx());
     expect(res.status).toBe(200);
@@ -170,8 +173,8 @@ describe('/api/blogs/[slug]/schedule', () => {
     await expect(res.json()).resolves.toMatchObject({
       ok: true,
       schedules: [
-        { id: 1, dayOfWeek: 6, timeLocal: '10:00', variants: 2, enabled: true },
-        { id: 2, dayOfWeek: 0, timeLocal: '09:30', enabled: false },
+        { id: 1, dayOfWeek: 6, timeLocal: '10:00', variants: 2, autoPublish: true, enabled: true },
+        { id: 2, dayOfWeek: 0, timeLocal: '09:30', autoPublish: null, enabled: false },
       ],
     });
   });

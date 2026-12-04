@@ -194,6 +194,7 @@ export async function runTgBot(opts: RunTgBotOpts = {}): Promise<void> {
     automation: automationRunner.automation,
     blogs: automationRunner.blogs,
     postTopic: automationRunner.writeTopicPost,
+    scheduleTopicPost: automationRunner.scheduleTopicPost,
     send: (chatId, text, replyTo) => queue.enqueue({ chatId, text, replyTo }),
   });
 
@@ -584,6 +585,12 @@ export class MediumBot {
           return;
         }
         return this.d.automationCommands.cmdPost(cmd.args, ctx.chatId, ctx.replyTo);
+      case 'отложить':
+        if (!this.d.automationCommands) {
+          await this.reply(ctx.chatId, 'Автоматизация не сконфигурирована.', ctx.replyTo);
+          return;
+        }
+        return this.d.automationCommands.cmdSchedule(cmd.args, ctx.chatId, ctx.replyTo);
       default:
         return;
     }

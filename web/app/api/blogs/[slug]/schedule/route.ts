@@ -22,6 +22,8 @@ interface ScheduleDto {
   timezone: string;
   topic: string;
   variants: number;
+  /** null = наследовать automation_rules.auto_publish. */
+  autoPublish: boolean | null;
   enabled: boolean;
   createdAt: string;
   updatedAt: string;
@@ -34,6 +36,7 @@ function toDto(r: {
   timezone: string;
   topic: string;
   variants: number;
+  auto_publish: number;
   enabled: number;
   created_at: string;
   updated_at: string;
@@ -45,6 +48,7 @@ function toDto(r: {
     timezone: r.timezone,
     topic: r.topic,
     variants: r.variants,
+    autoPublish: r.auto_publish === 1 ? true : r.auto_publish === 0 ? false : null,
     enabled: r.enabled === 1,
     createdAt: r.created_at,
     updatedAt: r.updated_at,

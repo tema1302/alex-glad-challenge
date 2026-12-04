@@ -33,6 +33,11 @@ vi.mock('../../lib/server/challenge', async () => {
     clean: vi.fn((s: string) => s.trim()),
     safeSlice: sanitize.safeSlice,
     dataPath: vi.fn((p: string) => p),
+    assertPublishableBlog: (blog: { slug: string; name: string; tg_chat_id: string | null }) => {
+      if (blog.slug !== 'lookatfacts' && !blog.tg_chat_id?.trim()) {
+        throw new Error(`У блога «${blog.name}» не настроен Telegram-канал`);
+      }
+    },
     ProfileManager: class {
       load = vi.fn();
     },
@@ -137,6 +142,14 @@ describe('POST /api/blogs/[slug]/posts', () => {
       'Рождество',
       0,
     );
+    expect(mocks.publish).not.toHaveBeenCalled();
+  });
+
+  it('publishNow без канала → 400, без генерации и публикации', async () => {
+    mocks.getBlogBySlug.mockReturnValue({ ...BLOG, tg_chat_id: null });
+    const res = await POST(req({ topic: 'Рождество', publishNow: true }), ctx());
+    expect(res.status).toBe(400);
+    expect(mocks.writeMany).not.toHaveBeenCalled();
     expect(mocks.publish).not.toHaveBeenCalled();
   });
 

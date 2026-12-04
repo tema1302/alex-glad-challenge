@@ -165,6 +165,30 @@ tg/collect) её не принимают. Ошибки 400/401/429/503 такж�
 не подхватить legacy-промпт автора.
 `400` — неизвестный агент/длина >8000, `404` — неизвестный блог, `401` — нет auth.
 
+### `GET/PUT /api/blogs/[slug]/schedule`
+
+`requireApiAuth`, `Cache-Control: no-store`. Недельные слоты: день 0..6
+(0=Sunday), `timeLocal` HH:MM, IANA `timezone`, `topic`, `variants` 1..3,
+`autoPublish: boolean | null` (`null` = наследовать `automation_rules.auto_publish`),
+`enabled`. PUT — полная замена `{entries:[...]}` (≤14); отсутствие `autoPublish`
+у старого клиента сохраняет прежнее значение слота по `(dayOfWeek,timeLocal)`.
+GET также отдаёт `runs` этого блога. `400` — валидация/дубль, `404` — блог,
+`401` — нет auth.
+
+### `GET/POST/DELETE /api/blogs/[slug]/one-off-posts`
+
+Разовые праздничные посты на конкретную дату. `requireApiAuth`, no-store.
+
+- `GET` → `{ok, blog, oneOffs, runs}`; `oneOff` = `{id, runDate, timeLocal,
+  timezone, topic, comment, variants, autoPublish, enabled, createdAt, updatedAt}`.
+- `POST` `{runDate:'YYYY-MM-DD', timeLocal:'HH:MM', timezone?, topic, comment?,
+  variants?, autoPublish?}` → `201 {ok, oneOff}`. `autoPublish` по умолчанию
+  `true`. Прошлая дата/время старше окна 3 ч и дубль `(runDate,timeLocal)` —
+  `400/409`; архивный блог — `400`.
+- `DELETE ?id=N` → `{ok, deleted}`; опубликованный (`success`) или выполняющийся
+  (`running`) пост удалить нельзя (`400`); неудачную (`error`) попытку можно
+  отменить. `404` — нет поста/блога.
+
 ### `GET /api/blog/pulse`
 
 `requireApiAuth`, `Cache-Control: no-store`. Только активные блоги.
@@ -184,9 +208,10 @@ tg/collect) её не принимают. Ошибки 400/401/429/503 такж�
 
 ### Архивный блог
 
-`news`, `scout`, `blogs/[slug]/posts`, `digest/generate`, `blog/posts/[id]/publish`
-и Telegram-команда `/пост` возвращают/сообщают ошибку «блог в архиве»;
-автоматизация и расписание помечают запуск ошибкой «блог в архиве — пропущено».
+`news`, `scout`, `blogs/[slug]/posts`, `digest/generate`, `blog/posts/[id]/publish`,
+`blogs/[slug]/one-off-posts` и Telegram-команды `/пост`/`/отложить`
+возвращают/сообщают ошибку «блог в архиве»; автоматизация и расписание (включая
+разовые посты) помечают запуск ошибкой «блог в архиве — пропущено».
 Чтение постов/новостей остаётся доступным.
 
 ### Blog-scoped публикация и конвейер

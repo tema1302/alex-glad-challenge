@@ -34,6 +34,7 @@ test('factChecker: per-blog override попадает в reasoning и verdict, J
   const checker = new FactChecker(fakeClient(captured), {
     channel: 'Невский храм',
     topic: 'приход',
+    context: 'Аудитория — прихожане; не выдумывать цитаты святых.',
     reasoningPrompt: 'Мой чек-лист для «{{channel}}»',
     verdictPrompt: 'Мой вердикт для «{{channel}}»',
   });
@@ -45,7 +46,9 @@ test('factChecker: per-blog override попадает в reasoning и verdict, J
   const verdict = captured[1][0].content;
   assert.match(reasoning, /Мой чек-лист для «Невский храм»/);
   assert.match(reasoning, /=== ИСТОЧНИК \(НОВОСТЬ\) ===/);
+  assert.match(reasoning, /не выдумывать цитаты святых/, 'контекст блога — в reasoning');
   assert.match(verdict, /Мой вердикт для «Невский храм»/);
+  assert.match(verdict, /не выдумывать цитаты святых/, 'контекст блога — в verdict');
   assert.match(verdict, /"verdict": "ok" \| "needs_revision"/);
   assert.match(verdict, /severity/);
 });

@@ -7,6 +7,7 @@ import { NextRequest, NextResponse } from 'next/server';
 
 import { getBlogDb, withDb } from '../../../../../../lib/server/db';
 import { requireApiAuth } from '../../../../../../lib/auth';
+import { assertPublishableBlog } from '../../../../../../lib/server/challenge';
 import { blogArchivedError } from '../../../../../../lib/server/blogs';
 import { publishToTelegram, tgPublishResponse } from '../../../../../../lib/server/tg-publish';
 
@@ -36,6 +37,14 @@ export async function POST(
   if (blog) {
     const archived = blogArchivedError(blog);
     if (archived) return NextResponse.json({ error: archived }, { status: 400 });
+    try {
+      assertPublishableBlog(blog);
+    } catch (e) {
+      return NextResponse.json(
+        { error: e instanceof Error ? e.message : 'канал не настроен' },
+        { status: 400 },
+      );
+    }
   }
 
   const outcome = await publishToTelegram(post.content, 'blog', id, 'HTML', blog?.tg_chat_id ?? undefined);

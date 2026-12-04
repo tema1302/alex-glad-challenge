@@ -171,24 +171,31 @@ async function writePostForNews(
   },
 ): Promise<PostFromNewsResult> {
   const profileActive = opts.profile?.active ?? null;
+  // Свежая строка блога: промпт/контекст могли измениться после загрузки
+  // вызывающим, а следующий пост обязан использовать новую настройку.
+  const blog = opts.blog ? (db.getBlog(opts.blog.id) ?? opts.blog) : null;
+  if (blog?.archived_at) {
+    throw new Error(`Блог «${blog.name}» в архиве — генерация остановлена`);
+  }
   opts.signal?.throwIfAborted();
   const writer = new PostWriter(client, opts.profile);
-  const post = await writer.write(db, chosen, { blogId: opts.blog?.id });
+  const post = await writer.write(db, chosen, { blogId: blog?.id });
 
   opts.signal?.throwIfAborted();
   const checker = new FactChecker(client, {
-    channel: profileActive?.канал,
+    channel: profileActive?.канал ?? blog?.name,
     topic: profileActive?.тематика,
-    reasoningPrompt: opts.blog
-      ? resolveBlogAgentPrompt(db, opts.blog, 'factcheck.reasoning').prompt
+    context: blog?.context_prompt ?? undefined,
+    reasoningPrompt: blog
+      ? resolveBlogAgentPrompt(db, blog, 'factcheck.reasoning').prompt
       : null,
-    verdictPrompt: opts.blog
-      ? resolveBlogAgentPrompt(db, opts.blog, 'factcheck.verdict').prompt
+    verdictPrompt: blog
+      ? resolveBlogAgentPrompt(db, blog, 'factcheck.verdict').prompt
       : null,
   });
   const factCheck = await checker.check(post.content, chosen);
 
-  const postId = db.insertPost(post.content, chosen.id, JSON.stringify(factCheck), opts.blog?.id);
+  const postId = db.insertPost(post.content, chosen.id, JSON.stringify(factCheck), blog?.id);
   db.markUsed(chosen.id);
   return { post, factCheck, postId };
 }

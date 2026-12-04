@@ -383,7 +383,10 @@ test('pipeline: per-blog override автора и фактчекера дохо�
   const db = new BlogDb(path.join(dir, 'blog.sqlite'));
   try {
     const stored = db.getBlogBySlug('nevsky-hram')!;
-    db.updateBlog(stored.id, { system_prompt: 'Мой авторский промпт блога' });
+    db.updateBlog(stored.id, {
+      system_prompt: 'Мой авторский промпт блога',
+      context_prompt: 'Приходской контекст: не выдумывать цитаты святых.',
+    });
     db.setAgentPrompt(stored.id, 'factcheck.reasoning', 'Мой разбор для «{{channel}}»');
     db.setAgentPrompt(stored.id, 'factcheck.verdict', 'Мой вердикт для «{{channel}}»');
     db.insertNews(NEWS_ROW, stored.id);
@@ -406,6 +409,13 @@ test('pipeline: per-blog override автора и фактчекера дохо�
     );
     assert.ok(verdictCall, 'verdict-промпт с override не найден');
     assert.match(verdictCall[0].content, /"verdict": "ok" \| "needs_revision"/);
+    assert.match(
+      reasoningCall[0].content,
+      /Невский храм на Доваторцев/,
+      'без профиля фактчекер берёт имя блога, а не дефолтный канал',
+    );
+    assert.match(reasoningCall[0].content, /не выдумывать цитаты святых/);
+    assert.match(verdictCall[0].content, /Приходской контекст/);
   } finally {
     db.close();
     safeRm(dir);

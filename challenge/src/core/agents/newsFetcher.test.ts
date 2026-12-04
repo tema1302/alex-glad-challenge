@@ -48,6 +48,7 @@ test('newsFetcher: per-blog override заменяет критерии, JSON-к�
   const db = new BlogDb(path.join(dir, 'blog.sqlite'));
   try {
     const blog = db.getBlogBySlug('nevsky-hram')!;
+    db.updateBlog(blog.id, { context_prompt: 'Приходская аудитория, тон тёплый.' });
     seedNews(db, blog.id);
     db.setAgentPrompt(blog.id, 'scout.news', 'Мой отбор: {{topK}} новостей про «{{channel}}», приоритет {{priority}}');
 
@@ -62,6 +63,7 @@ test('newsFetcher: per-blog override заменяет критерии, JSON-к�
     assert.equal(result.ranked.length, 1);
     const prompt = captured[0][0].content;
     assert.match(prompt, /Мой отбор: 3 новостей про «Невский храм на Доваторцев», приоритет приход/);
+    assert.match(prompt, /Приходская аудитория, тон тёплый/, 'контекст блога — в промпте отбора');
     assert.match(prompt, /ОТВЕТ: строго JSON-массив/);
     assert.match(prompt, /"i" — индекс из списка/);
   } finally {

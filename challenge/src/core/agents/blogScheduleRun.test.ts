@@ -14,6 +14,7 @@ import type { AutomationRuleRow } from '../automation.js';
 import type { BlogRow } from '../db.js';
 import type { PublishResult } from './telegram.js';
 import { createBlogScheduleRunner } from './blogScheduleRun.js';
+import { assertPublishableBlog } from './blogChannel.js';
 
 function safeRm(dir: string): void {
   try {
@@ -58,7 +59,10 @@ function setup(): {
   const dir = mkdtempSync(path.join(tmpdir(), 'sched-run-'));
   const db = new BlogDb(path.join(dir, 'blog.sqlite'));
   const store = new BlogScheduleStore(path.join(dir, 'schedule.sqlite'));
-  const blog = db.getBlogBySlug('nevsky-hram')!;
+  const seeded = db.getBlogBySlug('nevsky-hram')!;
+  // Мультиблог-guard: блог с собственным каналом не падает в общий TG_CHAT_ID.
+  db.updateBlog(seeded.id, { tg_chat_id: '-1001234567890' });
+  const blog = db.getBlog(seeded.id)!;
   store.replaceForBlog(blog.id, [
     { dayOfWeek: 6, timeLocal: '10:00', topic: 'Субботняя заметка', variants: 2 },
   ]);
@@ -135,6 +139,65 @@ test('scheduleRun: auto_publish=1 публикует первый вариант
   }
 });
 
+test('scheduleRun: autoPublish слота сильнее правила (вкл при выключенном правиле)', async () => {
+  const { dir, db, store, blog, now } = setup();
+  const calls: number[] = [];
+  try {
+    store.replaceForBlog(blog.id, [
+      { dayOfWeek: 6, timeLocal: '10:00', topic: 'Праздник', variants: 1, autoPublish: true },
+    ]);
+    const runner = createBlogScheduleRunner({
+      blogDb: db,
+      store,
+      client: fakeClient(),
+      getRule: () => rule(false),
+      publish: async (_content, _blog, postId): Promise<PublishResult> => {
+        calls.push(postId);
+        return { ok: true, messageId: 1 };
+      },
+      now: () => now,
+    });
+
+    const [outcome] = await runner.runDue();
+    assert.equal(outcome.status, 'success');
+    assert.equal(calls.length, 1);
+  } finally {
+    store.close();
+    db.close();
+    safeRm(dir);
+  }
+});
+
+test('scheduleRun: autoPublish=false слота не публикует при включённом правиле', async () => {
+  const { dir, db, store, blog, now } = setup();
+  let publishCalls = 0;
+  try {
+    store.replaceForBlog(blog.id, [
+      { dayOfWeek: 6, timeLocal: '10:00', topic: 'Черновик', variants: 1, autoPublish: false },
+    ]);
+    const runner = createBlogScheduleRunner({
+      blogDb: db,
+      store,
+      client: fakeClient(),
+      getRule: () => rule(true),
+      publish: async (): Promise<PublishResult> => {
+        publishCalls++;
+        return { ok: true, messageId: 1 };
+      },
+      now: () => now,
+    });
+
+    const [outcome] = await runner.runDue();
+    assert.equal(outcome.status, 'success');
+    assert.match(outcome.message, /черновик/);
+    assert.equal(publishCalls, 0);
+  } finally {
+    store.close();
+    db.close();
+    safeRm(dir);
+  }
+});
+
 test('scheduleRun: сбой публикации ретраится тем же постом, без дубля черновика', async () => {
   const { dir, db, store, blog, now } = setup();
   let publishCalls = 0;
@@ -197,6 +260,207 @@ test('scheduleRun: сбой генерации ретраится ровно MAX
     assert.deepEqual(await runner.runDue(), [], 'лимит попыток исчерпан');
     assert.equal(db.recentPosts(10, blog.id).length, 0);
     assert.equal(store.listRuns(5)[0].attempts, MAX_ATTEMPTS);
+  } finally {
+    store.close();
+    db.close();
+    safeRm(dir);
+  }
+});
+
+test('scheduleRun: блог без канала не публикуется, черновик остаётся', async () => {
+  const { dir, db, store, blog, now } = setup();
+  let publishCalls = 0;
+  try {
+    db.updateBlog(blog.id, { tg_chat_id: null });
+    store.replaceForBlog(blog.id, [
+      { dayOfWeek: 6, timeLocal: '10:00', topic: 'Без канала', variants: 1, autoPublish: true },
+    ]);
+    const runner = createBlogScheduleRunner({
+      blogDb: db,
+      store,
+      client: fakeClient(),
+      getRule: () => rule(true),
+      publish: async (): Promise<PublishResult> => {
+        publishCalls++;
+        return { ok: true, messageId: 1 };
+      },
+      now: () => now,
+    });
+
+    const [outcome] = await runner.runDue();
+    assert.equal(outcome.status, 'error');
+    assert.match(outcome.message, /не настроен Telegram-канал/);
+    assert.equal(publishCalls, 0);
+    assert.equal(db.recentPosts(10, blog.id).length, 1, 'черновик сохранён');
+  } finally {
+    store.close();
+    db.close();
+    safeRm(dir);
+  }
+});
+
+test('assertPublishableBlog: дефолтный блог без канала можно, пробельный канал — нельзя', () => {
+  assert.doesNotThrow(() =>
+    assertPublishableBlog({
+      id: 1,
+      slug: 'lookatfacts',
+      name: 'Иди на факты глянь',
+      profile: 'default',
+      tg_chat_id: null,
+      sources: null,
+      style_preset: 'antonov',
+      system_prompt: null,
+      context_prompt: null,
+      archived_at: null,
+      created_at: '',
+    }),
+  );
+  assert.throws(
+    () =>
+      assertPublishableBlog({
+        id: 2,
+        slug: 'nevsky-hram',
+        name: 'Невский храм',
+        profile: null,
+        tg_chat_id: '   ',
+        sources: null,
+        style_preset: 'default',
+        system_prompt: null,
+        context_prompt: null,
+        archived_at: null,
+        created_at: '',
+      }),
+    /не настроен Telegram-канал/,
+  );
+});
+
+test('scheduleRun: разовый пост публикуется по дате и не повторяется', async () => {
+  const { dir, db, store, blog, now } = setup();
+  const calls: number[] = [];
+  try {
+    store.replaceForBlog(blog.id, []);
+    store.createOneOff(
+      blog.id,
+      {
+        runDate: '2026-10-24',
+        timeLocal: '10:02',
+        timezone: 'Europe/Moscow',
+        topic: 'Рождество',
+        comment: 'служба в 9:00',
+        variants: 1,
+        autoPublish: true,
+      },
+      now,
+    );
+    const runner = createBlogScheduleRunner({
+      blogDb: db,
+      store,
+      client: fakeClient(() => 'Праздничный текст'),
+      getRule: () => rule(false),
+      publish: async (_content, _blog, postId): Promise<PublishResult> => {
+        calls.push(postId);
+        return { ok: true, messageId: 9 };
+      },
+      now: () => now,
+    });
+
+    const outcomes = await runner.runDue();
+    assert.equal(outcomes.length, 1);
+    assert.equal(outcomes[0].kind, 'oneoff');
+    assert.equal(outcomes[0].status, 'success');
+    assert.equal(outcomes[0].oneOffId, 1);
+    assert.equal(calls.length, 1);
+    assert.equal(db.recentPosts(10, blog.id)[0].topic, 'Рождество');
+    assert.deepEqual(await runner.runDue(), [], 'разовый пост не повторяется');
+    assert.equal(store.listOneOffRuns(5, blog.id)[0].status, 'success');
+  } finally {
+    store.close();
+    db.close();
+    safeRm(dir);
+  }
+});
+
+test('scheduleRun: сбой публикации разового поста ретраится тем же постом', async () => {
+  const { dir, db, store, blog, now } = setup();
+  let publishCalls = 0;
+  try {
+    store.replaceForBlog(blog.id, []);
+    store.createOneOff(
+      blog.id,
+      {
+        runDate: '2026-10-24',
+        timeLocal: '10:02',
+        timezone: 'Europe/Moscow',
+        topic: 'Рождество',
+        variants: 1,
+        autoPublish: true,
+      },
+      now,
+    );
+    const runner = createBlogScheduleRunner({
+      blogDb: db,
+      store,
+      client: fakeClient(),
+      getRule: () => null,
+      publish: async (): Promise<PublishResult> => {
+        publishCalls++;
+        return publishCalls === 1 ? { ok: false, error: 'tg down' } : { ok: true, messageId: 5 };
+      },
+      now: () => now,
+    });
+
+    const [failed] = await runner.runDue();
+    assert.equal(failed.status, 'error');
+    const postId = failed.postId;
+    assert.notEqual(postId, null);
+    assert.equal(db.recentPosts(10, blog.id).length, 1);
+
+    const [retried] = await runner.runDue();
+    assert.equal(retried.status, 'success');
+    assert.equal(retried.postId, postId);
+    assert.equal(db.recentPosts(10, blog.id).length, 1, 'новый черновик не создан');
+    assert.equal(publishCalls, 2);
+    assert.equal(store.listOneOffRuns(5, blog.id)[0].attempts, 2);
+  } finally {
+    store.close();
+    db.close();
+    safeRm(dir);
+  }
+});
+
+test('scheduleRun: разовый пост с autoPublish=false остаётся черновиком', async () => {
+  const { dir, db, store, blog, now } = setup();
+  let publishCalls = 0;
+  try {
+    store.replaceForBlog(blog.id, []);
+    store.createOneOff(
+      blog.id,
+      {
+        runDate: '2026-10-24',
+        timeLocal: '10:02',
+        timezone: 'Europe/Moscow',
+        topic: 'Заметка',
+        variants: 1,
+        autoPublish: false,
+      },
+      now,
+    );
+    const runner = createBlogScheduleRunner({
+      blogDb: db,
+      store,
+      client: fakeClient(),
+      getRule: () => rule(true),
+      publish: async (): Promise<PublishResult> => {
+        publishCalls++;
+        return { ok: true, messageId: 1 };
+      },
+      now: () => now,
+    });
+
+    const [outcome] = await runner.runDue();
+    assert.equal(outcome.status, 'success');
+    assert.match(outcome.message, /черновики/);
+    assert.equal(publishCalls, 0);
   } finally {
     store.close();
     db.close();

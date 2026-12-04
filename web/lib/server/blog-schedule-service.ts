@@ -39,10 +39,19 @@ const WEEKEND_DEFAULTS = [
 let store: BlogScheduleStore | null = null;
 let runner: BlogScheduleRunner | null = null;
 
+const WEEKEND_SEED_KEY = 'seed:nevsky-weekend';
+
 function seedWeekendDefaults(target: BlogScheduleStore): void {
   const blog = getBlogDb().getBlogBySlug(NEVSKY_SLUG);
   if (!blog) return;
-  target.replaceForBlog(blog.id, WEEKEND_DEFAULTS);
+  // Маркер, а не isNew: TG-бот может создать schedule.sqlite первым, и тогда
+  // файл уже существует, но дефолтные Сб/Вс ещё не засеяны. Если у блога уже
+  // есть слоты (пользователь настроил сам) — не перетираем их, только метим.
+  if (target.getMeta(WEEKEND_SEED_KEY) !== null) return;
+  if (target.list(blog.id).length === 0) {
+    target.replaceForBlog(blog.id, WEEKEND_DEFAULTS);
+  }
+  target.setMeta(WEEKEND_SEED_KEY, '1');
   const automation = getAutomation();
   if (!automation.getRule(blog.id)) {
     // Правило создаём выключенным: публикация расписания управляется его
@@ -54,7 +63,8 @@ function seedWeekendDefaults(target: BlogScheduleStore): void {
 export function getBlogScheduleStore(): BlogScheduleStore {
   if (!store) {
     store = new BlogScheduleStore(dataPath('schedule.sqlite'));
-    if (store.isNew) seedWeekendDefaults(store);
+    // Идемпотентный сид: безопасен для старого файла и для гонки с TG-ботом.
+    seedWeekendDefaults(store);
   }
   return store;
 }

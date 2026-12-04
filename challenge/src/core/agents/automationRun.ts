@@ -12,6 +12,7 @@ import type { AutomationRuleRow, BlogRunOutcome } from '../automation.js';
 import type { BlogDb, BlogRow } from '../db.js';
 import { ProfileManager } from '../profile.js';
 import { dataPath } from '../paths.js';
+import { assertPublishableBlog } from './blogChannel.js';
 import { runNewsPipeline } from './pipeline.js';
 import { publishPost, type PublishResult } from './telegram.js';
 
@@ -84,6 +85,7 @@ export function createAutomationRunner(
       const rule = opts.getRule(blogId);
       let published = false;
       if (rule && rule.auto_publish === 1) {
+        assertPublishableBlog(blog);
         const pub = await publish(content, blog, result.postId ?? undefined);
         published = pub.ok;
         if (!pub.ok) throw new Error(`Публикация не удалась: ${pub.error}`);

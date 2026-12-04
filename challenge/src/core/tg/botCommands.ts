@@ -19,6 +19,7 @@ export const BOT_COMMANDS = [
   'блоги',
   'авто',
   'пост',
+  'отложить',
   'off',
   'on',
   'стат',
@@ -38,6 +39,7 @@ export const BOT_COMMAND_ALIASES = {
   блоги: 'blogs',
   авто: 'auto',
   пост: 'post',
+  отложить: 'schedule',
   стат: 'stat',
 } as const;
 
@@ -74,6 +76,7 @@ export const BOT_COMMAND_DESCRIPTIONS = {
   blogs: 'Адм: блоги и правила автоматизации (/блоги)',
   auto: 'Адм: /авто <блог> on|off|status|run',
   post: 'Адм: /пост <блог> [publish] <тема>',
+  schedule: 'Адм: /отложить <блог> <дата> <время> <тема>',
   off: 'Адм: выключить бота',
   on: 'Адм: включить бота',
   stat: 'Адм: состояние (/стат)',

@@ -188,6 +188,7 @@ export type {
   BlogScheduleRunRow,
   ScheduleSlot,
 } from '@challenge/core/blogSchedule';
+export { assertPublishableBlog } from '@challenge/core/agents/blogChannel';
 export { createBlogScheduleRunner } from '@challenge/core/agents/blogScheduleRun';
 export type {
   BlogScheduleRunner,

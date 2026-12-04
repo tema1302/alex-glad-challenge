@@ -74,6 +74,8 @@ interface ScheduleEntry {
   timezone: string;
   topic: string;
   variants: number;
+  /** null = как в правиле блога; true/false = явный выбор слота. */
+  autoPublish: boolean | null;
   enabled: boolean;
 }
 
@@ -84,6 +86,31 @@ interface ScheduleRun {
   postId: number | null;
   message: string;
   startedAt: string;
+}
+
+interface OneOffEntry {
+  id: number;
+  runDate: string;
+  timeLocal: string;
+  timezone: string;
+  topic: string;
+  comment: string;
+  variants: number;
+  autoPublish: boolean;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface OneOffRun {
+  id: number;
+  oneOffId: number;
+  status: 'running' | 'success' | 'error';
+  attempts: number;
+  postId: number | null;
+  message: string;
+  startedAt: string;
+  finishedAt: string | null;
 }
 
 interface PostItem {
@@ -181,6 +208,13 @@ function formatDate(value: string | null): string {
   return d.toLocaleDateString('ru-RU', { day: '2-digit', month: 'short', year: 'numeric' });
 }
 
+/** Локальная дата браузера для input[type=date]; пустая строка безопасна. */
+function todayInput(): string {
+  const d = new Date();
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 function errorOf(json: unknown, fallback: string): string {
   if (json && typeof json === 'object' && 'error' in json && typeof json.error === 'string') {
     return json.error;
@@ -199,6 +233,8 @@ export function BlogDetail({ slug }: { slug: string }) {
   const [prompts, setPrompts] = useState<AgentPromptItem[]>([]);
   const [schedule, setSchedule] = useState<ScheduleEntry[]>([]);
   const [runs, setRuns] = useState<ScheduleRun[]>([]);
+  const [oneOffs, setOneOffs] = useState<OneOffEntry[]>([]);
+  const [oneOffRuns, setOneOffRuns] = useState<OneOffRun[]>([]);
   const [posts, setPosts] = useState<PostItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -240,6 +276,18 @@ export function BlogDetail({ slug }: { slug: string }) {
   const [scheduleDirty, setScheduleDirty] = useState(false);
   const [scheduleSaving, setScheduleSaving] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
+
+  // разовые праздничные посты
+  const [oneOffDate, setOneOffDate] = useState(todayInput);
+  const [oneOffTime, setOneOffTime] = useState('09:00');
+  const [oneOffTz, setOneOffTz] = useState('Europe/Moscow');
+  const [oneOffTopic, setOneOffTopic] = useState('');
+  const [oneOffComment, setOneOffComment] = useState('');
+  const [oneOffVariants, setOneOffVariants] = useState(1);
+  const [oneOffPublish, setOneOffPublish] = useState(true);
+  const [oneOffSaving, setOneOffSaving] = useState(false);
+  const [oneOffError, setOneOffError] = useState<string | null>(null);
+  const [oneOffDeleteTarget, setOneOffDeleteTarget] = useState<OneOffEntry | null>(null);
 
   // manual topic post
   const [topic, setTopic] = useState('');
@@ -285,10 +333,11 @@ export function BlogDetail({ slug }: { slug: string }) {
     setLoading(true);
     setError(null);
     try {
-      const [blogResp, promptsResp, scheduleResp, postsResp] = await Promise.all([
+      const [blogResp, promptsResp, scheduleResp, oneOffResp, postsResp] = await Promise.all([
         fetch(`/api/blogs/${encodeURIComponent(slug)}`, { cache: 'no-store' }),
         fetch(`/api/blogs/${encodeURIComponent(slug)}/agent-prompts`, { cache: 'no-store' }),
         fetch(`/api/blogs/${encodeURIComponent(slug)}/schedule`, { cache: 'no-store' }),
+        fetch(`/api/blogs/${encodeURIComponent(slug)}/one-off-posts`, { cache: 'no-store' }),
         fetch(`/api/blog/posts?limit=5&blog=${encodeURIComponent(slug)}`, { cache: 'no-store' }),
       ]);
       const blogJson = (await blogResp.json().catch(() => ({}))) as { blog?: BlogDetailDto; error?: string };
@@ -313,10 +362,24 @@ export function BlogDetail({ slug }: { slug: string }) {
           schedules?: ScheduleEntry[];
           runs?: ScheduleRun[];
         };
-        setSchedule((data.schedules ?? []).map((s) => ({ ...s })));
+        setSchedule(
+          (data.schedules ?? []).map((s) => ({
+            ...s,
+            autoPublish: s.autoPublish ?? null,
+          })),
+        );
         setRuns(data.runs ?? []);
         setScheduleDirty(false);
         setTzTouched({});
+      }
+
+      if (oneOffResp.ok) {
+        const data = (await oneOffResp.json().catch(() => ({}))) as {
+          oneOffs?: OneOffEntry[];
+          runs?: OneOffRun[];
+        };
+        setOneOffs(data.oneOffs ?? []);
+        setOneOffRuns(data.runs ?? []);
       }
 
       if (postsResp.ok) {
@@ -613,7 +676,7 @@ export function BlogDetail({ slug }: { slug: string }) {
     setSchedule((prev) => {
       const used = new Set(prev.map((s) => s.dayOfWeek));
       const day = [6, 0, 1, 2, 3, 4, 5].find((d) => !used.has(d)) ?? 6;
-      return [...prev, { dayOfWeek: day, timeLocal: '10:00', timezone: 'Europe/Moscow', topic: '', variants: 1, enabled: true }];
+      return [...prev, { dayOfWeek: day, timeLocal: '10:00', timezone: 'Europe/Moscow', topic: '', variants: 1, autoPublish: null, enabled: true }];
     });
     setScheduleDirty(true);
   };
@@ -631,7 +694,12 @@ export function BlogDetail({ slug }: { slug: string }) {
       });
       const data = (await resp.json().catch(() => ({}))) as { schedules?: ScheduleEntry[]; error?: string };
       if (!resp.ok) throw new Error(errorOf(data, `HTTP ${resp.status}`));
-      setSchedule((data.schedules ?? []).map((s) => ({ ...s })));
+      setSchedule(
+        (data.schedules ?? []).map((s) => ({
+          ...s,
+          autoPublish: s.autoPublish ?? null,
+        })),
+      );
       setScheduleDirty(false);
       setTzTouched({});
       toast('ok', 'Расписание сохранено');
@@ -639,6 +707,73 @@ export function BlogDetail({ slug }: { slug: string }) {
       toast('err', e instanceof Error ? e.message : 'Не удалось сохранить расписание');
     } finally {
       setScheduleSaving(false);
+    }
+  };
+
+  const createOneOff = async (): Promise<void> => {
+    if (!blog || oneOffSaving) return;
+    const cleanTopic = oneOffTopic.trim();
+    if (cleanTopic.length < 3) {
+      setOneOffError('Тема: минимум 3 символа');
+      return;
+    }
+    if (timezoneError(oneOffTz) !== null) {
+      setOneOffError(TZ_ERROR);
+      return;
+    }
+    setOneOffSaving(true);
+    setOneOffError(null);
+    try {
+      const resp = await fetch(`/api/blogs/${encodeURIComponent(blog.slug)}/one-off-posts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          runDate: oneOffDate,
+          timeLocal: oneOffTime,
+          timezone: oneOffTz,
+          topic: cleanTopic,
+          ...(oneOffComment.trim() ? { comment: oneOffComment.trim() } : {}),
+          variants: oneOffVariants,
+          autoPublish: oneOffPublish,
+        }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as { oneOff?: OneOffEntry; error?: string };
+      if (!resp.ok || !data.oneOff) throw new Error(errorOf(data, `HTTP ${resp.status}`));
+      const created = data.oneOff;
+      setOneOffs((prev) =>
+        [...prev, created].sort((a, b) =>
+          `${a.runDate} ${a.timeLocal}`.localeCompare(`${b.runDate} ${b.timeLocal}`),
+        ),
+      );
+      setOneOffTopic('');
+      setOneOffComment('');
+      toast(
+        'ok',
+        oneOffPublish ? 'Разовый пост запланирован и опубликуется' : 'Разовый пост запланирован как черновик',
+      );
+    } catch (e) {
+      setOneOffError(e instanceof Error ? e.message : 'Не удалось запланировать пост');
+    } finally {
+      setOneOffSaving(false);
+    }
+  };
+
+  const deleteOneOff = async (): Promise<void> => {
+    const target = oneOffDeleteTarget;
+    if (!target || !blog) return;
+    try {
+      const resp = await fetch(
+        `/api/blogs/${encodeURIComponent(blog.slug)}/one-off-posts?id=${target.id}`,
+        { method: 'DELETE' },
+      );
+      const data = (await resp.json().catch(() => ({}))) as { error?: string };
+      if (!resp.ok) throw new Error(errorOf(data, `HTTP ${resp.status}`));
+      setOneOffs((prev) => prev.filter((item) => item.id !== target.id));
+      setOneOffDeleteTarget(null);
+      toast('ok', 'Разовый пост удалён');
+    } catch (e) {
+      setOneOffDeleteTarget(null);
+      toast('err', e instanceof Error ? e.message : 'Не удалось удалить разовый пост');
     }
   };
 
@@ -1080,12 +1215,13 @@ export function BlogDetail({ slug }: { slug: string }) {
       ) : null}
 
       {tab === 'schedule' ? (
+        <div className="space-y-4">
         <Card label="расписание постов (дни недели)">
           <div className="space-y-4">
             <p className="text-xs text-dim">
-              Слоты запускаются в локальном времени таймзоны (окно догона 3 часа). Черновики по
-              умолчанию; автопубликация — общий тумблер правила блога (он же для интервальных
-              прогонов).
+              Слоты запускаются в локальном времени таймзоны (окно догона 3 часа). Публикацию
+              выбирайте у каждого слота: «как у блога» наследует общий тумблер правила, «только
+              черновик» и «публиковать» переопределяют его.
             </p>
             <p className="text-xs text-dim">
               Интервальная автоматизация:{' '}
@@ -1096,7 +1232,14 @@ export function BlogDetail({ slug }: { slug: string }) {
               <Link className="text-accent hover:underline" href="/automation">
                 изменить в /automation
               </Link>
+              . Тумблер правила — только fallback для слотов «как у блога».
             </p>
+            {blog.slug !== 'lookatfacts' && !blog.tgChatId ? (
+              <p className="rounded-md border border-warn/40 bg-warn/10 p-2 text-xs text-warn">
+                У блога не задан Telegram chat_id: автопубликация не сработает, посты останутся
+                черновиками. Укажите канал во вкладке «Настройки».
+              </p>
+            ) : null}
             {schedule.length === 0 ? (
               <p className="rounded-md border border-line bg-surface-2 p-3 text-sm text-dim">Слотов нет — добавьте день и время.</p>
             ) : (
@@ -1132,6 +1275,23 @@ export function BlogDetail({ slug }: { slug: string }) {
                       <Field id={`slot-${i}-variants`} label="вариантов">
                         <select className={INPUT_CLASS} value={s.variants} onChange={(e) => updateSlot(i, { variants: Number(e.target.value) })} disabled={scheduleSaving}>
                           <option value={1}>1</option><option value={2}>2</option><option value={3}>3</option>
+                        </select>
+                      </Field>
+                      <Field id={`slot-${i}-publish`} label="публикация">
+                        <select
+                          className={INPUT_CLASS}
+                          value={s.autoPublish === null ? 'inherit' : s.autoPublish ? 'on' : 'off'}
+                          onChange={(e) =>
+                            updateSlot(i, {
+                              autoPublish:
+                                e.target.value === 'inherit' ? null : e.target.value === 'on',
+                            })
+                          }
+                          disabled={scheduleSaving}
+                        >
+                          <option value="inherit">как у блога</option>
+                          <option value="on">публиковать</option>
+                          <option value="off">только черновик</option>
                         </select>
                       </Field>
                       <label className="flex items-center gap-2 pb-2">
@@ -1178,7 +1338,165 @@ export function BlogDetail({ slug }: { slug: string }) {
             </div>
           </div>
         </Card>
+
+        <Card label="разовые посты (праздники)">
+          <div className="space-y-4">
+            <p className="text-xs text-dim">
+              Пост на конкретную дату: праздник, престольный день, объявление. Один раз — без
+              недельного повтора. Публикация включается галочкой; без неё останется черновик.
+            </p>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <Field id="oneoff-date" label="дата">
+                <input
+                  type="date"
+                  className={`${INPUT_CLASS} w-full`}
+                  value={oneOffDate}
+                  onChange={(e) => setOneOffDate(e.target.value)}
+                  disabled={oneOffSaving}
+                />
+              </Field>
+              <Field id="oneoff-time" label="время">
+                <input
+                  type="time"
+                  className={`${INPUT_CLASS} w-full`}
+                  value={oneOffTime}
+                  onChange={(e) => setOneOffTime(e.target.value)}
+                  disabled={oneOffSaving}
+                />
+              </Field>
+              <Field
+                id="oneoff-tz"
+                label="часовой пояс"
+                hint="IANA-зона: Europe/Moscow"
+                error={timezoneError(oneOffTz) !== null ? TZ_ERROR : undefined}
+              >
+                <input
+                  className={`${INPUT_CLASS} w-full`}
+                  list="tz-suggestions"
+                  value={oneOffTz}
+                  onChange={(e) => setOneOffTz(e.target.value)}
+                  disabled={oneOffSaving}
+                />
+              </Field>
+              <Field id="oneoff-variants" label="вариантов">
+                <select
+                  className={`${INPUT_CLASS} w-full`}
+                  value={oneOffVariants}
+                  onChange={(e) => setOneOffVariants(Number(e.target.value))}
+                  disabled={oneOffSaving}
+                >
+                  <option value={1}>1</option>
+                  <option value={2}>2</option>
+                  <option value={3}>3</option>
+                </select>
+              </Field>
+            </div>
+            <Field id="oneoff-topic" label="тема / фокус">
+              <input
+                className={`${INPUT_CLASS} w-full`}
+                value={oneOffTopic}
+                maxLength={500}
+                onChange={(e) => setOneOffTopic(e.target.value)}
+                placeholder="Рождественская служба 7 января"
+                disabled={oneOffSaving}
+              />
+            </Field>
+            <Field
+              id="oneoff-comment"
+              label="комментарий автора (необязательно)"
+              hint="Что обязательно упомянуть: время, место, детали, тон."
+            >
+              <Textarea
+                value={oneOffComment}
+                onValueChange={setOneOffComment}
+                max={1000}
+                rows={3}
+                disabled={oneOffSaving}
+              />
+            </Field>
+            <label className="flex items-center gap-2 text-sm text-dim">
+              <input
+                type="checkbox"
+                checked={oneOffPublish}
+                onChange={(e) => setOneOffPublish(e.target.checked)}
+                className="accent-accent"
+                disabled={oneOffSaving}
+              />
+              опубликовать автоматически в канал блога
+            </label>
+            {oneOffPublish && blog.slug !== 'lookatfacts' && !blog.tgChatId ? (
+              <p className="text-xs text-warn">
+                Канал не задан — пост сохранится черновиком до настройки chat_id.
+              </p>
+            ) : null}
+            {oneOffError ? <p role="alert" className="text-xs text-err">{oneOffError}</p> : null}
+            <Button
+              variant="primary"
+              onClick={() => void createOneOff()}
+              disabled={oneOffSaving || oneOffTopic.trim().length < 3 || timezoneError(oneOffTz) !== null}
+              loading={oneOffSaving}
+            >
+              Запланировать пост
+            </Button>
+
+            {oneOffs.length === 0 ? (
+              <p className="rounded-md border border-line bg-surface-2 p-3 text-sm text-dim">
+                Разовых постов нет. Праздник появится здесь после планирования.
+              </p>
+            ) : (
+              <ul className="space-y-2">
+                {oneOffs.map((item) => {
+                  const last = oneOffRuns.find((run) => run.oneOffId === item.id);
+                  return (
+                    <li key={item.id} className="rounded-md border border-line bg-surface-2 p-3">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0 space-y-1">
+                          <div className="font-mono text-xs text-dim">
+                            {item.runDate} {item.timeLocal} · {item.timezone}
+                          </div>
+                          <div className="text-sm text-ink">{item.topic}</div>
+                          <div className="text-xs text-dim">
+                            {item.autoPublish ? 'публикация вкл' : 'только черновик'} · вариантов{' '}
+                            {item.variants}
+                            {last
+                              ? ` · ${last.status}: ${last.message}`
+                              : ' · ещё не запускался'}
+                          </div>
+                        </div>
+                        <Button
+                          variant="danger"
+                          size="sm"
+                          onClick={() => setOneOffDeleteTarget(item)}
+                          disabled={oneOffSaving}
+                        >
+                          Удалить
+                        </Button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        </Card>
+        </div>
       ) : null}
+
+      <ConfirmDialog
+        open={oneOffDeleteTarget !== null}
+        onClose={() => setOneOffDeleteTarget(null)}
+        onConfirm={deleteOneOff}
+        title="Удалить разовый пост?"
+        tone="danger"
+        confirmLabel="Удалить"
+        body={
+          <p>
+            «{oneOffDeleteTarget?.topic}» на {oneOffDeleteTarget?.runDate}{' '}
+            {oneOffDeleteTarget?.timeLocal} будет удалён из расписания. Опубликованный или
+            выполняющийся пост удалить нельзя; неудачную попытку можно отменить.
+          </p>
+        }
+      />
 
       <Dialog open={previewOpen} onClose={() => setPreviewOpen(false)} title="Как увидит модель" footer={<Button onClick={() => setPreviewOpen(false)}>Закрыть</Button>}>
         <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap rounded-md border border-line bg-surface-2 p-3 font-mono text-xs leading-relaxed text-ink">

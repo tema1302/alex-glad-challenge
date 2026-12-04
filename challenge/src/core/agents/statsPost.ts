@@ -78,8 +78,9 @@ export async function writePostFromTweet(
   if (opts.factCheck !== false) {
     opts.signal?.throwIfAborted();
     const checker = new FactChecker(client, {
-      channel: opts.profile?.active?.канал,
+      channel: opts.profile?.active?.канал ?? blog?.name,
       topic: opts.profile?.active?.тематика,
+      context: blog?.context_prompt ?? undefined,
       reasoningPrompt: blog ? resolveBlogAgentPrompt(db, blog, 'factcheck.reasoning').prompt : null,
       verdictPrompt: blog ? resolveBlogAgentPrompt(db, blog, 'factcheck.verdict').prompt : null,
     });
