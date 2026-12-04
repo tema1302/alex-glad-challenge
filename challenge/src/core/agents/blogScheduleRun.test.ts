@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 import { BlogDb } from '../db.js';
 import { BlogScheduleStore, MAX_ATTEMPTS } from '../blogSchedule.js';
@@ -34,6 +35,16 @@ function fakeClient(reply: (i: number) => string = (i) => `Вариант ${i}`)
   let i = 0;
   client.chat = async () => reply(i++);
   return client;
+}
+
+function ageSchedules(dir: string): void {
+  const db = new DatabaseSync(path.join(dir, 'schedule.sqlite'));
+  try {
+    db.prepare("UPDATE blog_schedules SET created_at = '2026-10-01 10:00:00'").run();
+    db.prepare("UPDATE blog_one_off_posts SET created_at = '2026-10-01 10:00:00'").run();
+  } finally {
+    db.close();
+  }
 }
 
 function rule(autoPublish: boolean): AutomationRuleRow {
@@ -239,6 +250,7 @@ test('scheduleRun: crash после insert — stale retry публикует с
 
 test('scheduleRun: сбой публикации ретраится тем же постом, без дубля черновика', async () => {
   const { dir, db, store, blog, now } = setup();
+  let current = now;
   let publishCalls = 0;
   try {
     store.replaceForBlog(blog.id, [
@@ -253,7 +265,7 @@ test('scheduleRun: сбой публикации ретраится тем же 
         publishCalls++;
         return publishCalls === 1 ? { ok: false, error: 'tg down' } : { ok: true, messageId: 5 };
       },
-      now: () => now,
+      now: () => current,
     });
 
     const [failed] = await runner.runDue();
@@ -263,6 +275,7 @@ test('scheduleRun: сбой публикации ретраится тем же 
     assert.notEqual(postId, null);
     assert.equal(db.recentPosts(10, blog.id).length, 1);
 
+    current = new Date(current.getTime() + 5 * 60_000);
     const [retried] = await runner.runDue();
     assert.equal(retried.status, 'success');
     assert.equal(retried.postId, postId);
@@ -276,11 +289,14 @@ test('scheduleRun: сбой публикации ретраится тем же 
   }
 });
 
-test('scheduleRun: сбой генерации ретраится ровно MAX_ATTEMPTS раз', async () => {
+test('scheduleRun: сбой генерации ретраится ровно MAX_ATTEMPTS раз с backoff', async () => {
   const { dir, db, store, blog, now } = setup();
+  let current = now;
+  let calls = 0;
   try {
     const client = fakeClient();
     client.chat = async () => {
+      calls++;
       throw new Error('LLM unavailable');
     };
     const runner = createBlogScheduleRunner({
@@ -288,15 +304,22 @@ test('scheduleRun: сбой генерации ретраится ровно MAX
       store,
       client,
       getRule: () => null,
-      now: () => now,
+      now: () => current,
     });
 
-    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-      const [outcome] = await runner.runDue();
-      assert.equal(outcome.status, 'error', `attempt ${attempt}`);
-      assert.equal(outcome.postId, null);
-    }
+    const first = await runner.runDue();
+    assert.equal(first[0]?.status, 'error', 'attempt 1');
+    current = new Date(current.getTime() + 60_000);
+    assert.deepEqual(await runner.runDue(), [], 'через минуту backoff ещё действует');
+    current = new Date(current.getTime() + 4 * 60_000);
+    const second = await runner.runDue();
+    assert.equal(second[0]?.status, 'error', 'attempt 2 через 5 минут');
+    current = new Date(current.getTime() + 15 * 60_000);
+    const third = await runner.runDue();
+    assert.equal(third[0]?.status, 'error', 'attempt 3 через 15 минут');
+
     assert.deepEqual(await runner.runDue(), [], 'лимит попыток исчерпан');
+    assert.equal(calls, MAX_ATTEMPTS);
     assert.equal(db.recentPosts(10, blog.id).length, 0);
     assert.equal(store.listRuns(5)[0].attempts, MAX_ATTEMPTS);
   } finally {
@@ -421,6 +444,7 @@ test('scheduleRun: разовый пост публикуется по дате 
 
 test('scheduleRun: сбой публикации разового поста ретраится тем же постом', async () => {
   const { dir, db, store, blog, now } = setup();
+  let current = now;
   let publishCalls = 0;
   try {
     store.replaceForBlog(blog.id, []);
@@ -445,7 +469,7 @@ test('scheduleRun: сбой публикации разового поста р�
         publishCalls++;
         return publishCalls === 1 ? { ok: false, error: 'tg down' } : { ok: true, messageId: 5 };
       },
-      now: () => now,
+      now: () => current,
     });
 
     const [failed] = await runner.runDue();
@@ -454,6 +478,7 @@ test('scheduleRun: сбой публикации разового поста р�
     assert.notEqual(postId, null);
     assert.equal(db.recentPosts(10, blog.id).length, 1);
 
+    current = new Date(current.getTime() + 5 * 60_000);
     const [retried] = await runner.runDue();
     assert.equal(retried.status, 'success');
     assert.equal(retried.postId, postId);
@@ -500,6 +525,171 @@ test('scheduleRun: разовый пост с autoPublish=false остаётся
     assert.equal(outcome.status, 'success');
     assert.match(outcome.message, /черновики/);
     assert.equal(publishCalls, 0);
+  } finally {
+    store.close();
+    db.close();
+    safeRm(dir);
+  }
+});
+
+test('scheduleRun: истёкшее окно без запуска пишет missed без поста и дубля', async () => {
+  const { dir, db, store, blog } = setup();
+  try {
+    store.replaceForBlog(blog.id, [
+      { dayOfWeek: 6, timeLocal: '10:00', topic: 'Суббота', variants: 1 },
+    ]);
+    ageSchedules(dir);
+    const at = new Date('2026-10-24T10:00:00Z'); // 13:00 MSK, окно истекло
+    const runner = createBlogScheduleRunner({
+      blogDb: db,
+      store,
+      client: fakeClient(),
+      getRule: () => null,
+      now: () => at,
+    });
+
+    assert.deepEqual(await runner.runDue(), [], 'due-слотов нет');
+    const runs = store.listRuns(5, blog.id);
+    assert.equal(runs.length, 1);
+    assert.equal(runs[0].status, 'missed');
+    assert.equal(runs[0].attempts, 0);
+    assert.equal(runs[0].post_id, null);
+    assert.match(runs[0].message, /пропущен/);
+    assert.equal(db.recentPosts(10, blog.id).length, 0, 'пост не создан');
+
+    assert.deepEqual(await runner.runDue(), []);
+    assert.equal(store.listRuns(5, blog.id).length, 1, 'missed не дублируется');
+  } finally {
+    store.close();
+    db.close();
+    safeRm(dir);
+  }
+});
+
+test('scheduleRun: истёкшее окно one-off пишет missed без публикации', async () => {
+  const { dir, db, store, blog } = setup();
+  let publishCalls = 0;
+  try {
+    store.replaceForBlog(blog.id, []);
+    store.createOneOff(
+      blog.id,
+      {
+        runDate: '2026-10-24',
+        timeLocal: '10:00',
+        timezone: 'Europe/Moscow',
+        topic: 'Праздник',
+        variants: 1,
+        autoPublish: true,
+      },
+      new Date('2026-10-01T09:00:00Z'),
+    );
+    ageSchedules(dir);
+    const at = new Date('2026-10-24T10:00:00Z'); // 13:00 MSK
+    const runner = createBlogScheduleRunner({
+      blogDb: db,
+      store,
+      client: fakeClient(),
+      getRule: () => null,
+      publish: async (): Promise<PublishResult> => {
+        publishCalls++;
+        return { ok: true, messageId: 1 };
+      },
+      now: () => at,
+    });
+
+    assert.deepEqual(await runner.runDue(), []);
+    const runs = store.listOneOffRuns(5, blog.id);
+    assert.equal(runs[0]?.status, 'missed');
+    assert.equal(runs[0]?.attempts, 0);
+    assert.equal(runs[0]?.post_id, null);
+    assert.equal(publishCalls, 0, 'пропущенный слот не публикуется');
+  } finally {
+    store.close();
+    db.close();
+    safeRm(dir);
+  }
+});
+
+test('scheduleRun: зависший running вне окна закрывается error, missed не появляется', async () => {
+  const { dir, db, store, blog } = setup();
+  try {
+    const [s] = store.replaceForBlog(blog.id, [
+      { dayOfWeek: 6, timeLocal: '10:00', variants: 1 },
+    ]);
+    ageSchedules(dir);
+    const runId = store.claim(
+      {
+        schedule: s,
+        blogId: blog.id,
+        slotKey: `${blog.id}:${s.id}:2026-10-24:10:00`,
+        localDate: '2026-10-24',
+      },
+      new Date('2026-10-24T07:00:00Z'),
+    );
+    assert.notEqual(runId, null);
+
+    const at = new Date('2026-10-24T10:01:00Z'); // 13:01 MSK, слот вне окна
+    const runner = createBlogScheduleRunner({
+      blogDb: db,
+      store,
+      client: fakeClient(),
+      getRule: () => null,
+      now: () => at,
+    });
+    assert.deepEqual(await runner.runDue(), []);
+    assert.equal(store.getRun(runId!)?.status, 'error');
+    assert.match(store.getRun(runId!)?.message ?? '', /аренда/);
+    assert.equal(store.listRuns(5, blog.id).length, 1, 'missed поверх error не пишется');
+  } finally {
+    store.close();
+    db.close();
+    safeRm(dir);
+  }
+});
+
+test('scheduleRun: missed не появляется для архивного блога', async () => {
+  const { dir, db, store, blog } = setup();
+  try {
+    db.setBlogArchived(blog.id, true);
+    store.replaceForBlog(blog.id, [
+      { dayOfWeek: 6, timeLocal: '10:00', variants: 1 },
+    ]);
+    ageSchedules(dir);
+    const at = new Date('2026-10-24T10:00:00Z');
+    const runner = createBlogScheduleRunner({
+      blogDb: db,
+      store,
+      client: fakeClient(),
+      getRule: () => null,
+      now: () => at,
+    });
+
+    assert.deepEqual(await runner.runDue(), []);
+    assert.equal(store.listRuns(5, blog.id).length, 0, 'архивный блог не шумит missed');
+  } finally {
+    store.close();
+    db.close();
+    safeRm(dir);
+  }
+});
+
+test('scheduleRun: orphan-слот без блога не создаёт missed', async () => {
+  const { dir, db, store, blog } = setup();
+  try {
+    store.replaceForBlog(blog.id, []);
+    store.replaceForBlog(999, [{ dayOfWeek: 6, timeLocal: '10:00', variants: 1 }]);
+    ageSchedules(dir);
+    const at = new Date('2026-10-24T10:00:00Z');
+    const runner = createBlogScheduleRunner({
+      blogDb: db,
+      store,
+      client: fakeClient(),
+      getRule: () => null,
+      now: () => at,
+    });
+
+    assert.deepEqual(await runner.runDue(), []);
+    assert.equal(store.listRuns(5, 999).length, 0, 'blog_id без BlogDb не шумит missed');
   } finally {
     store.close();
     db.close();

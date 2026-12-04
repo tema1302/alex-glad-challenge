@@ -172,8 +172,12 @@ tg/collect) её не принимают. Ошибки 400/401/429/503 такж�
 `autoPublish: boolean | null` (`null` = наследовать `automation_rules.auto_publish`),
 `enabled`. PUT — полная замена `{entries:[...]}` (≤14); отсутствие `autoPublish`
 у старого клиента сохраняет прежнее значение слота по `(dayOfWeek,timeLocal)`.
-GET также отдаёт `runs` этого блога. `400` — валидация/дубль, `404` — блог,
-`401` — нет auth.
+GET также отдаёт `runs` этого блога. `runs[].status`:
+`running | success | error | missed`; `missed` — окно 180 минут истекло без
+запуска, `attempts=0`, `postId=null`, `message` объясняет слот. Ошибка
+ретраится с backoff 5/15 минут; если следующий retry не успевает до конца
+окна, запись остаётся терминальным `error` (попытка была, missed не пишется).
+`400` — валидация/дубль, `404` — блог, `401` — нет auth.
 
 ### `GET/POST/DELETE /api/blogs/[slug]/one-off-posts`
 
@@ -181,6 +185,7 @@ GET также отдаёт `runs` этого блога. `400` — валида
 
 - `GET` → `{ok, blog, oneOffs, runs}`; `oneOff` = `{id, runDate, timeLocal,
   timezone, topic, comment, variants, autoPublish, enabled, createdAt, updatedAt}`.
+  `runs[].status` тот же: `running | success | error | missed`.
 - `POST` `{runDate:'YYYY-MM-DD', timeLocal:'HH:MM', timezone?, topic, comment?,
   variants?, autoPublish?}` → `201 {ok, oneOff}`. `autoPublish` по умолчанию
   `true`. Прошлая дата/время старше окна 3 ч и дубль `(runDate,timeLocal)` —
@@ -212,6 +217,7 @@ GET также отдаёт `runs` этого блога. `400` — валида
 `blogs/[slug]/one-off-posts` и Telegram-команды `/пост`/`/отложить`
 возвращают/сообщают ошибку «блог в архиве»; автоматизация и расписание (включая
 разовые посты) помечают запуск ошибкой «блог в архиве — пропущено».
+Missed-scan пропускает архивные блоги, чтобы не создавать шум в истории.
 Чтение постов/новостей остаётся доступным.
 
 ### Blog-scoped публикация и конвейер

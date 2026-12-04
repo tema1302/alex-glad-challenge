@@ -153,6 +153,35 @@ describe('/api/blogs/[slug]/schedule', () => {
     expect(mocks.listRuns).toHaveBeenCalledWith(10, 7);
   });
 
+  it('GET отдаёт missed-статус без маппинга', async () => {
+    mocks.listRuns.mockReturnValue([
+      {
+        id: 10,
+        schedule_id: 3,
+        blog_id: 7,
+        slot_key: '7:3:2026-10-24:10:00',
+        status: 'missed',
+        attempts: 0,
+        post_id: null,
+        message: 'Слот 2026-10-24 10:00 (Europe/Moscow) пропущен: окно 180 мин истекло',
+        started_at: '2026-10-24T10:01:00.000Z',
+        finished_at: '2026-10-24T10:01:00.000Z',
+      },
+    ]);
+    const res = await GET(req('GET'), ctx());
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toMatchObject({
+      runs: [
+        {
+          status: 'missed',
+          attempts: 0,
+          postId: null,
+          message: expect.stringContaining('пропущен'),
+        },
+      ],
+    });
+  });
+
   it('PUT невалидное время → 400, без записи', async () => {
     const res = await PUT(
       req('PUT', { entries: [{ dayOfWeek: 6, timeLocal: '9:00' }] }),

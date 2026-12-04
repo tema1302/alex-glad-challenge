@@ -10,6 +10,7 @@ import { blogPatchSchema } from '../../../../lib/shared/forms';
 import { requireApiAuth } from '../../../../lib/auth';
 import { ProfileManager, dataPath } from '../../../../lib/server/challenge';
 import { getBlogDb, withDb } from '../../../../lib/server/db';
+import { getBlogScheduleStore } from '../../../../lib/server/blog-schedule-service';
 import { toBlogDto } from '../../../../lib/server/blogs';
 
 export const runtime = 'nodejs';
@@ -78,6 +79,10 @@ export async function PATCH(
 
     if (patch.status !== undefined) {
       db.setBlogArchived(blog.id, patch.status === 'archived');
+      // Архив — пауза, а не пропуск: идемпотентно сдвигаем watermark при
+      // каждом явном PATCH status, чтобы после возврата не создать missed за
+      // слоты, которые намеренно не запускались. Повторный PATCH безопасен.
+      getBlogScheduleStore().resetMissedTracking(blog.id, new Date());
     }
     db.updateBlog(blog.id, {
       ...(patch.name !== undefined ? { name: patch.name } : {}),

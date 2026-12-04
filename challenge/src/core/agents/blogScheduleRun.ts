@@ -37,6 +37,8 @@ export interface BlogScheduleRunnerOptions {
   readonly profileDir?: string;
   readonly now?: () => Date;
   readonly windowMinutes?: number;
+  /** Сколько часов после окна ещё фиксировать missed (по умолчанию 7 дней). */
+  readonly missedLookbackHours?: number;
 }
 
 export interface ScheduleRunOutcome {
@@ -356,7 +358,8 @@ export function createBlogScheduleRunner(
 
   return {
     async runDue(): Promise<ScheduleRunOutcome[]> {
-      const slots = opts.store.due(now(), opts.windowMinutes ?? 180);
+      const windowMinutes = opts.windowMinutes ?? 180;
+      const slots = opts.store.due(now(), windowMinutes);
       const out: ScheduleRunOutcome[] = [];
       for (const slot of slots) {
         const runId = opts.store.claim(slot, now());
@@ -402,10 +405,28 @@ export function createBlogScheduleRunner(
         const profile = loadBlogProfile(opts.profileDir, blog);
         out.push(await runSlot(slot, runId, profile, blog, startedAt));
       }
-      for (const slot of opts.store.dueOneOff(now(), opts.windowMinutes ?? 180)) {
+      for (const slot of opts.store.dueOneOff(now(), windowMinutes)) {
         const result = await processOneOffSlot(slot);
         if (result) out.push(result);
       }
+
+      // После due: закрыть зависшие running вне окна и зафиксировать слоты,
+      // которые так и не были запущены. Архивные/удалённые блоги не шумят missed.
+      const scanNow = now();
+      opts.store.releaseStaleRuns(scanNow);
+      const activeBlogIds = new Set(
+        opts.blogDb
+          .listBlogs()
+          .filter((b) => b.archived_at === null)
+          .map((b) => b.id),
+      );
+      opts.store.recordMissed(scanNow, {
+        windowMinutes,
+        ...(opts.missedLookbackHours !== undefined
+          ? { lookbackHours: opts.missedLookbackHours }
+          : {}),
+        allowedBlogIds: activeBlogIds,
+      });
       return out;
     },
   };

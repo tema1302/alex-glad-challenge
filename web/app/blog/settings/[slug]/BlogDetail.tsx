@@ -81,7 +81,7 @@ interface ScheduleEntry {
 
 interface ScheduleRun {
   id: number;
-  status: 'running' | 'success' | 'error';
+  status: 'running' | 'success' | 'error' | 'missed';
   attempts: number;
   postId: number | null;
   message: string;
@@ -105,12 +105,28 @@ interface OneOffEntry {
 interface OneOffRun {
   id: number;
   oneOffId: number;
-  status: 'running' | 'success' | 'error';
+  status: 'running' | 'success' | 'error' | 'missed';
   attempts: number;
   postId: number | null;
   message: string;
   startedAt: string;
   finishedAt: string | null;
+}
+
+type RunTone = 'ok' | 'err' | 'warn' | 'dim';
+
+const RUN_STATUS_META: Record<string, { label: string; tone: RunTone }> = {
+  success: { label: 'готово', tone: 'ok' },
+  error: { label: 'ошибка', tone: 'err' },
+  running: { label: 'выполняется', tone: 'dim' },
+  missed: { label: 'пропущен', tone: 'warn' },
+};
+
+/** Неизвестный статус не ломает историю: показываем код нейтрально. */
+function runStatusMeta(status: string): { label: string; tone: RunTone } {
+  return Object.hasOwn(RUN_STATUS_META, status)
+    ? RUN_STATUS_META[status]
+    : { label: status, tone: 'dim' };
 }
 
 interface PostItem {
@@ -920,18 +936,19 @@ export function BlogDetail({ slug }: { slug: string }) {
               <p className="text-sm text-dim">Запусков пока не было.</p>
             ) : (
               <ul className="space-y-2 text-xs">
-                {runs.slice(0, 5).map((r) => (
-                  <li key={r.id} className="flex flex-wrap items-center gap-2">
-                    {/* running ≠ ошибка: «выполняется» — нейтрально, как в /automation. */}
-                    <Badge tone={r.status === 'success' ? 'ok' : r.status === 'error' ? 'err' : 'dim'}>
-                      {r.status}
-                    </Badge>
-                    <span className="text-dim">{r.startedAt}</span>
-                    <span>попыток: {r.attempts}</span>
-                    <span className="text-dim">{r.message}</span>
-                    {r.postId ? <Link className="text-accent hover:underline" href={`/blog/posts/${r.postId}`}>#{r.postId}</Link> : null}
-                  </li>
-                ))}
+                {runs.slice(0, 10).map((r) => {
+                  const meta = runStatusMeta(r.status);
+                  return (
+                    <li key={r.id} className="flex flex-wrap items-center gap-2">
+                      {/* running ≠ ошибка: «выполняется» — нейтрально, missed — warn. */}
+                      <Badge tone={meta.tone}>{meta.label}</Badge>
+                      <span className="text-dim">{r.startedAt}</span>
+                      {r.attempts > 0 ? <span>попыток: {r.attempts}</span> : null}
+                      <span className="text-dim">{r.message}</span>
+                      {r.postId ? <Link className="text-accent hover:underline" href={`/blog/posts/${r.postId}`}>#{r.postId}</Link> : null}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </Card>
@@ -1447,6 +1464,7 @@ export function BlogDetail({ slug }: { slug: string }) {
               <ul className="space-y-2">
                 {oneOffs.map((item) => {
                   const last = oneOffRuns.find((run) => run.oneOffId === item.id);
+                  const lastMeta = last ? runStatusMeta(last.status) : null;
                   return (
                     <li key={item.id} className="rounded-md border border-line bg-surface-2 p-3">
                       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -1458,8 +1476,8 @@ export function BlogDetail({ slug }: { slug: string }) {
                           <div className="text-xs text-dim">
                             {item.autoPublish ? 'публикация вкл' : 'только черновик'} · вариантов{' '}
                             {item.variants}
-                            {last
-                              ? ` · ${last.status}: ${last.message}`
+                            {last && lastMeta
+                              ? ` · ${lastMeta.label}: ${last.message}`
                               : ' · ещё не запускался'}
                           </div>
                         </div>
