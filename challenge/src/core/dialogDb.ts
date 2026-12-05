@@ -48,6 +48,12 @@ export interface PastQaRow {
   ts: string;
 }
 
+// Сводные счётчики диалоговой БД для dashboard/briefing.
+export interface DialogStats {
+  readonly chats: number;
+  readonly messages: number;
+}
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS chats (
   id TEXT PRIMARY KEY,
@@ -168,6 +174,19 @@ export class DialogDb {
       .prepare('SELECT COUNT(*) AS n FROM messages WHERE chat_id = ?')
       .get(chatId) as { n: number };
     return row.n;
+  }
+
+  // Счётчики чатов и сообщений одним запросом — заменяет listChats(2000) + reduce
+  // (тот делал коррелированный COUNT(*) на каждый чат, 1+N). Семантика осознанная:
+  // messages — все строки таблицы, включая сиротские chat_id, которых нет в chats;
+  // chats — все чаты без лимита 2000. Это агрегат таблиц, а не JOIN по chats.
+  stats(): DialogStats {
+    const row = this.db
+      .prepare(
+        'SELECT (SELECT COUNT(*) FROM chats) AS chats, (SELECT COUNT(*) FROM messages) AS messages',
+      )
+      .get() as { chats: number; messages: number };
+    return { chats: row.chats, messages: row.messages };
   }
 
   upsertTaskState(chatId: string, state: SerializedTaskState): void {

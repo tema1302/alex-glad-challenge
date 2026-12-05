@@ -67,7 +67,7 @@ async function readStats(): Promise<DashboardStats> {
     const tg = getTgStore();
     const dialog = getDialogDb();
     const tgStats = tg.stats();
-    const chats = dialog.listChats(2000);
+    const dialogStats = dialog.stats();
     return {
       blogs: blog.listBlogs().filter((b) => b.archived_at === null).length,
       news: blog.newsCount(),
@@ -79,8 +79,8 @@ async function readStats(): Promise<DashboardStats> {
       tgMessages: tgStats.messages,
       tgTopics: tgStats.topics,
       tgChats: tgStats.chats,
-      dialogChats: chats.length,
-      dialogMessages: chats.reduce((sum, c) => sum + c.msg_count, 0),
+      dialogChats: dialogStats.chats,
+      dialogMessages: dialogStats.messages,
     };
   });
 }
