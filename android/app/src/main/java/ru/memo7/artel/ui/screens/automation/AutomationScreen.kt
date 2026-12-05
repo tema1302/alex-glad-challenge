@@ -429,7 +429,9 @@ private fun RuleCard(
             }
             Switch(
                 checked = rule.enabled,
-                onCheckedChange = { _ -> onEdit() },
+                onCheckedChange = { checked ->
+                    onToggle(checked)
+                },
                 colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.secondary),
             )
         }

@@ -348,7 +348,7 @@ private fun DashboardContent(
                 value = data.counts.openTasks,
                 label = pluralRu(data.counts.openTasks, "задача", "задачи", "задач"),
                 tint = MaterialTheme.colorScheme.secondary,
-                onClick = onOpenProjects,
+                onClick = onOpenTodos,
             )
             CountTile(
                 modifier = Modifier.weight(1f),
