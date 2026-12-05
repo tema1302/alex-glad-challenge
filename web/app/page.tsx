@@ -127,10 +127,12 @@ function LpLabel({ n, label }: { n: string; label: string }) {
 }
 
 export default async function HomePage() {
-  const isAdmin = await isAdminAuthed();
+  // Сессия и превью канала независимы — грузим параллельно, чтобы сетевой бюджет
+  // getChannelPreview не складывался с чтением cookie.
+  const [isAdmin, channelPreview] = await Promise.all([isAdminAuthed(), getChannelPreview()]);
   // «Свежее в канале» — превью публичной веб-версии канала. Сеть/прокси легли —
   // getChannelPreview отдаёт { ok:false } и секция целиком не рендерится.
-  const channelPreview = await getChannelPreview();
+  const hasChannelPreview = channelPreview.ok && channelPreview.posts.length > 0;
 
   return (
     <div className="lp">
@@ -443,7 +445,7 @@ export default async function HomePage() {
       </section>
 
       {/* ═══ S6.5 СВЕЖЕЕ В КАНАЛЕ — превью публичной веб-версии канала ═══ */}
-      {channelPreview.ok && channelPreview.posts.length > 0 && (
+      {hasChannelPreview && channelPreview.ok && (
         <section className="l-reveal border-y border-p-line/70 bg-paper-2/60">
           <div className="mx-auto w-full max-w-6xl px-5 py-20 md:py-24">
             <LpLabel n="05" label="свежее в канале" />
@@ -502,7 +504,7 @@ export default async function HomePage() {
       {/* ═══ S8. FAQ — снятие возражений ═══ */}
       <section className="l-reveal">
         <div className="mx-auto w-full max-w-3xl px-5 py-20 md:py-24">
-          <LpLabel n="06" label="вопросы" />
+          <LpLabel n={hasChannelPreview ? '06' : '05'} label="вопросы" />
           <h2 className="mt-4 font-display text-[clamp(1.5rem,3vw,2.25rem)] font-bold leading-tight tracking-tight text-p-ink">
             Частые вопросы
           </h2>
