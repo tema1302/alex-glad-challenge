@@ -31,7 +31,7 @@ const manrope = Manrope({
 
 const plexMono = IBM_Plex_Mono({
   subsets: ['cyrillic', 'latin'],
-  weight: ['400', '500', '600'],
+  weight: ['400', '600'],
   variable: '--font-mono',
   display: 'swap',
 });
