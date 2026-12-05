@@ -37,22 +37,34 @@ export default function ProjectsPage() {
   const [dueAt, setDueAt] = useState('');
 
   const loadProjects = useCallback(async () => {
+    setError(null);
     try {
       const r = await fetch('/api/workspace/projects');
-      const data = (await r.json()) as { projects: Project[] };
-      setProjects(data.projects);
+      if (!r.ok) {
+        setError(`не удалось загрузить проекты (HTTP ${r.status})`);
+        return;
+      }
+      const data = (await r.json()) as { projects?: Project[] };
+      setProjects(Array.isArray(data.projects) ? data.projects : []);
     } catch {
       setError('не удалось загрузить проекты');
     }
   }, []);
 
   const loadItems = useCallback(async (projectId: number) => {
+    setError(null);
     try {
       const r = await fetch(`/api/workspace/items?projectId=${projectId}`);
-      const data = (await r.json()) as { items: Item[] };
-      setItems(data.items);
+      if (!r.ok) {
+        setError(`не удалось загрузить элементы (HTTP ${r.status})`);
+        setItems([]);
+        return;
+      }
+      const data = (await r.json()) as { items?: Item[] };
+      setItems(Array.isArray(data.items) ? data.items : []);
     } catch {
       setError('не удалось загрузить элементы');
+      setItems([]);
     }
   }, []);
 
@@ -92,18 +104,36 @@ export default function ProjectsPage() {
   };
 
   const toggle = async (item: Item) => {
-    await fetch('/api/workspace/items/' + item.id, {
+    const r = await fetch('/api/workspace/items/' + item.id, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id: item.id, done: !item.done }),
     });
+    if (!r.ok) {
+      setError(`не удалось обновить задачу (HTTP ${r.status})`);
+      return;
+    }
     if (active != null) await loadItems(active);
   };
 
   return (
     <div className="space-y-6">
       <SectionHead code="product · workspace" title="Проекты и папки" description="Рабочие проекты: задачи, заметки и ссылки с дедлайнами для календаря." />
-      {error ? <p className="text-sm text-err">{error}</p> : null}
+      {error ? (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm text-err">{error}</p>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              void loadProjects();
+              if (active != null) void loadItems(active);
+            }}
+          >
+            Повторить
+          </Button>
+        </div>
+      ) : null}
 
       <Card label="Новый проект">
         <div className="flex gap-2">
