@@ -44,11 +44,16 @@ const nextConfig: NextConfig = {
   async rewrites() {
     return [{ source: '/todos', destination: '/mcp/todos' }];
   },
-  // Отключаем origin-compression (gzip/brotli): default compress:true в prod
-  // (next start/standalone) буферизует SSE-ответы (/api/joke/session, /api/chat/*) —
-  // токены идут батчами вместо token-by-token. Дополняет SSE-Headers 'X-Accel-Buffering':'no'
-  // на уровне reverse-proxy.
-  compress: false,
+  // Origin-compression (gzip/brotli) включена: LCP на `/` упирается в объём
+  // несжатых ассетов (926 KiB transfer без Content-Encoding), а не в TTFB.
+  // Инвариант SSE: каждый потоковый route (Content-Type: text/event-stream)
+  // отдаёт 'Cache-Control: no-cache, no-transform'; при no-transform Next
+  // пропускает сжатие и не буферизует поток — токены идут token-by-token.
+  // Инвариант закреплён тестом test/unit/sse-no-transform.spec.ts; no-transform —
+  // контракт приложения. Буферизацию на проде снимает конфиг reverse-proxy
+  // (Caddy `flush_interval -1`, nginx `proxy_buffering off` — см.
+  // docs/HERMES-DEPLOY-RUNBOOK.md), а не заголовок в этом конфиге.
+  compress: true,
   // Production-build в standalone-режиме (scoped override день 30): артефакт в
   // web/.next/standalone/ — внутри web/.next/, уже в .gitignore. serverExternalPackages
   // + outputFileTracingRoot корректно трейсят нативные/тяжёлые зависимости challenge.
