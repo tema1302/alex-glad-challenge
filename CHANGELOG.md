@@ -5,6 +5,49 @@
 
 ---
 
+## Web perf: LCP лендинга, INP чата, вес ответов (2026-12-05)
+
+**Задание:** аудит `web/` (`/root/.opencode/plan/web-perf-audit-2026-12-05.md`)
+показал три HIGH-риска: потоковый чат ререндерит историю на каждый токен,
+лендинг блокируется сетевым запросом к `t.me`, origin отдаёт ассеты без
+сжатия. Первый Lighthouse mobile: `/` Perf 62 / LCP 6.5 s / 926 KiB.
+
+**Что сделано:**
+- **Сжатие:** `compress: true` в `web/next.config.ts`. SSE не батчится: все 10
+  потоковых роутов отдают `Cache-Control: … no-transform`, Next его уважает;
+  инвариант закреплён тестом `web/test/unit/sse-no-transform.spec.ts`.
+- **Чат:** `web/lib/shared/use-stream-buffer.ts` — одна реплика-апдейт на кадр
+  (`requestAnimationFrame`), `dispose` на unmount; `chat/[sessionId]`, `joker`,
+  `rag/chat/[dialogChatId]`, `evolute` переведены на буфер, автоскролл стал
+  sticky (<48 px) и взводится при отправке.
+- **Лендинг:** `channel-preview` — single-flight SWR, cold-бюджет 300 мс, stale
+  до 24 ч, негативный кэш 60 с; секция «свежее» больше не держит TTFB, нумерация
+  секций без разрыва при недоступном канале.
+- **Шрифты:** mono `['400','600']` — 10→8 preload (−15.5 KB), вес 500 не
+  использовался.
+- **Дашборд:** `DialogDb.stats()` — один агрегат вместо `listChats(2000)` и
+  reduce по `msg_count` (было 1+N COUNT).
+- **Мелочи:** `notifications?limit` (дефолт 100, clamp 1..200; колокольчик 8,
+  фоновый поллер 50), `/integrations` — два fetch параллельно с независимой
+  деградацией, `CountUp` без setState на кадр и без нулей в SSR, `ScrollSpin`
+  держит `will-change` только во вьюпорте.
+
+**Зачем:** LCP упирался в несжатый объём, INP — в per-токенный рендер, а
+маркетинговый маршрут зависел от чужой сети.
+
+**Проверки:** challenge typecheck ✓; challenge test **773/773** ✓; web
+typecheck ✓; web Vitest **931/931** ✓ (131 файл); web build ✓. Lighthouse
+mobile: `/` Perf **86**, LCP **3.4 s**, transfer **467 KiB**; `/dashboard`
+Perf **78**, LCP **3.3 s**, transfer **338 KiB**. SSE smoke: без
+`Content-Encoding`, кадры флашатся (2 чанка / 7.57 s). Секретов в diff нет.
+
+**Риски:** `/dashboard` TBT в контрольном прогоне 440→540 ms (один прогон,
+2 CPU — шум); первый запрос дашборда после простоя 2.9–3.9 с (не лечится этим
+диффом); `memo`-изоляция живого баббла, пагинация истории чата и static/ISR
+лендинга с hash-CSP — отдельные задачи (нужны замер и браузерная проверка).
+
+---
+
 ## Scout X/Twitter и action-контракт автоматизации (2026-12-05)
 
 **Задание:** Scout не умел брать X/Twitter, а Android-запросы автоматизации
