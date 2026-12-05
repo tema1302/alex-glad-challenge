@@ -27,10 +27,14 @@ beforeAll(async () => {
   ({ createSessionValue } = await import('../../lib/auth'));
 });
 
-function req(path: string, init?: { method?: string; cookie?: string; bearer?: string }): NextRequest {
+function req(
+  path: string,
+  init?: { method?: string; cookie?: string; bearer?: string; headers?: Record<string, string> },
+): NextRequest {
   const headers = new Headers({ host: 'localhost:3000' });
   if (init?.cookie) headers.set('cookie', init.cookie);
   if (init?.bearer) headers.set('authorization', `Bearer ${init.bearer}`);
+  for (const [key, value] of Object.entries(init?.headers ?? {})) headers.set(key, value);
   return new NextRequest(`http://localhost:3000${path}`, {
     method: init?.method ?? 'GET',
     headers,
@@ -213,34 +217,37 @@ describe('middleware: config.matcher — source-паттерны матчат р
   });
 });
 
-// --- config.matcher: prefetch-условия (missing) и runtime (#102) ---
+// --- config.matcher: auth fail-closed и runtime (#102, product-audit) ---
 
-// #102: удаление missing из matcher[0] раньше проходило suite — поведение
-// middleware() от missing не зависит, его оценивает сам Next. В Next 15 условия
-// has/missing НЕ компилируются в regexp на билде: рантайм проверяет их per-request
-// (middleware-route-matcher.js → matchHas из prepare-destination.js, там
-// «!missing.some(hasMatch)» — entry пропускается, если ЛЮБОЕ missing-условие
-// совпало с хедерами запроса). Поэтому юнит-пин структуры config здесь достаточен:
-// воспроизводить оценку условий значило бы пере-имплементить матчер фреймворка.
-describe('middleware: config.matcher — prefetch-условия (missing) запинены', () => {
-  it('matcher[0] (страницы) имеет missing с обоими prefetch-хедерами', () => {
+// Next 15 оценивает has/missing per-request (middleware-route-matcher.js →
+// matchHas из prepare-destination.js: entry пропускается, если ЛЮБОЕ missing-
+// условие совпало). Раньше здесь стояли `next-router-prefetch` и
+// `purpose: prefetch`; крафтовый `Purpose: prefetch` отключал middleware и
+// отдавал SSR защищённых страниц без cookie. Исключений больше нет.
+describe('middleware: config.matcher — без prefetch-исключений', () => {
+  it('matcher[0] (страницы) не имеет missing', () => {
     const entries = Array.isArray(config.matcher) ? config.matcher : [];
-    // Ровно два entry: страницы с missing + API без — индексы ниже привязаны к этому.
     expect(entries).toHaveLength(2);
+    // toEqual пинит отсутствие missing: любое условие в expected уронило бы тест.
     expect(entries[0]).toEqual({
       source: '/((?!api|_next/static|_next/image|favicon.ico).*)',
-      // Оба условия из middleware.ts: любой prefetch-хедер пропускает страницы
-      // мимо middleware (next-router-prefetch — любое значение, purpose — ровно prefetch).
-      missing: [
-        { type: 'header', key: 'next-router-prefetch' },
-        { type: 'header', key: 'purpose', value: 'prefetch' },
-      ],
     });
   });
 
-  it('matcher[1] (/api/*) без missing — крафтовый prefetch-хедер не обходит auth для API', () => {
+  it('крафтовые prefetch-хедеры не открывают защищённую страницу без сессии', () => {
+    for (const headers of [
+      { purpose: 'prefetch' },
+      { 'next-router-prefetch': '1' },
+      { purpose: 'prefetch', 'next-router-prefetch': '1' },
+    ]) {
+      const res = middleware(req('/dashboard', { headers }));
+      expect(res.status).toBe(302);
+      expect(res.headers.get('location')).toContain('/login');
+    }
+  });
+
+  it('matcher[1] (/api/*) без missing — auth для API безусловный', () => {
     const entries = Array.isArray(config.matcher) ? config.matcher : [];
-    // toEqual пинит и отсутствие missing: массив условий в expected уронил бы тест.
     expect(entries[1]).toEqual({ source: '/api/:path*' });
   });
 

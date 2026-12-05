@@ -126,17 +126,15 @@ export const config = {
   // уважает и топ-левел `export const runtime` (см. комментарий в шапке).
   runtime: 'nodejs',
   matcher: [
-    // Всё, кроме API, статики, картинок next/image, favicon. Prefetch-запросы пропускаем.
-    {
-      source: '/((?!api|_next/static|_next/image|favicon.ico).*)',
-      missing: [
-        { type: 'header', key: 'next-router-prefetch' },
-        { type: 'header', key: 'purpose', value: 'prefetch' },
-      ],
-    },
-    // API — отдельным entry БЕЗ prefetch-исключения: крафтовый next-router-prefetch-хедер
-    // не должен обходить auth для /api/*. Prefetch-утечка страниц невозможна: все роуты
-    // динамические (layout await headers()), prefetch динамических страниц payload не отдаёт.
+    // Всё, кроме API, статики, картинок next/image, favicon.
+    //
+    // Prefetch-исключения здесь НЕТ и не должно быть. `missing` пропускает entry,
+    // если любой из хедеров пришёл с запросом; `Purpose: prefetch` Next App Router
+    // не использует, но крафтовый заголовок отключал middleware и отдавал
+    // SSR-контент защищённых страниц без cookie. Все страницы force-dynamic,
+    // выигрыш от пропуска prefetch близок к нулю — fail-closed важнее.
+    { source: '/((?!api|_next/static|_next/image|favicon.ico).*)' },
+    // API — отдельным entry. Auth здесь безусловный.
     { source: '/api/:path*' },
   ],
 };
