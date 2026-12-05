@@ -255,7 +255,13 @@ fun ArtelRoot(container: AppContainer) {
                 )
             }
             composable(Routes.NOTIFICATIONS) {
-                NotificationsScreen(container, onBack = { navController.popBackStack() })
+                NotificationsScreen(
+                    container,
+                    onBack = { navController.popBackStack() },
+                    onOpenRoute = { route ->
+                        navController.navigate(route) { launchSingleTop = true }
+                    },
+                )
             }
             composable(Routes.SUPPORT) {
                 SupportScreen(container, onBack = { navController.popBackStack() })
