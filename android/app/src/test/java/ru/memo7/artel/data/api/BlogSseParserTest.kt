@@ -46,7 +46,7 @@ class BlogSseParserTest {
                 BlogStreamEvent.NewsEvent.Stage("start"),
                 BlogStreamEvent.NewsEvent.Done(
                     post = null,
-                    topNews = listOf(TopNewsDto("Гол", 9.5, "топ")),
+                    topNews = listOf(TopNewsDto(title = "Гол", score = 9.5, why = "топ")),
                     verdict = "ok",
                     notice = null,
                 ),

@@ -113,3 +113,18 @@ export function requireApiAuth(req: NextRequest): NextResponse | null {
     { status: 401, headers: { 'Cache-Control': 'no-store' } },
   );
 }
+
+/**
+ * Ключ rate-limit — только проверенный credential. Иначе валидный Bearer с
+ * мусорной cookie создавал бы новый bucket и обходил лимит.
+ */
+export function validatedAuthKey(req: NextRequest): string | null {
+  const cookie = req.cookies.get(SESSION_COOKIE)?.value;
+  if (isValidSession(cookie)) return `cookie:${cookie}`;
+  const match = /^Bearer\s+(.+)$/i.exec(req.headers.get('authorization') ?? '');
+  const token = match?.[1]?.trim();
+  if (token && (isValidSession(token) || isValidMobileToken(token))) {
+    return `bearer:${token}`;
+  }
+  return null;
+}

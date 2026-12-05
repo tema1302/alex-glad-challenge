@@ -23,6 +23,7 @@ import {
   retryDelayMinutes,
   type BlogOneOffRow,
   type BlogScheduleRow,
+  type OneOffSlot,
   type ScheduleSlot,
 } from './blogSchedule.js';
 
@@ -45,6 +46,7 @@ function row(partial: Partial<BlogScheduleRow>): BlogScheduleRow {
     topic: '',
     variants: 1,
     auto_publish: -1,
+    angle: null,
     enabled: 1,
     created_at: '',
     updated_at: '',
@@ -233,6 +235,7 @@ test('blogSchedule: one-off due — дата, окно и переход чер�
     comment: '',
     variants: 1,
     auto_publish: 1,
+    angle: null,
     enabled: 1,
     created_at: '',
     updated_at: '',
@@ -270,6 +273,7 @@ test('blogSchedule: missed one-off — окно, полночь и disabled', ()
     comment: '',
     variants: 1,
     auto_publish: 1,
+    angle: null,
     enabled: 1,
     created_at: '',
     updated_at: '',
@@ -450,8 +454,10 @@ test('blogSchedule: listRuns(limit, blogId) — per-blog история не в�
       { dayOfWeek: 2, timeLocal: '10:00' },
       { dayOfWeek: 3, timeLocal: '10:00' },
     ]);
-    for (const s of noisy) {
-      const run = store.claim(slotOf(s), now);
+    // У каждого дня своя дата occurrence: natural key — blog:date:time.
+    const noisyDates = ['2026-10-26', '2026-10-27', '2026-10-28'];
+    for (const [i, s] of noisy.entries()) {
+      const run = store.claim(slotOf(s, noisyDates[i]), now);
       assert.notEqual(run, null);
       store.finish(run!, 'success', null, 'ok', now);
     }
@@ -870,6 +876,275 @@ test('blogSchedule: расписание переживает переоткры
     assert.equal(rows[0].topic, 'Утро');
   } finally {
     second.close();
+    safeRm(dir);
+  }
+});
+
+test('blogSchedule: replaceForBlog сохраняет id/created_at/angle и удаляет только убранные', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'schedule-'));
+  const file = path.join(dir, 'schedule.sqlite');
+  const store = new BlogScheduleStore(file);
+  try {
+    const [first] = store.replaceForBlog(1, [
+      { dayOfWeek: 6, timeLocal: '10:00', topic: 'A', angle: 'short' },
+    ]);
+    ageSchedules(file); // created_at заведомо старый: проверяем сохранение, не совпадение секунд
+    const [edited] = store.replaceForBlog(1, [
+      { dayOfWeek: 6, timeLocal: '10:00', topic: 'B' },
+    ]);
+    assert.equal(edited.id, first.id, 'id стабилен для того же day/time');
+    assert.equal(edited.created_at, '2026-10-01 10:00:00', 'created_at пережил правку');
+    assert.equal(edited.angle, 'short', 'angle без поля сохраняется');
+
+    const [reset] = store.replaceForBlog(1, [
+      { dayOfWeek: 6, timeLocal: '10:00', topic: 'B', angle: null },
+    ]);
+    assert.equal(reset.id, first.id);
+    assert.equal(reset.angle, null, 'явный null сбрасывает угол');
+
+    const rows = store.replaceForBlog(1, [
+      { dayOfWeek: 6, timeLocal: '10:00' },
+      { dayOfWeek: 0, timeLocal: '11:00' },
+    ]);
+    const sat = rows.find((s) => s.day_of_week === 6);
+    const sun = rows.find((s) => s.day_of_week === 0);
+    assert.equal(sat?.id, first.id, 'старый слот не пересоздан');
+    assert.ok(sun && sun.id > first.id, 'новый слот получил новый id');
+
+    assert.throws(
+      () => store.replaceForBlog(1, [{ dayOfWeek: 6, timeLocal: '10:00', angle: 'sarcastic' }]),
+      /invalid angle/,
+    );
+  } finally {
+    store.close();
+    safeRm(dir);
+  }
+});
+
+test('blogSchedule: claim после PUT и удаления-добавления не публикует слот повторно', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'schedule-'));
+  const store = new BlogScheduleStore(path.join(dir, 'schedule.sqlite'));
+  try {
+    const now = new Date('2026-10-24T07:00:00Z');
+    const [first] = store.replaceForBlog(1, [{ dayOfWeek: 6, timeLocal: '10:00' }]);
+    const runId = store.claim(slotOf(first), now);
+    assert.notEqual(runId, null);
+    store.finish(runId!, 'success', 5, 'ok', now);
+
+    // PUT темы/угла: id стабилен, слот уже вышел.
+    const [edited] = store.replaceForBlog(1, [
+      { dayOfWeek: 6, timeLocal: '10:00', topic: 'Новая тема', angle: 'short' },
+    ]);
+    assert.equal(edited.id, first.id);
+    assert.equal(store.claim(slotOf(edited), new Date('2026-10-24T07:30:00Z')), null);
+
+    // Удалили и добавили заново: id новый, но occurrence тот же — natural key.
+    store.replaceForBlog(1, []);
+    const [readded] = store.replaceForBlog(1, [{ dayOfWeek: 6, timeLocal: '10:00' }]);
+    assert.notEqual(readded.id, first.id);
+    assert.equal(store.claim(slotOf(readded), new Date('2026-10-24T08:00:00Z')), null);
+  } finally {
+    store.close();
+    safeRm(dir);
+  }
+});
+
+test('blogSchedule: старый slot_key с другим schedule.id находится natural key', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'schedule-'));
+  const store = new BlogScheduleStore(path.join(dir, 'schedule.sqlite'));
+  try {
+    const [slot] = store.replaceForBlog(1, [{ dayOfWeek: 6, timeLocal: '10:00' }]);
+    const now = new Date('2026-10-24T07:00:00Z');
+    const runId = store.claim(slotOf(slot), now);
+    store.finish(runId!, 'success', 7, 'ok', now);
+
+    const legacySlot: ScheduleSlot = {
+      ...slotOf(slot),
+      schedule: { ...slot, id: 999 },
+      slotKey: '1:999:2026-10-24:10:00',
+    };
+    assert.equal(store.claim(legacySlot, new Date('2026-10-24T07:10:00Z')), null);
+  } finally {
+    store.close();
+    safeRm(dir);
+  }
+});
+
+test('blogSchedule: два store-инстанса одновременно claim — ровно один запуск', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'schedule-'));
+  const file = path.join(dir, 'schedule.sqlite');
+  const first = new BlogScheduleStore(file);
+  const second = new BlogScheduleStore(file);
+  try {
+    const [slot] = first.replaceForBlog(1, [{ dayOfWeek: 6, timeLocal: '10:00' }]);
+    const now = new Date('2026-10-24T07:00:00Z');
+    const a = first.claim(slotOf(slot), now);
+    const b = second.claim(slotOf(slot), now);
+    assert.notEqual(a, null);
+    assert.equal(b, null, 'второй процесс не забирает тот же occurrence');
+  } finally {
+    first.close();
+    second.close();
+    safeRm(dir);
+  }
+});
+
+test('blogSchedule: pause boundary подавляет due прошлого, но не будущего', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'schedule-'));
+  const file = path.join(dir, 'schedule.sqlite');
+  const store = new BlogScheduleStore(file);
+  try {
+    store.replaceForBlog(1, [{ dayOfWeek: 6, timeLocal: '10:00' }]);
+    store.markPauseBoundary(1, new Date('2026-10-24T07:05:00Z')); // unarchive 10:05 MSK
+    // Изолируем pause-guard от due-guard создания: слот существует с октября.
+    setCreatedAt(file, '2026-10-01 10:00:00');
+    assert.equal(store.due(new Date('2026-10-24T07:06:00Z')).length, 0, 'past occurrence не догоняем');
+    assert.equal(store.due(new Date('2026-10-31T07:00:00Z')).length, 1, 'будущий слот работает');
+  } finally {
+    store.close();
+    safeRm(dir);
+  }
+});
+
+test('blogSchedule: one-off после pause boundary разрешён, старый подавлен', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'schedule-'));
+  const store = new BlogScheduleStore(path.join(dir, 'schedule.sqlite'));
+  try {
+    const before = new Date('2026-10-24T06:00:00Z'); // 09:00 MSK
+    store.createOneOff(1, {
+      runDate: '2026-10-24',
+      timeLocal: '09:00',
+      timezone: 'Europe/Moscow',
+      topic: 'Старый праздник',
+    }, before);
+    store.markPauseBoundary(1, new Date('2026-10-24T07:30:00Z')); // 10:30 MSK
+
+    assert.equal(store.dueOneOff(new Date('2026-10-24T07:31:00Z')).length, 0, 'старый не догоняем');
+
+    store.createOneOff(1, {
+      runDate: '2026-10-24',
+      timeLocal: '10:00',
+      timezone: 'Europe/Moscow',
+      topic: 'Новый праздник',
+    }, new Date('2026-10-24T07:31:00Z'));
+    const due = store.dueOneOff(new Date('2026-10-24T07:32:00Z'));
+    assert.equal(due.length, 1, 'созданный после возврата one-off разрешён');
+    assert.equal(due[0].oneOff.topic, 'Новый праздник');
+  } finally {
+    store.close();
+    safeRm(dir);
+  }
+});
+
+test('blogSchedule: pruneRuns чистит только старое завершённое и валидирует срок', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'schedule-'));
+  const store = new BlogScheduleStore(path.join(dir, 'schedule.sqlite'));
+  try {
+    const now = new Date('2026-10-24T07:00:00Z');
+    const [slot] = store.replaceForBlog(1, [{ dayOfWeek: 6, timeLocal: '10:00' }]);
+    const weekly = store.claim(slotOf(slot), now);
+    store.finish(weekly!, 'success', 1, 'ok', now);
+
+    const oneOff = store.createOneOff(1, {
+      runDate: '2026-10-25',
+      timeLocal: '09:00',
+      timezone: 'Europe/Moscow',
+      topic: 'Праздник',
+    }, new Date('2026-10-24T07:00:00Z'));
+    const oneOffRun = store.claimOneOff({
+      oneOff,
+      blogId: 1,
+      slotKey: `oneoff:${oneOff.id}`,
+      localDate: '2026-10-25',
+    }, now);
+    store.finishOneOff(oneOffRun!, 'error', null, 'fail', now);
+
+    assert.throws(() => store.pruneRuns(now, 7), /keepDays/);
+    const pruned = store.pruneRuns(new Date(now.getTime() + 91 * 86_400_000), 90);
+    assert.deepEqual(pruned, { weekly: 1, oneOff: 1 });
+    assert.equal(store.listRuns(10).length, 0, 'старые завершённые удалены');
+  } finally {
+    store.close();
+    safeRm(dir);
+  }
+});
+
+test('blogSchedule: due не догоняет occurrence, начавшийся до создания слота', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'schedule-'));
+  const file = path.join(dir, 'schedule.sqlite');
+  const store = new BlogScheduleStore(file);
+  try {
+    store.replaceForBlog(1, [{ dayOfWeek: 6, timeLocal: '10:00' }]);
+    ageSchedules(file);
+    // Пользователь переносит слот на 09:00 в 10:30 MSK.
+    store.replaceForBlog(1, [{ dayOfWeek: 6, timeLocal: '09:00' }]);
+    setCreatedAt(file, '2026-10-24 07:30:00'); // created_at 10:30 MSK
+    assert.equal(store.due(new Date('2026-10-24T07:31:00Z')).length, 0);
+    // Следующая суббота — уже после создания, слот работает.
+    assert.equal(store.due(new Date('2026-10-31T06:00:00Z')).length, 1);
+  } finally {
+    store.close();
+    safeRm(dir);
+  }
+});
+
+test('blogSchedule: claim перечитывает pause boundary после due-snapshot', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'schedule-'));
+  const file = path.join(dir, 'schedule.sqlite');
+  const store = new BlogScheduleStore(file);
+  try {
+    const [oldSlot] = store.replaceForBlog(1, [{ dayOfWeek: 6, timeLocal: '10:00' }]);
+    ageSchedules(file);
+    const snapshot = store.due(new Date('2026-10-24T07:02:00Z'));
+    assert.equal(snapshot.length, 1);
+
+    // Пока слот ждал claim, блог вернули из архива.
+    store.markPauseBoundary(1, new Date('2026-10-24T07:05:00Z'));
+    assert.equal(store.claim(snapshot[0], new Date('2026-10-24T07:06:00Z')), null);
+
+    // Слот, созданный после boundary (id > max), разрешён.
+    store.replaceForBlog(1, []);
+    const [fresh] = store.replaceForBlog(1, [{ dayOfWeek: 6, timeLocal: '10:00' }]);
+    assert.ok(fresh.id > oldSlot.id);
+    assert.notEqual(store.claim(slotOf(fresh), new Date('2026-10-24T07:07:00Z')), null);
+  } finally {
+    store.close();
+    safeRm(dir);
+  }
+});
+
+test('blogSchedule: claimOneOff перечитывает pause boundary после due-snapshot', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'schedule-'));
+  const store = new BlogScheduleStore(path.join(dir, 'schedule.sqlite'));
+  try {
+    const old = store.createOneOff(1, {
+      runDate: '2026-10-24',
+      timeLocal: '09:00',
+      timezone: 'Europe/Moscow',
+      topic: 'Старый праздник',
+    }, new Date('2026-10-24T06:00:00Z'));
+    const snapshot = store.dueOneOff(new Date('2026-10-24T07:02:00Z'));
+    assert.equal(snapshot.length, 1);
+
+    store.markPauseBoundary(1, new Date('2026-10-24T07:05:00Z'));
+    assert.equal(store.claimOneOff(snapshot[0], new Date('2026-10-24T07:06:00Z')), null);
+
+    const fresh = store.createOneOff(1, {
+      runDate: '2026-10-24',
+      timeLocal: '10:00',
+      timezone: 'Europe/Moscow',
+      topic: 'Новый праздник',
+    }, new Date('2026-10-24T07:07:00Z'));
+    assert.ok(fresh.id > old.id);
+    const freshSlot: OneOffSlot = {
+      oneOff: fresh,
+      blogId: 1,
+      slotKey: `oneoff:${fresh.id}`,
+      localDate: '2026-10-24',
+    };
+    assert.notEqual(store.claimOneOff(freshSlot, new Date('2026-10-24T07:08:00Z')), null);
+  } finally {
+    store.close();
     safeRm(dir);
   }
 });

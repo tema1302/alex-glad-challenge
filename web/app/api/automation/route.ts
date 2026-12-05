@@ -80,17 +80,22 @@ export async function POST(req: NextRequest): Promise<Response> {
   const run = automationRunSchema.safeParse(body);
   if (!run.success) return jsonError(run.error.issues[0]?.message ?? 'invalid request', 400);
   try {
-    const result = await withDb(() => getAutomation().runNow(run.data.blogId));
-    // Геймификация + уведомление — реальные события прогона.
-    await withDb(() => {
-      getGamificationDb().award('automation_run', String(run.data.blogId));
-      getNotificationDb().add({
-        type: 'automation',
-        title: result.status === 'success' ? 'Автоматизация: успех' : 'Автоматизация: ошибка',
-        body: result.message,
-        href: '/automation',
+    // runNow включает LLM и publish, а publish внутри снова зовёт withDb.
+    // Внешний withDb здесь дал бы нереентрантный deadlock (inner ждёт outer).
+    const result = await getAutomation().runNow(run.data.blogId);
+    // Геймификация + уведомление — только реальные события прогона. skipped
+    // (аренда занята другим процессом) не ошибка и не повод для награды.
+    if (result.status !== 'skipped') {
+      await withDb(() => {
+        getGamificationDb().award('automation_run', String(run.data.blogId));
+        getNotificationDb().add({
+          type: 'automation',
+          title: result.status === 'success' ? 'Автоматизация: успех' : 'Автоматизация: ошибка',
+          body: result.message,
+          href: '/automation',
+        });
       });
-    });
+    }
     // postId — id вставленного ПОСТА: ссылка «→ #id» ведёт на /blog/posts/<id>.
     return jsonOk({ status: result.status, message: result.message, postId: result.postId });
   } catch (e) {

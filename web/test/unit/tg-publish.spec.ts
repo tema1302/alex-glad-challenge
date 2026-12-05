@@ -36,6 +36,8 @@ let publishToTelegram: (
   blogPostId?: number,
   parseMode?: 'HTML' | 'none',
   chatId?: string,
+  dedupeKey?: string,
+  force?: boolean,
 ) => Promise<Out>;
 let tgPublishResponse: (out: Out) => Response;
 let tgRateLimit: (key: string) => { ok: boolean; retryAfterSec?: number };
@@ -139,6 +141,46 @@ describe('publishToTelegram — happy path', () => {
     expect(second.errorKind).toBe('ambiguous');
     expect(tgPublishResponse(second).status).toBe(409);
     expect(publishPost).toHaveBeenCalledTimes(1);
+  });
+
+  it('force не обходит уже успешный claim (deduped, без второго send)', async () => {
+    const postId = 31;
+    vi.mocked(publishPost).mockClear();
+    vi.mocked(publishPost).mockResolvedValue({ ok: true, messageId: 55 });
+    await publishToTelegram('пост', 'blog', postId);
+    const forced = await publishToTelegram(
+      'пост',
+      'blog',
+      postId,
+      'HTML',
+      undefined,
+      undefined,
+      true,
+    );
+    expect(forced).toMatchObject({ ok: true, deduped: true, messageId: 55 });
+    expect(publishPost).toHaveBeenCalledTimes(1);
+  });
+
+  it('force после таймаута отправляет ровно один повтор', async () => {
+    const postId = 30;
+    vi.mocked(publishPost)
+      .mockResolvedValueOnce({ ok: false, error: 'timeout' })
+      .mockResolvedValueOnce({ ok: true, messageId: 77 });
+    const first = await publishToTelegram('пост', 'blog', postId);
+    expect(first.errorKind).toBe('network');
+    expect((await publishToTelegram('пост', 'blog', postId)).errorKind).toBe('ambiguous');
+
+    const retried = await publishToTelegram(
+      'пост',
+      'blog',
+      postId,
+      'HTML',
+      undefined,
+      undefined,
+      true,
+    );
+    expect(retried).toMatchObject({ ok: true, messageId: 77 });
+    expect(publishPost).toHaveBeenCalledTimes(2);
   });
 });
 

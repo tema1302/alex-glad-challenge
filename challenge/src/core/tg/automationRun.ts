@@ -43,6 +43,7 @@ export function createTgAutomationRunner(): TgAutomationRunner {
   automation = new BlogAutomation(dataPath('automation.sqlite'), {
     runBlog: (blogId) => runner.runBlog(blogId),
     blogExists: (id) => blogs.getBlog(id) !== null,
+    owner: 'tg',
   });
 
   let topicWriter: TopicPostWriter | null = null;

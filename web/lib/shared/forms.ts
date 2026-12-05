@@ -490,6 +490,14 @@ export const blogScheduleEntrySchema = z.object({
   // null = наследовать automation_rules.auto_publish; undefined = сохранить
   // прежнее значение слота (старые Android/web-клиенты при полной замене).
   autoPublish: z.boolean().nullable().optional(),
+  // Мобильный explicit-режим: explicitNulls=false не умеет отправлять null,
+  // поэтому inherit/draft/publish передаётся строкой (undefined = preserve).
+  autoPublishMode: z.enum(['inherit', 'draft', 'publish']).optional(),
+  // Стабильный id угла; ''/null = auto, undefined = сохранить прежний.
+  angle: z
+    .union([z.enum(['human', 'short', 'reflection']), z.literal('')])
+    .nullable()
+    .optional(),
   enabled: z.boolean().optional(),
 });
 export const blogScheduleSchema = z.object({
@@ -514,9 +522,20 @@ export const blogOneOffCreateSchema = z.object({
   comment: z.string().trim().max(1000, 'Комментарий: до 1000 символов').optional(),
   variants: z.number().int().min(1).max(3).optional(),
   autoPublish: z.boolean().optional(),
+  angle: z
+    .union([z.enum(['human', 'short', 'reflection']), z.literal('')])
+    .nullable()
+    .optional(),
   enabled: z.boolean().optional(),
 });
 export type BlogOneOffCreateInput = z.infer<typeof blogOneOffCreateSchema>;
+
+// POST /api/blog/posts/[id]/publish — force только для осознанного повтора
+// после ambiguous/сетевого таймаута (владелец проверил канал).
+export const blogPostPublishSchema = z.object({
+  force: z.boolean().optional(),
+});
+export type BlogPostPublishInput = z.infer<typeof blogPostPublishSchema>;
 
 // --- Day 36: admin-auth ---
 

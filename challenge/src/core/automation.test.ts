@@ -4,7 +4,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { BlogAutomation, nextRunAfter } from './automation.js';
+import { DatabaseSync } from 'node:sqlite';
+
+import { AUTOMATION_LEASE_MINUTES, BlogAutomation, nextRunAfter } from './automation.js';
 
 type RunBlog = (id: number) => Promise<{ postId?: number | null; message: string }>;
 
@@ -150,6 +152,153 @@ test('automation: runDue запускает только наступившие 
     now = new Date(now.getTime() + 61 * 60_000);
     const third = await svc.runDue();
     assert.equal(third.length, 2);
+  } finally {
+    svc.close();
+    safeRm(dir);
+  }
+});
+
+test('automation: DB lease не даёт web и TG запустить один блог одновременно', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'auto-lease-'));
+  const now = new Date('2026-10-23T10:00:00Z');
+  let calls = 0;
+  let release!: () => void;
+  const runBlog = async (id: number) => {
+    calls++;
+    if (calls === 1) {
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    }
+    return { postId: id, message: 'ok' };
+  };
+  const makeProcess = (owner: string, token: string) =>
+    new BlogAutomation(path.join(dir, 'auto.sqlite'), {
+      runBlog,
+      blogExists: (id) => id === 1,
+      now: () => now,
+      owner,
+      token: () => token,
+    });
+  const web = makeProcess('web', 'web-token');
+  const tg = makeProcess('tg', 'tg-token');
+  try {
+    const running = web.runNow(1);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const second = await tg.runNow(1);
+    assert.equal(second.status, 'skipped');
+    assert.match(second.message, /уже выполняется/);
+    assert.equal(calls, 1, 'второй процесс не генерирует пост');
+    release();
+    assert.equal((await running).status, 'success');
+
+    // Аренда освобождена — следующий ручной запуск снова разрешён.
+    assert.equal((await tg.runNow(1)).status, 'success');
+    assert.equal(calls, 2);
+  } finally {
+    web.close();
+    tg.close();
+    safeRm(dir);
+  }
+});
+
+test('automation: просроченную аренду можно перехватить, старый воркер не перезаписывает', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'auto-takeover-'));
+  const t0 = new Date('2026-10-23T10:00:00Z');
+  const t1 = new Date(t0.getTime() + (AUTOMATION_LEASE_MINUTES + 1) * 60_000);
+  let calls = 0;
+  let release!: () => void;
+  const runBlog = async (id: number) => {
+    calls++;
+    if (calls === 1) {
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    }
+    return { postId: id, message: 'ok' };
+  };
+  const first = new BlogAutomation(path.join(dir, 'auto.sqlite'), {
+    runBlog,
+    blogExists: (id) => id === 1,
+    now: () => t0,
+    owner: 'web',
+    token: () => 'first',
+  });
+  const second = new BlogAutomation(path.join(dir, 'auto.sqlite'), {
+    runBlog,
+    blogExists: (id) => id === 1,
+    now: () => t1,
+    owner: 'tg',
+    token: () => 'second',
+  });
+  try {
+    const stale = first.runNow(1);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const takeover = await second.runNow(1);
+    assert.equal(takeover.status, 'success');
+    release();
+    const staleResult = await stale;
+    assert.equal(staleResult.status, 'skipped', 'старый воркер не рапортует ложный success');
+
+    const runs = second.listRuns(10);
+    assert.equal(runs.filter((r) => r.status === 'success').length, 1, 'ровно один успех');
+    assert.ok(
+      runs.some((r) => r.status === 'error' && /аренда/.test(r.message)),
+      'зависшая запись закрыта ошибкой',
+    );
+  } finally {
+    first.close();
+    second.close();
+    safeRm(dir);
+  }
+});
+
+test('automation: releaseStaleRuns не трогает блог с живой арендой', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'auto-sweep-'));
+  const file = path.join(dir, 'auto.sqlite');
+  const svc = make(dir, () => new Date('2026-10-23T10:00:00Z'));
+  const now = new Date('2026-10-23T10:00:00Z');
+  const db = new DatabaseSync(file);
+  try {
+    const oldIso = new Date(now.getTime() - 60 * 60_000).toISOString();
+    db.prepare(
+      "INSERT INTO automation_runs (blog_id, status, message, started_at) VALUES (1, 'skipped', 'Прогон выполняется', ?)",
+    ).run(oldIso);
+    db.prepare(
+      "INSERT INTO automation_runs (blog_id, status, message, started_at) VALUES (2, 'skipped', 'Прогон выполняется', ?)",
+    ).run(oldIso);
+    db.prepare(
+      'INSERT INTO automation_leases (blog_id, token, owner, acquired_at, expires_at) VALUES (?, ?, ?, ?, ?)',
+    ).run(
+      2,
+      'live',
+      'web',
+      now.toISOString(),
+      new Date(now.getTime() + 60_000).toISOString(),
+    );
+  } finally {
+    db.close();
+  }
+  try {
+    assert.equal(svc.releaseStaleRuns(now), 1);
+    const runs = svc.listRuns(10);
+    assert.equal(runs.find((r) => r.blog_id === 1)?.status, 'error');
+    assert.equal(runs.find((r) => r.blog_id === 2)?.status, 'skipped', 'живая аренда не закрыта');
+  } finally {
+    svc.close();
+    safeRm(dir);
+  }
+});
+
+test('automation: pruneRuns удаляет только завершённые старше срока', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'auto-prune-'));
+  const t0 = new Date('2026-10-23T10:00:00Z');
+  const svc = make(dir, () => t0, async (id) => ({ postId: id, message: 'ok' }));
+  try {
+    await svc.runNow(1);
+    assert.equal(svc.pruneRuns(new Date(t0.getTime() + 91 * 86_400_000), 90), 1);
+    assert.equal(svc.listRuns(10).length, 0);
+    assert.throws(() => svc.pruneRuns(t0, 0), /keepDays/);
   } finally {
     svc.close();
     safeRm(dir);

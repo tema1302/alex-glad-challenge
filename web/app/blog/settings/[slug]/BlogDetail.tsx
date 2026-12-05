@@ -69,6 +69,7 @@ interface AgentPromptItem {
 }
 
 interface ScheduleEntry {
+  id: number;
   dayOfWeek: number;
   timeLocal: string;
   timezone: string;
@@ -76,16 +77,20 @@ interface ScheduleEntry {
   variants: number;
   /** null = как в правиле блога; true/false = явный выбор слота. */
   autoPublish: boolean | null;
+  /** human | short | reflection; null = автоматический порядок. */
+  angle: string | null;
   enabled: boolean;
 }
 
 interface ScheduleRun {
   id: number;
+  scheduleId: number;
   status: 'running' | 'success' | 'error' | 'missed';
   attempts: number;
   postId: number | null;
   message: string;
   startedAt: string;
+  finishedAt: string | null;
 }
 
 interface OneOffEntry {
@@ -97,6 +102,8 @@ interface OneOffEntry {
   comment: string;
   variants: number;
   autoPublish: boolean;
+  /** human | short | reflection; null = автоматический порядок. */
+  angle: string | null;
   enabled: boolean;
   createdAt: string;
   updatedAt: string;
@@ -121,6 +128,29 @@ const RUN_STATUS_META: Record<string, { label: string; tone: RunTone }> = {
   running: { label: 'выполняется', tone: 'dim' },
   missed: { label: 'пропущен', tone: 'warn' },
 };
+
+const ANGLE_OPTIONS = [
+  { value: 'auto', label: 'как обычно' },
+  { value: 'human', label: 'тёплый человеческий' },
+  { value: 'short', label: 'короткий факт' },
+  { value: 'reflection', label: 'размышление' },
+] as const;
+
+function angleValue(value: string | null): string {
+  return value ?? 'auto';
+}
+
+/** Локальное время запуска вместо сырого UTC ISO. */
+function formatRunTime(value: string): string {
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return value;
+  return d.toLocaleString('ru-RU', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
 
 /** Неизвестный статус не ломает историю: показываем код нейтрально. */
 function runStatusMeta(status: string): { label: string; tone: RunTone } {
@@ -301,6 +331,7 @@ export function BlogDetail({ slug }: { slug: string }) {
   const [oneOffComment, setOneOffComment] = useState('');
   const [oneOffVariants, setOneOffVariants] = useState(1);
   const [oneOffPublish, setOneOffPublish] = useState(true);
+  const [oneOffAngle, setOneOffAngle] = useState<string>('auto');
   const [oneOffSaving, setOneOffSaving] = useState(false);
   const [oneOffError, setOneOffError] = useState<string | null>(null);
   const [oneOffDeleteTarget, setOneOffDeleteTarget] = useState<OneOffEntry | null>(null);
@@ -382,6 +413,7 @@ export function BlogDetail({ slug }: { slug: string }) {
           (data.schedules ?? []).map((s) => ({
             ...s,
             autoPublish: s.autoPublish ?? null,
+            angle: s.angle ?? null,
           })),
         );
         setRuns(data.runs ?? []);
@@ -692,7 +724,20 @@ export function BlogDetail({ slug }: { slug: string }) {
     setSchedule((prev) => {
       const used = new Set(prev.map((s) => s.dayOfWeek));
       const day = [6, 0, 1, 2, 3, 4, 5].find((d) => !used.has(d)) ?? 6;
-      return [...prev, { dayOfWeek: day, timeLocal: '10:00', timezone: 'Europe/Moscow', topic: '', variants: 1, autoPublish: null, enabled: true }];
+      return [
+        ...prev,
+        {
+          id: 0,
+          dayOfWeek: day,
+          timeLocal: '10:00',
+          timezone: 'Europe/Moscow',
+          topic: '',
+          variants: 1,
+          autoPublish: null,
+          angle: null,
+          enabled: true,
+        },
+      ];
     });
     setScheduleDirty(true);
   };
@@ -714,11 +759,12 @@ export function BlogDetail({ slug }: { slug: string }) {
         (data.schedules ?? []).map((s) => ({
           ...s,
           autoPublish: s.autoPublish ?? null,
+          angle: s.angle ?? null,
         })),
       );
       setScheduleDirty(false);
       setTzTouched({});
-      toast('ok', 'Расписание сохранено');
+      toast('ok', 'Расписание сохранено: сегодняшний уже вышедший выпуск повторно не публикуется');
     } catch (e) {
       toast('err', e instanceof Error ? e.message : 'Не удалось сохранить расписание');
     } finally {
@@ -751,6 +797,7 @@ export function BlogDetail({ slug }: { slug: string }) {
           ...(oneOffComment.trim() ? { comment: oneOffComment.trim() } : {}),
           variants: oneOffVariants,
           autoPublish: oneOffPublish,
+          angle: oneOffAngle === 'auto' ? null : oneOffAngle,
         }),
       });
       const data = (await resp.json().catch(() => ({}))) as { oneOff?: OneOffEntry; error?: string };
@@ -938,11 +985,18 @@ export function BlogDetail({ slug }: { slug: string }) {
               <ul className="space-y-2 text-xs">
                 {runs.slice(0, 10).map((r) => {
                   const meta = runStatusMeta(r.status);
+                  const slot = schedule.find((s) => s.id === r.scheduleId);
                   return (
                     <li key={r.id} className="flex flex-wrap items-center gap-2">
                       {/* running ≠ ошибка: «выполняется» — нейтрально, missed — warn. */}
                       <Badge tone={meta.tone}>{meta.label}</Badge>
-                      <span className="text-dim">{r.startedAt}</span>
+                      {slot ? (
+                        <span className="font-mono text-[11px] text-dim">
+                          {DAY_OPTIONS.find((d) => d.value === slot.dayOfWeek)?.label ?? '—'}{' '}
+                          {slot.timeLocal} · {slot.timezone}
+                        </span>
+                      ) : null}
+                      <span className="text-dim">{formatRunTime(r.startedAt)}</span>
                       {r.attempts > 0 ? <span>попыток: {r.attempts}</span> : null}
                       <span className="text-dim">{r.message}</span>
                       {r.postId ? <Link className="text-accent hover:underline" href={`/blog/posts/${r.postId}`}>#{r.postId}</Link> : null}
@@ -956,8 +1010,8 @@ export function BlogDetail({ slug }: { slug: string }) {
           <Card label="архив" tone={blog.status === 'archived' ? 'warn' : 'default'}>
             <p className="text-sm text-dim">
               {blog.status === 'archived'
-                ? 'Блог в архиве: селекторы, автоматизация и расписание его не используют. Данные сохранены.'
-                : 'Архивация скрывает блог из селекторов и останавливает автогенерацию. Данные не удаляются.'}
+                ? 'Блог в архиве: полная пауза. Селекторы, автоматизация и расписание его не используют; пропущенные за паузу выпуски не догоняются после возврата.'
+                : 'Архивация скрывает блог из селекторов и останавливает автогенерацию. Это полная пауза: после возврата пропущенные выпуски не догоняются. Данные не удаляются.'}
             </p>
             <Button className="mt-3" variant={blog.status === 'archived' ? 'primary' : 'danger'} onClick={() => setArchiveOpen(true)}>
               {blog.status === 'archived' ? 'Вернуть из архива' : 'Архивировать блог'}
@@ -1294,6 +1348,26 @@ export function BlogDetail({ slug }: { slug: string }) {
                           <option value={1}>1</option><option value={2}>2</option><option value={3}>3</option>
                         </select>
                       </Field>
+                      <Field
+                        id={`slot-${i}-angle`}
+                        label="угол публикации"
+                        hint="первый вариант; остальные — по кругу"
+                      >
+                        <select
+                          className={INPUT_CLASS}
+                          value={angleValue(s.angle)}
+                          onChange={(e) =>
+                            updateSlot(i, {
+                              angle: e.target.value === 'auto' ? null : e.target.value,
+                            })
+                          }
+                          disabled={scheduleSaving}
+                        >
+                          {ANGLE_OPTIONS.map((o) => (
+                            <option key={o.value} value={o.value}>{o.label}</option>
+                          ))}
+                        </select>
+                      </Field>
                       <Field id={`slot-${i}-publish`} label="публикация">
                         <select
                           className={INPUT_CLASS}
@@ -1407,6 +1481,18 @@ export function BlogDetail({ slug }: { slug: string }) {
                   <option value={3}>3</option>
                 </select>
               </Field>
+              <Field id="oneoff-angle" label="угол публикации">
+                <select
+                  className={`${INPUT_CLASS} w-full`}
+                  value={oneOffAngle}
+                  onChange={(e) => setOneOffAngle(e.target.value)}
+                  disabled={oneOffSaving}
+                >
+                  {ANGLE_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value}>{o.label}</option>
+                  ))}
+                </select>
+              </Field>
             </div>
             <Field id="oneoff-topic" label="тема / фокус">
               <input
@@ -1476,9 +1562,18 @@ export function BlogDetail({ slug }: { slug: string }) {
                           <div className="text-xs text-dim">
                             {item.autoPublish ? 'публикация вкл' : 'только черновик'} · вариантов{' '}
                             {item.variants}
+                            {item.angle ? ` · угол: ${ANGLE_OPTIONS.find((a) => a.value === item.angle)?.label ?? item.angle}` : ''}
                             {last && lastMeta
                               ? ` · ${lastMeta.label}: ${last.message}`
                               : ' · ещё не запускался'}
+                            {last?.postId ? (
+                              <>
+                                {' · '}
+                                <Link className="text-accent hover:underline" href={`/blog/posts/${last.postId}`}>
+                                  пост #{last.postId}
+                                </Link>
+                              </>
+                            ) : null}
                           </div>
                         </div>
                         <Button

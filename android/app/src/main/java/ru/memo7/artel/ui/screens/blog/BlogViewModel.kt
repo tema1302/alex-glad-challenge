@@ -24,6 +24,8 @@ import ru.memo7.artel.data.api.BlogAgentPromptsResponse
 import ru.memo7.artel.data.api.BlogCreateRequest
 import ru.memo7.artel.data.api.BlogDto
 import ru.memo7.artel.data.api.BlogNewsRequest
+import ru.memo7.artel.data.api.BlogOneOffCreateRequest
+import ru.memo7.artel.data.api.BlogOneOffResponse
 import ru.memo7.artel.data.api.BlogPipelineDto
 import ru.memo7.artel.data.api.BlogPipelineResetRequest
 import ru.memo7.artel.data.api.BlogPipelineTransitionRequest
@@ -185,6 +187,13 @@ class BlogViewModel(
     private val _putSchedule = MutableStateFlow<OpState>(OpState.Idle)
     val putSchedule: StateFlow<OpState> = _putSchedule.asStateFlow()
 
+    private val _oneOffs = MutableStateFlow<UiState<BlogOneOffResponse>>(UiState.Loading)
+    val oneOffs: StateFlow<UiState<BlogOneOffResponse>> = _oneOffs.asStateFlow()
+
+    /** Создание/удаление разового поста — внешний эффект расписания. */
+    private val _oneOffOp = MutableStateFlow<OpState>(OpState.Idle)
+    val oneOffOp: StateFlow<OpState> = _oneOffOp.asStateFlow()
+
     /* ---------- Загрузки (GET) ---------- */
 
     fun loadBlogs() {
@@ -266,6 +275,59 @@ class BlogViewModel(
                 is ApiResult.Success -> UiState.Success(result.data)
                 is ApiResult.Failure ->
                     UiState.Error(result.error.message ?: "Не удалось загрузить расписание")
+            }
+        }
+    }
+
+    fun loadOneOffs() {
+        val slug = blogSlug ?: run {
+            _oneOffs.value = UiState.Error("Блог не выбран")
+            return
+        }
+        _oneOffs.value = UiState.Loading
+        viewModelScope.launch {
+            _oneOffs.value = when (val result = repository.blogOneOffs(slug)) {
+                is ApiResult.Success -> UiState.Success(result.data)
+                is ApiResult.Failure ->
+                    UiState.Error(result.error.message ?: "Не удалось загрузить разовые посты")
+            }
+        }
+    }
+
+    fun createOneOff(request: BlogOneOffCreateRequest) {
+        val slug = blogSlug ?: run {
+            _oneOffOp.value = OpState.Failed("Блог не выбран")
+            return
+        }
+        if (_oneOffOp.value is OpState.Busy) return
+        _oneOffOp.value = OpState.Busy
+        viewModelScope.launch {
+            _oneOffOp.value = when (val result = repository.createBlogOneOff(slug, request)) {
+                is ApiResult.Success -> {
+                    loadOneOffs()
+                    OpState.Done("Разовый пост запланирован")
+                }
+                is ApiResult.Failure ->
+                    OpState.Failed(result.error.message ?: "Не удалось запланировать пост")
+            }
+        }
+    }
+
+    fun deleteOneOff(id: Long) {
+        val slug = blogSlug ?: run {
+            _oneOffOp.value = OpState.Failed("Блог не выбран")
+            return
+        }
+        if (_oneOffOp.value is OpState.Busy) return
+        _oneOffOp.value = OpState.Busy
+        viewModelScope.launch {
+            _oneOffOp.value = when (val result = repository.deleteBlogOneOff(slug, id)) {
+                is ApiResult.Success -> {
+                    loadOneOffs()
+                    OpState.Done("Разовый пост удалён")
+                }
+                is ApiResult.Failure ->
+                    OpState.Failed(result.error.message ?: "Не удалось удалить разовый пост")
             }
         }
     }
@@ -374,17 +436,23 @@ class BlogViewModel(
         }
     }
 
-    /** Каждый вызов переотправляет пост — повторный тап заблокирован до ответа. */
-    fun publishPost(id: Long) {
+    /** Повторный тап заблокирован до ответа; force — только после подтверждения. */
+    fun publishPost(id: Long, force: Boolean = false) {
         if (_publishPost.value is OpState.Busy) return
         _publishPost.value = OpState.Busy
         viewModelScope.launch {
-            _publishPost.value = when (val result = repository.publishBlogPost(id)) {
+            _publishPost.value = when (val result = repository.publishBlogPost(id, force)) {
                 is ApiResult.Success -> {
                     val data = result.data
                     if (data.ok) {
                         loadPost(id)
-                        OpState.Done("Опубликовано в Telegram, сообщение №${data.messageId ?: "?"}")
+                        OpState.Done(
+                            if (data.deduped == true) {
+                                "Этот текст уже опубликован — повторная отправка не выполнялась"
+                            } else {
+                                "Опубликовано в Telegram, сообщение №${data.messageId ?: "?"}"
+                            },
+                        )
                     } else {
                         val retry = data.retryAfter?.let { " Повторите через $it с." }.orEmpty()
                         OpState.Failed("Публикация не удалась: ${data.error ?: "неизвестная ошибка"}.$retry")

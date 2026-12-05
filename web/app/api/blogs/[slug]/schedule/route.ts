@@ -11,6 +11,7 @@ import { getBlogScheduleStore } from '../../../../../lib/server/blog-schedule-se
 import { getBlogDb, withDb } from '../../../../../lib/server/db';
 import { jsonError, jsonOk } from '../../../../../lib/server/http';
 import { safeMessage } from '../../../../../lib/server/safe-message';
+import { humanizeBlogError } from '../../../../../lib/shared/blog-errors';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -24,6 +25,8 @@ interface ScheduleDto {
   variants: number;
   /** null = наследовать automation_rules.auto_publish. */
   autoPublish: boolean | null;
+  /** human | short | reflection; null = автоматический порядок. */
+  angle: string | null;
   enabled: boolean;
   createdAt: string;
   updatedAt: string;
@@ -37,6 +40,7 @@ function toDto(r: {
   topic: string;
   variants: number;
   auto_publish: number;
+  angle: string | null;
   enabled: number;
   created_at: string;
   updated_at: string;
@@ -49,6 +53,7 @@ function toDto(r: {
     topic: r.topic,
     variants: r.variants,
     autoPublish: r.auto_publish === 1 ? true : r.auto_publish === 0 ? false : null,
+    angle: r.angle ?? null,
     enabled: r.enabled === 1,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
@@ -100,14 +105,28 @@ export async function PUT(
   }
 
   try {
+    // autoPublishMode — мобильный explicit-режим (JSON null не отправляется):
+    // mode перекрывает autoPublish; undefined сохраняет прежнее значение.
+    const entries = parsed.data.entries.map(({ autoPublishMode, ...entry }) => ({
+      ...entry,
+      ...(autoPublishMode === undefined
+        ? {}
+        : {
+            autoPublish:
+              autoPublishMode === 'inherit' ? null : autoPublishMode === 'publish',
+          }),
+    }));
     const rows = await withDb(() => {
       const blog = getBlogDb().getBlogBySlug(slug);
       if (!blog) return null;
-      return getBlogScheduleStore().replaceForBlog(blog.id, parsed.data.entries);
+      return getBlogScheduleStore().replaceForBlog(blog.id, entries);
     });
     if (!rows) return jsonError('not found', 404);
     return jsonOk({ schedules: rows.map(toDto) });
   } catch (e) {
-    return jsonError(safeMessage(e instanceof Error ? e.message : 'schedule save failed'), 400);
+    return jsonError(
+      humanizeBlogError(safeMessage(e instanceof Error ? e.message : 'schedule save failed')),
+      400,
+    );
   }
 }

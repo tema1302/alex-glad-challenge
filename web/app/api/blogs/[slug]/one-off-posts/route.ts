@@ -13,6 +13,7 @@ import { getBlogScheduleStore } from '../../../../../lib/server/blog-schedule-se
 import { getBlogDb, withDb } from '../../../../../lib/server/db';
 import { jsonError, jsonOk } from '../../../../../lib/server/http';
 import { safeMessage } from '../../../../../lib/server/safe-message';
+import { humanizeBlogError } from '../../../../../lib/shared/blog-errors';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -26,6 +27,8 @@ interface OneOffDto {
   comment: string;
   variants: number;
   autoPublish: boolean;
+  /** human | short | reflection; null = автоматический порядок. */
+  angle: string | null;
   enabled: boolean;
   createdAt: string;
   updatedAt: string;
@@ -40,6 +43,7 @@ function toDto(r: {
   comment: string;
   variants: number;
   auto_publish: number;
+  angle: string | null;
   enabled: number;
   created_at: string;
   updated_at: string;
@@ -53,6 +57,7 @@ function toDto(r: {
     comment: r.comment,
     variants: r.variants,
     autoPublish: r.auto_publish === 1,
+    angle: r.angle ?? null,
     enabled: r.enabled === 1,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
@@ -74,7 +79,7 @@ export async function GET(
     return {
       blog: { id: blog.id, slug: blog.slug, name: blog.name },
       oneOffs: store.listOneOff(blog.id).map(toDto),
-      runs: store.listOneOffRuns(20, blog.id).map((r) => ({
+      runs: store.listOneOffRuns(100, blog.id).map((r) => ({
         id: r.id,
         oneOffId: r.one_off_id,
         status: r.status,
@@ -117,8 +122,10 @@ export async function POST(
     if ('error' in result) return jsonError(result.error, result.status);
     return jsonOk({ oneOff: result.oneOff }, 201);
   } catch (e) {
-    const message = safeMessage(e instanceof Error ? e.message : 'one-off save failed');
-    const status = message.includes('duplicate') ? 409 : 400;
+    const message = humanizeBlogError(
+      safeMessage(e instanceof Error ? e.message : 'one-off save failed'),
+    );
+    const status = /уже запланирован/i.test(message) ? 409 : 400;
     return jsonError(message, status);
   }
 }
@@ -144,6 +151,9 @@ export async function DELETE(
     if (!deleted) return jsonError('one-off not found', 404);
     return jsonOk({ deleted: id });
   } catch (e) {
-    return jsonError(safeMessage(e instanceof Error ? e.message : 'one-off delete failed'), 400);
+    return jsonError(
+      humanizeBlogError(safeMessage(e instanceof Error ? e.message : 'one-off delete failed')),
+      400,
+    );
   }
 }

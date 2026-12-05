@@ -3,6 +3,7 @@
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { OutboxInsert, PublishClaim } from '../../lib/server/outbox';
 type OutboxDbInstance = {
@@ -25,6 +26,7 @@ type OutboxDbInstance = {
     retryable?: boolean,
     now?: Date,
   ) => boolean;
+  prune: (now?: Date, keepDays?: number) => { outbox: number; claims: number; stale: number };
 };
 
 function tokenOf(claim: PublishClaim): string {
@@ -140,6 +142,70 @@ describe('OutboxDb', () => {
     expect(db.finishPublish(key, first, 'ok', 1, null)).toBe(false);
     expect(db.finishPublish(key, second, 'ok', 2, null)).toBe(true);
     expect(db.claimPublish(key)).toEqual({ state: 'already', messageId: 2 });
+  });
+
+  it('claimPublish: force обходит legacy-ok для нового канала', () => {
+    const db = getOutboxDb();
+    const postId = 9200 + Math.floor(Math.random() * 1000);
+    const legacy = `blog:${postId}`;
+    const legacyToken = tokenOf(db.claimPublish(legacy));
+    db.finishPublish(legacy, legacyToken, 'ok', 11, null);
+    const newKey = `blog:${postId}:newchat:hash`;
+
+    expect(db.claimPublish(newKey, new Date(), undefined, false, legacy)).toEqual({
+      state: 'already',
+      messageId: 11,
+    });
+    expect(
+      db.claimPublish(newKey, new Date(), undefined, true, legacy),
+    ).toMatchObject({ state: 'claimed' });
+  });
+
+  it('prune: сохраняет ok/ambiguous claims и последнюю запись поста', () => {
+    const db = getOutboxDb();
+    const oldPost = 9100 + Math.floor(Math.random() * 1000);
+    db.insert({ text: 'old', source: 'blog', blogPostId: oldPost, status: 'ok', messageId: 1 });
+    db.insert({ text: 'new', source: 'blog', blogPostId: oldPost, status: 'ok', messageId: 2 });
+    db.insert({ text: 'manual-old', source: 'manual', status: 'ok' });
+
+    const okKey = `blog:ok:${Math.random()}`;
+    const okToken = tokenOf(db.claimPublish(okKey));
+    db.finishPublish(okKey, okToken, 'ok', 10, null);
+    const errKey = `blog:err:${Math.random()}`;
+    const errToken = tokenOf(db.claimPublish(errKey));
+    db.finishPublish(errKey, errToken, 'error', null, 'tg down', true);
+    const ambKey = `blog:amb:${Math.random()}`;
+    const ambToken = tokenOf(db.claimPublish(ambKey));
+    db.finishPublish(ambKey, ambToken, 'error', null, 'timeout', false);
+    const staleKey = `blog:stale:${Math.random()}`;
+    tokenOf(db.claimPublish(staleKey, new Date('2026-01-01T00:00:00Z')));
+
+    const raw = new DatabaseSync(path.join(tmp, 'web-outbox.sqlite'));
+    try {
+      raw
+        .prepare("UPDATE tg_outbox SET created_at = '2026-01-01 00:00:00' WHERE text IN ('old','manual-old')")
+        .run();
+      raw
+        .prepare(
+          "UPDATE tg_publish_claims SET finished_at = '2026-01-01T00:00:00Z' WHERE dedupe_key IN (?, ?, ?)",
+        )
+        .run(okKey, errKey, ambKey);
+    } finally {
+      raw.close();
+    }
+
+    const now = new Date('2026-12-05T00:00:00Z');
+    const pruned = db.prune(now, 180);
+    expect(pruned.outbox).toBe(2); // old post row + manual-old
+    expect(pruned.claims).toBe(1); // только retryable error
+    expect(pruned.stale).toBe(1); // old sending → ambiguous tombstone
+
+    expect(db.latestForPost(oldPost)?.message_id).toBe(2);
+    expect(db.recent(100).some((r) => r.text === 'manual-old')).toBe(false);
+    expect(db.claimPublish(okKey)).toMatchObject({ state: 'already', messageId: 10 });
+    expect(db.claimPublish(ambKey)).toEqual({ state: 'ambiguous' });
+    expect(db.claimPublish(staleKey)).toEqual({ state: 'ambiguous' });
+    expect(db.claimPublish(errKey)).toMatchObject({ state: 'claimed' }); // error удалён
   });
 
   it('claimPublish: legacy-ключ без канала читается как already', () => {

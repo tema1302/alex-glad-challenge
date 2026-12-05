@@ -66,6 +66,8 @@ export default function BlogPostDetailPage() {
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [publishOpen, setPublishOpen] = useState(false);
+  const [republishOpen, setRepublishOpen] = useState(false);
+  const [publishErrorKind, setPublishErrorKind] = useState<string | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [channelLabel, setChannelLabel] = useState<string | null>(null);
 
@@ -158,41 +160,64 @@ export default function BlogPostDetailPage() {
     }
   }, [post, saving, dirty, saveInternal, toast]);
 
-  const publish = useCallback(async () => {
-    // Publish-целостность: POST /publish уходит с СОХРАНЁННОЙ версией поста,
-    // а превью диалога показывает текущий draft. При dirty сначала сохраняем —
-    // подтверждение и отправка совпадают слово в слово.
-    if (dirty) {
+  const runPublish = useCallback(
+    async (force: boolean) => {
+      // Publish-целостность: POST /publish уходит с СОХРАНЁННОЙ версией поста,
+      // а превью диалога показывает текущий draft. При dirty сначала сохраняем —
+      // подтверждение и отправка совпадают слово в слово.
+      if (dirty) {
+        try {
+          await saveInternal();
+        } catch (e) {
+          toast('err', e instanceof Error ? e.message : 'Не удалось сохранить черновик перед публикацией');
+          throw e;
+        }
+      }
       try {
-        await saveInternal();
+        const resp = await fetch(`/api/blog/posts/${id}/publish`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(force ? { force: true } : {}),
+        });
+        const j = (await resp.json().catch(() => ({}))) as {
+          ok?: boolean;
+          deduped?: boolean;
+          error?: string;
+          errorKind?: string;
+          messageId?: number;
+        };
+        if (!resp.ok || !j.ok) {
+          setPublishErrorKind(j.errorKind ?? null);
+          throw new Error(j.error ?? `HTTP ${resp.status}`);
+        }
+        setPublishErrorKind(null);
+        toast(
+          'ok',
+          j.deduped
+            ? 'Этот пост уже опубликован — повторная отправка не выполнялась'
+            : force
+              ? `Опубликовано заново в Telegram (message_id=${j.messageId ?? '?'})`
+              : `Опубликовано в Telegram (message_id=${j.messageId ?? '?'})`,
+        );
+        // Список показывает TG-статус: снапшот устарел (draft → published).
+        clearListSnapshot('/blog/posts');
+        void load();
       } catch (e) {
-        toast('err', e instanceof Error ? e.message : 'Не удалось сохранить черновик перед публикацией');
+        toast('err', e instanceof Error ? e.message : 'Ошибка публикации');
+        // Ошибка публикации закрывает диалог: владелец видит статус и
+        // «Опубликовать заново» (для ambiguous/network), а не застрявший confirm.
+        setPublishOpen(false);
+        setRepublishOpen(false);
+        // Подтягиваем outbox: таймаут мог записать error-строку.
+        void load();
         throw e;
       }
-    }
-    try {
-      const resp = await fetch(`/api/blog/posts/${id}/publish`, { method: 'POST' });
-      const j = (await resp.json().catch(() => ({}))) as {
-        ok?: boolean;
-        deduped?: boolean;
-        error?: string;
-        messageId?: number;
-      };
-      if (!resp.ok || !j.ok) throw new Error(j.error ?? `HTTP ${resp.status}`);
-      toast(
-        'ok',
-        j.deduped
-          ? 'Этот пост уже опубликован — повторная отправка не выполнялась'
-          : `Опубликовано в Telegram (message_id=${j.messageId ?? '?'})`,
-      );
-      // Список показывает TG-статус: снапшот устарел (draft → published).
-      clearListSnapshot('/blog/posts');
-      void load();
-    } catch (e) {
-      toast('err', e instanceof Error ? e.message : 'Ошибка публикации');
-      throw e;
-    }
-  }, [dirty, saveInternal, id, toast, load]);
+    },
+    [dirty, saveInternal, id, toast, load],
+  );
+
+  const publish = useCallback(() => runPublish(false), [runPublish]);
+  const republish = useCallback(() => runPublish(true), [runPublish]);
 
   const del = useCallback(async () => {
     try {
@@ -223,6 +248,12 @@ export default function BlogPostDetailPage() {
   // Канал подтверждения: карточка блога → маска из settings-API → ни того, ни
   // другого нет — честный dim-бейдж вместо имени env-переменной.
   const publishChannel = blog?.tgChatId ?? channelLabel;
+  // Force нужен именно после ambiguous/network; outbox-строки может не быть
+  // (stale sending), поэтому учитываем и errorKind последнего ответа.
+  const canForcePublish =
+    tg?.status === 'error' ||
+    publishErrorKind === 'ambiguous' ||
+    publishErrorKind === 'network';
 
   return (
     <div className="space-y-6">
@@ -258,12 +289,19 @@ export default function BlogPostDetailPage() {
                   <span className="font-mono text-xs tabular-nums text-dim">msg {tg.messageId}</span>
                 )}
                 <span className="font-mono text-xs tabular-nums text-dim">{tg.createdAt}</span>
-                {tg.status === 'ok' ? <Badge tone="dim">повторная отправка создаст новую запись</Badge> : null}
+                {tg.status === 'ok' ? (
+                  <Badge tone="dim">повтор того же текста не создаст второе сообщение</Badge>
+                ) : null}
               </>
             ) : (
               statusBadge('draft')
             )}
             {tg?.error && <span className="text-xs text-err">{tg.error}</span>}
+            {canForcePublish ? (
+              <Button variant="ghost" size="sm" onClick={() => setRepublishOpen(true)}>
+                Опубликовать заново
+              </Button>
+            ) : null}
           </div>
 
           <Card label="контент">
@@ -362,6 +400,32 @@ export default function BlogPostDetailPage() {
               {tgVisibleText(draft).split('\n').slice(0, 6).join('\n')}
               {tgVisibleText(draft).split('\n').length > 6 ? '\n…' : ''}
             </pre>
+          </div>
+        }
+      />
+
+      <ConfirmDialog
+        open={republishOpen}
+        onClose={() => setRepublishOpen(false)}
+        onConfirm={republish}
+        title="Опубликовать пост заново?"
+        confirmLabel="Опубликовать ещё раз"
+        tone="danger"
+        body={
+          <div className="space-y-3">
+            <p className="rounded-md border border-warn/40 bg-warn/10 p-2 text-xs text-warn">
+              Повтор нужен только если вы проверили канал и сообщения там нет
+              (таймаут/неизвестный ответ Telegram). Если сообщение уже доставлено,
+              в канале появится дубль.
+            </p>
+            <p className="text-xs text-dim">
+              Канал:{' '}
+              {publishChannel ? (
+                <Badge tone="accent">{publishChannel}</Badge>
+              ) : (
+                <Badge tone="dim">канал по умолчанию</Badge>
+              )}
+            </p>
           </div>
         }
       />

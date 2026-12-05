@@ -88,6 +88,19 @@ export function createBlogScheduleRunner(
     opts.publish ??
     ((content, blog) => publishPost(content, 'HTML', blog.tg_chat_id ?? undefined));
 
+  /**
+   * Архив может включиться, пока идёт LLM-генерация. Перед реальной отправкой
+   * перечитываем блог: «архив = полная пауза» не должен публиковать пост,
+   * сгенерированный до паузы.
+   */
+  function assertStillActive(blogId: number): void {
+    const fresh = opts.blogDb.getBlog(blogId);
+    if (!fresh) throw new Error(`Блог ${blogId} не найден`);
+    if (fresh.archived_at) {
+      throw new Error(`Блог «${fresh.name}» в архиве — публикация отменена`);
+    }
+  }
+
   async function runSlot(
     slot: ScheduleSlot,
     runId: number,
@@ -103,6 +116,7 @@ export function createBlogScheduleRunner(
         topic,
         count: slot.schedule.variants,
         profile: profile ?? undefined,
+        startAngle: slot.schedule.angle,
       });
       const ids = variants.map((v) =>
         opts.blogDb.insertPost(v.content, null, null, blog.id, topic, v.variant),
@@ -111,11 +125,14 @@ export function createBlogScheduleRunner(
       // Сохраняем сразу: crash после вставки/публикации не должен приводить к
       // генерации второго поста на retry — runner увидит post_id и опубликует
       // существующий черновик.
-      if (postId !== null) opts.store.setRunPost(runId, postId);
+      if (postId !== null && !opts.store.setRunPost(runId, postId, startedAt)) {
+        throw new Error('Прогон перехвачен: аренда попытки истекла');
+      }
 
       const rule = opts.getRule(blog.id);
       let published = false;
       if (shouldPublishSlot(slot.schedule, rule)) {
+        assertStillActive(blog.id);
         assertPublishableBlog(blog);
         const pub = await publish(variants[0].content, blog, ids[0]);
         if (!pub.ok) throw new Error(`Публикация не удалась: ${pub.error ?? 'unknown'}`);
@@ -125,7 +142,17 @@ export function createBlogScheduleRunner(
       const message = `Создано вариантов: ${ids.length}${
         published ? '; первый опубликован в TG' : ' (черновики)'
       }`;
-      opts.store.finish(runId, 'success', postId, message, now(), startedAt);
+      if (!opts.store.finish(runId, 'success', postId, message, now(), startedAt)) {
+        return {
+          kind: 'weekly',
+          scheduleId: slot.schedule.id,
+          blogId: slot.blogId,
+          slotKey: slot.slotKey,
+          status: 'error',
+          postId,
+          message: 'Прогон перехвачен другим процессом',
+        };
+      }
       return {
         kind: 'weekly',
         scheduleId: slot.schedule.id,
@@ -168,6 +195,7 @@ export function createBlogScheduleRunner(
       const rule = opts.getRule(blog.id);
       let published = false;
       if (shouldPublishSlot(slot.schedule, rule)) {
+        assertStillActive(blog.id);
         assertPublishableBlog(blog);
         const pub = await publish(post.content, blog, post.id);
         if (!pub.ok) throw new Error(`Публикация не удалась: ${pub.error ?? 'unknown'}`);
@@ -176,7 +204,17 @@ export function createBlogScheduleRunner(
       const message = published
         ? 'Ранее созданный вариант опубликован в TG'
         : 'Черновик уже создан (без автопубликации)';
-      opts.store.finish(runId, 'success', post.id, message, now(), startedAt);
+      if (!opts.store.finish(runId, 'success', post.id, message, now(), startedAt)) {
+        return {
+          kind: 'weekly',
+          scheduleId: slot.schedule.id,
+          blogId: slot.blogId,
+          slotKey: slot.slotKey,
+          status: 'error',
+          postId: post.id,
+          message: 'Прогон перехвачен другим процессом',
+        };
+      }
       return {
         kind: 'weekly',
         scheduleId: slot.schedule.id,
@@ -216,15 +254,19 @@ export function createBlogScheduleRunner(
         ...(slot.oneOff.comment ? { comment: slot.oneOff.comment } : {}),
         count: slot.oneOff.variants,
         profile: profile ?? undefined,
+        startAngle: slot.oneOff.angle,
       });
       const ids = variants.map((v) =>
         opts.blogDb.insertPost(v.content, null, null, blog.id, slot.oneOff.topic, v.variant),
       );
       postId = ids[0] ?? null;
-      if (postId !== null) opts.store.setOneOffPost(runId, postId);
+      if (postId !== null && !opts.store.setOneOffPost(runId, postId, startedAt)) {
+        throw new Error('Прогон перехвачен: аренда попытки истекла');
+      }
 
       let published = false;
       if (slot.oneOff.auto_publish === 1) {
+        assertStillActive(blog.id);
         assertPublishableBlog(blog);
         const pub = await publish(variants[0].content, blog, ids[0]);
         if (!pub.ok) throw new Error(`Публикация не удалась: ${pub.error ?? 'unknown'}`);
@@ -234,7 +276,18 @@ export function createBlogScheduleRunner(
       const message = `Создано вариантов: ${ids.length}${
         published ? '; первый опубликован в TG' : ' (черновики)'
       }`;
-      opts.store.finishOneOff(runId, 'success', postId, message, now(), startedAt);
+      if (!opts.store.finishOneOff(runId, 'success', postId, message, now(), startedAt)) {
+        return {
+          kind: 'oneoff',
+          scheduleId: 0,
+          oneOffId: slot.oneOff.id,
+          blogId: slot.blogId,
+          slotKey: slot.slotKey,
+          status: 'error',
+          postId,
+          message: 'Прогон перехвачен другим процессом',
+        };
+      }
       return {
         kind: 'oneoff',
         scheduleId: 0,
@@ -273,6 +326,7 @@ export function createBlogScheduleRunner(
       if (!post) throw new Error('Ранее созданный пост не найден');
       let published = false;
       if (slot.oneOff.auto_publish === 1) {
+        assertStillActive(blog.id);
         assertPublishableBlog(blog);
         const pub = await publish(post.content, blog, post.id);
         if (!pub.ok) throw new Error(`Публикация не удалась: ${pub.error ?? 'unknown'}`);
@@ -281,7 +335,18 @@ export function createBlogScheduleRunner(
       const message = published
         ? 'Ранее созданный вариант опубликован в TG'
         : 'Черновик уже создан (без автопубликации)';
-      opts.store.finishOneOff(runId, 'success', post.id, message, now(), startedAt);
+      if (!opts.store.finishOneOff(runId, 'success', post.id, message, now(), startedAt)) {
+        return {
+          kind: 'oneoff',
+          scheduleId: 0,
+          oneOffId: slot.oneOff.id,
+          blogId: slot.blogId,
+          slotKey: slot.slotKey,
+          status: 'error',
+          postId: post.id,
+          message: 'Прогон перехвачен другим процессом',
+        };
+      }
       return {
         kind: 'oneoff',
         scheduleId: 0,
@@ -309,6 +374,10 @@ export function createBlogScheduleRunner(
   }
 
   async function processOneOffSlot(slot: OneOffSlot): Promise<ScheduleRunOutcome | null> {
+    const blog = opts.blogDb.getBlog(slot.blogId);
+    // Архив — полная пауза: не claim-им и не пишем error-шум. Missed-watermark
+    // уже сдвинут route'ом при archive/unarchive.
+    if (blog?.archived_at) return null;
     const runId = opts.store.claimOneOff(slot, now());
     if (runId === null) return null;
     // Токен попытки: старый воркер после lease-перехвата не перезапишет статус.
@@ -318,23 +387,8 @@ export function createBlogScheduleRunner(
     // попытками: иначе следующая попытка сгенерирует дубль.
     const previousPostId = claimed?.post_id ?? null;
 
-    const blog = opts.blogDb.getBlog(slot.blogId);
     if (!blog) {
       const message = `Блог ${slot.blogId} не найден`;
-      opts.store.finishOneOff(runId, 'error', previousPostId, message, now(), startedAt);
-      return {
-        kind: 'oneoff',
-        scheduleId: 0,
-        oneOffId: slot.oneOff.id,
-        blogId: slot.blogId,
-        slotKey: slot.slotKey,
-        status: 'error',
-        postId: previousPostId,
-        message,
-      };
-    }
-    if (blog.archived_at) {
-      const message = `Блог «${blog.name}» в архиве — слот пропущен`;
       opts.store.finishOneOff(runId, 'error', previousPostId, message, now(), startedAt);
       return {
         kind: 'oneoff',
@@ -362,28 +416,16 @@ export function createBlogScheduleRunner(
       const slots = opts.store.due(now(), windowMinutes);
       const out: ScheduleRunOutcome[] = [];
       for (const slot of slots) {
+        const blog = opts.blogDb.getBlog(slot.blogId);
+        // Архив — полная пауза: не claim-им и не пишем error за каждый слот.
+        if (blog?.archived_at) continue;
         const runId = opts.store.claim(slot, now());
         if (runId === null) continue;
         const claimed = opts.store.getRun(runId);
         const startedAt = claimed?.started_at ?? null;
 
-        const blog = opts.blogDb.getBlog(slot.blogId);
         if (!blog) {
           const message = `Блог ${slot.blogId} не найден`;
-          opts.store.finish(runId, 'error', null, message, now(), startedAt);
-          out.push({
-            kind: 'weekly',
-            scheduleId: slot.schedule.id,
-            blogId: slot.blogId,
-            slotKey: slot.slotKey,
-            status: 'error',
-            postId: null,
-            message,
-          });
-          continue;
-        }
-        if (blog.archived_at) {
-          const message = `Блог «${blog.name}» в архиве — слот пропущен`;
           opts.store.finish(runId, 'error', null, message, now(), startedAt);
           out.push({
             kind: 'weekly',

@@ -135,7 +135,8 @@ export class BotAutomationCommands {
           await this.d.send(chatId, `⚠️ «${blog.name}»: запуск упал — ${redactRunError(reason)}`, replyTo);
           return;
         }
-        const icon = result.status === 'success' ? '✅' : '⚠️';
+        const icon =
+          result.status === 'success' ? '✅' : result.status === 'skipped' ? '⏭' : '⚠️';
         await this.d.send(
           chatId,
           `${icon} «${blog.name}»: ${redactRunError(result.message)}`,

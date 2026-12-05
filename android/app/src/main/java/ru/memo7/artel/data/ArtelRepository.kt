@@ -30,6 +30,9 @@ import ru.memo7.artel.data.api.BlogCreateRequest
 import ru.memo7.artel.data.api.BlogCreateResponse
 import ru.memo7.artel.data.api.BlogDetailResponse
 import ru.memo7.artel.data.api.BlogNewsRequest
+import ru.memo7.artel.data.api.BlogOneOffCreateRequest
+import ru.memo7.artel.data.api.BlogOneOffCreateResponse
+import ru.memo7.artel.data.api.BlogOneOffResponse
 import ru.memo7.artel.data.api.NewsPostCreateRequest
 import ru.memo7.artel.data.api.NewsPostCreateResponse
 import ru.memo7.artel.data.api.BlogPipelineDto
@@ -59,6 +62,7 @@ import ru.memo7.artel.data.api.PatchBlogResponse
 import ru.memo7.artel.data.api.PutBlogAgentPromptResponse
 import ru.memo7.artel.data.api.PatchPostRequest
 import ru.memo7.artel.data.api.PatchPostResponse
+import ru.memo7.artel.data.api.PublishBlogPostRequest
 import ru.memo7.artel.data.api.PublishPostResponse
 import ru.memo7.artel.data.api.PutBlogScheduleRequest
 import ru.memo7.artel.data.api.PutBlogScheduleResponse
@@ -677,8 +681,8 @@ class ArtelRepository(private val store: CredentialsStore) {
         requireSuccess(api.deleteBlogPost(id), "Не удалось удалить пост")
     }
 
-    suspend fun publishBlogPost(id: Long): ApiResult<PublishPostResponse> = call { api ->
-        api.publishBlogPost(id)
+    suspend fun publishBlogPost(id: Long, force: Boolean = false): ApiResult<PublishPostResponse> = call { api ->
+        api.publishBlogPost(id, PublishBlogPostRequest(force = force))
     }
 
     suspend fun generateBlogPosts(slug: String, request: GeneratePostsRequest): ApiResult<GeneratePostsResponse> =
@@ -733,6 +737,22 @@ class ArtelRepository(private val store: CredentialsStore) {
 
     suspend fun putBlogSchedule(slug: String, request: PutBlogScheduleRequest): ApiResult<PutBlogScheduleResponse> =
         call { api -> api.putBlogSchedule(slug, request) }
+
+    suspend fun blogOneOffs(slug: String): ApiResult<BlogOneOffResponse> = call { api ->
+        api.blogOneOffs(slug)
+    }
+
+    suspend fun createBlogOneOff(
+        slug: String,
+        request: BlogOneOffCreateRequest,
+    ): ApiResult<BlogOneOffCreateResponse> = call { api ->
+        api.createBlogOneOff(slug, request)
+    }
+
+    suspend fun deleteBlogOneOff(slug: String, id: Long): ApiResult<Unit> = call { api ->
+        requireSuccess(api.deleteBlogOneOff(slug, id), "Не удалось удалить разовый пост")
+        Unit
+    }
 
     /* ---------- SYS ---------- */
 

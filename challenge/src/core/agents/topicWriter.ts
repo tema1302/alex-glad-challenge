@@ -10,11 +10,13 @@ import { DEFAULT_BLOG_SLUG } from '../db.js';
 import type { ProfileManager } from '../profile.js';
 import { resolveBlogAgentPrompt, applyPromptVars } from '../blogAgentPrompts.js';
 import { clean, safeSlice } from '../sanitize.js';
+import type { TopicAngleId } from '../topicAngles.js';
+import { TOPIC_ANGLE_IDS } from '../topicAngles.js';
 import { msg } from '../types.js';
 import { cleanPost } from './postWriter.js';
 
 export interface TopicVariantSpec {
-  readonly id: string;
+  readonly id: TopicAngleId;
   readonly label: string;
   readonly instruction: string;
 }
@@ -50,6 +52,17 @@ export interface TopicWriteOptions {
   readonly recent?: readonly string[];
 }
 
+export interface TopicWriteManyOptions {
+  readonly topic: string;
+  readonly comment?: string;
+  readonly count?: number;
+  readonly profile?: ProfileManager;
+  /** Готовый anti-repeat срез; если не задан — читается из БД. */
+  readonly recent?: readonly string[];
+  /** Стартовый угол; null/undefined — с human, дальше ротация. */
+  readonly startAngle?: string | null;
+}
+
 export interface WrittenTopicPost {
   readonly content: string;
   readonly variant: number;
@@ -62,16 +75,13 @@ export class TopicPostWriter {
   async writeMany(
     db: BlogDb,
     blog: BlogRow,
-    opts: {
-      readonly topic: string;
-      readonly comment?: string;
-      readonly count?: number;
-      readonly profile?: ProfileManager;
-      /** Готовый anti-repeat срез; если не задан — читается из БД. */
-      readonly recent?: readonly string[];
-    },
+    opts: TopicWriteManyOptions,
   ): Promise<WrittenTopicPost[]> {
     const count = Math.min(Math.max(Math.trunc(opts.count ?? 1), 1), TOPIC_VARIANTS.length);
+    const start = opts.startAngle
+      ? TOPIC_ANGLE_IDS.indexOf(opts.startAngle as TopicAngleId)
+      : 0;
+    if (start < 0) throw new RangeError(`invalid angle: ${opts.startAngle}`);
     const recent =
       opts.recent ??
       db.recentPosts(3, blog.id).map((p) => safeSlice(p.content.replace(/\s+/g, ' ').trim(), 220));
@@ -81,11 +91,16 @@ export class TopicPostWriter {
         await this.writeOne(db, blog, {
           topic: opts.topic,
           comment: opts.comment,
-          variantIndex: i,
+          variantIndex: (start + i) % TOPIC_VARIANTS.length,
           profile: opts.profile,
           recent,
         }),
       );
+    }
+    // Архив мог включиться во время LLM: не отдаём контент на вставку/публикацию.
+    const fresh = db.getBlog(blog.id);
+    if (!fresh || fresh.archived_at) {
+      throw new Error(`Блог «${fresh?.name ?? blog.name}» в архиве — генерация остановлена`);
     }
     return out;
   }

@@ -5,6 +5,68 @@
 
 ---
 
+## Расписание без дублей, DB-lease, force-повтор и Android-паритет (2026-12-05)
+
+**Задание:** закрыть остаток `run-2026-12-04-3`: PUT расписания внутри
+3-часового окна мог повторно опубликовать слот; `runNow` web и TG-бота не были
+защищены между процессами; force-повтор был только API-параметром; Android не
+показывал разовые посты/missed/углы; runs и claims росли без retention.
+
+**Что сделано:**
+- **Стабильное расписание:** `replaceForBlog` — upsert по
+  `(day_of_week,time_local)` с сохранением `id`/`created_at`; удаляются только
+  убранные слоты. `claim` ищет occurrence по exact или natural key
+  (`blog:%:date:time`) внутри `BEGIN IMMEDIATE` — старые `slot_key` с другим
+  `schedule.id` и гонка web/TG больше не публикуют слот дважды. Смена
+  времени/дня не догоняет occurrence, начавшийся до создания слота: новое
+  время действует со следующего запуска.
+- **Архив — полная пауза:** таблица `blog_schedule_pause` фиксирует boundary и
+  max id при archive/unarchive. Архивные слоты не claim-ятся и не пишут error;
+  после возврата past-occurrence не догоняется, новые слоты/one-off работают.
+- **DB-lease `runNow`:** `automation_leases` (15 минут, UUID, owner) в
+  `automation.sqlite`; `runDue` берёт аренду до `claimDueRule`, `runNow` — до
+  `runOne`. Stale open-run закрывается `error`, старый воркер не перезаписывает
+  результат и не рапортует ложный success; `setRunPost`/`setOneOffPost`
+  фенсятся по `started_at`. `skipped` в web/TG — нейтральный статус без
+  gamification/ошибки. Убран внешний `withDb` вокруг `runNow/runDue`: вложенный
+  publish-`withDb` давал deadlock web-очереди (pre-existing, скрытый моками).
+- **Force-повтор:** `POST /api/blog/posts/[id]/publish {force:true}` + rate-limit
+  10/мин; web/Android показывают «Опубликовать заново» только после ошибки, с
+  подтверждением «проверьте канал, возможен дубль». Успешный claim не
+  обходится — тот же текст возвращает `deduped`; force обходит legacy-ok только
+  для нового канала. Rate-limit ключ строится по проверенному credential
+  (мусорная cookie при валидном Bearer не создаёт новый bucket).
+- **Per-slot angle:** nullable `angle` (`human|short|reflection`) в weekly и
+  one-off; стартовый угол + ротация `variants`; старые клиенты сохраняют
+  значение. Web/Android — селектор угла.
+- **Android-паритет:** русские подписи/тона статусов (включая `missed`),
+  день/время вместо «Слот №id», экран разовых постов (создание/список/удаление/
+  последний запуск), `autoPublishMode` и `angle` в редакторе, force-повтор.
+- **Retention:** runs расписания/one-off error+missed/автоматизации — 90 дней;
+  outbox — 180 дней с сохранением последней записи поста; error-claims — 180
+  дней; stale `sending` >24ч → ambiguous tombstone. `ok`-claims не удаляются.
+  Уборка раз в сутки в существующем scheduler-тике, маркер в `blog_schedule_meta`.
+- **UX-честность:** человекочитаемые ошибки duplicate/past/timezone; локальное
+  время запусков; ссылка на пост из one-off; убран ложный текст «повторная
+  отправка создаст новую запись».
+
+**Зачем:** владелец должен безопасно править расписание и повторять публикацию,
+Android — не врать о статусах, а БД — не расти бесконечно у массового продукта.
+
+**Проверки:** challenge typecheck ✓; challenge test **750/750** ✓; web
+typecheck ✓; web Vitest **882/882** ✓; web build ✓; focused schedule/runner/
+automation + web force/outbox/retention — зелёные; Android
+`:app:testDebugUnitTest` — BUILD SUCCESSFUL (198/198 JUnit, включая
+pre-existing `BlogSseParserTest`, починенный как блокер запуска). Секретов в
+diff нет.
+
+**Риски:** lease 15 минут может закрыть легитимный >15-минутный прогон
+(heartbeat — следующий шаг); ok-claims растут медленно (цена идемпотентности);
+последовательный `runDue` — отдельный P1 до launch-масштаба; one-off пока без
+редактирования (удалить/создать заново).
+
+---
+
 ## Missed-слоты и retry-backoff (2026-12-04)
 
 **Задание:** продолжить execution loop по P1: слот, чьё 3-часовое окно истекло

@@ -145,13 +145,14 @@ class BlogModelsTest {
               "schedules": [
                 {
                   "id": 11, "dayOfWeek": 1, "timeLocal": "09:30", "timezone": "Europe/Moscow",
-                  "topic": "утро", "variants": 2, "enabled": true,
+                  "topic": "утро", "variants": 2, "autoPublish": false, "angle": "short",
+                  "enabled": true,
                   "createdAt": "2026-01-01 00:00:00", "updatedAt": "2026-01-01 00:00:00"
                 }
               ],
               "runs": [
                 {
-                  "id": 99, "scheduleId": 11, "status": "ok", "attempts": 1,
+                  "id": 99, "scheduleId": 11, "status": "success", "attempts": 1,
                   "postId": 55, "message": "ok",
                   "startedAt": "2026-09-01 09:30:00", "finishedAt": "2026-09-01 09:30:05"
                 }
@@ -168,11 +169,71 @@ class BlogModelsTest {
         assertEquals("09:30", slot.timeLocal)
         assertEquals("Europe/Moscow", slot.timezone)
         assertEquals(2, slot.variants)
+        assertEquals(false, slot.autoPublish)
+        assertEquals("short", slot.angle)
         assertTrue(slot.enabled)
         val run = dto.runs.single()
-        assertEquals("ok", run.status)
+        assertEquals("success", run.status)
         assertEquals(55L, run.postId)
         assertEquals(1, run.attempts)
+    }
+
+    @Test
+    fun `schedule entry сериализует explicit autoPublishMode и auto-угол`() {
+        val body = json.encodeToString(
+            PutBlogScheduleRequest.serializer(),
+            PutBlogScheduleRequest(
+                listOf(
+                    BlogScheduleEntryDto(
+                        dayOfWeek = 6,
+                        timeLocal = "10:00",
+                        autoPublishMode = "inherit",
+                        angle = "",
+                    ),
+                ),
+            ),
+        )
+
+        assertTrue(body.contains("\"autoPublishMode\":\"inherit\""))
+        assertTrue(body.contains("\"angle\":\"\""))
+        assertFalse(body.contains("\"autoPublish\":"))
+    }
+
+    @Test
+    fun `one-off декодирует посты, missed и unknown-поля`() {
+        val payload = """
+            {
+              "ok": true,
+              "blog": {"id": 1, "slug": "main", "name": "Главный"},
+              "oneOffs": [
+                {
+                  "id": 3, "runDate": "2027-01-07", "timeLocal": "09:00",
+                  "timezone": "Europe/Moscow", "topic": "Рождество", "comment": "",
+                  "variants": 2, "autoPublish": true, "angle": "reflection",
+                  "enabled": true, "createdAt": "2026-12-01", "updatedAt": "2026-12-01",
+                  "unknownField": "ignored"
+                }
+              ],
+              "runs": [
+                {
+                  "id": 8, "oneOffId": 3, "status": "missed", "attempts": 0,
+                  "postId": null, "message": "окно истекло",
+                  "startedAt": "2027-01-07T10:00:00Z", "finishedAt": "2027-01-07T10:00:00Z"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val dto = json.decodeFromString<BlogOneOffResponse>(payload)
+
+        val item = dto.oneOffs.single()
+        assertEquals("2027-01-07", item.runDate)
+        assertEquals("reflection", item.angle)
+        assertEquals(2, item.variants)
+        val run = dto.runs.single()
+        assertEquals("missed", run.status)
+        assertEquals(0, run.attempts)
+        assertNull(run.postId)
     }
 
     @Test
@@ -245,13 +306,14 @@ class BlogModelsTest {
 
     @Test
     fun `publish success и failure декодируются`() {
-        val ok = json.decodeFromString<PublishPostResponse>("""{"ok":true,"messageId":123}""")
+        val ok = json.decodeFromString<PublishPostResponse>("""{"ok":true,"messageId":123,"deduped":true}""")
         val rateLimited = json.decodeFromString<PublishPostResponse>(
             """{"ok":false,"error":"слишком часто","errorKind":"rate-limit","retryAfter":30}""",
         )
 
         assertTrue(ok.ok)
         assertEquals(123L, ok.messageId)
+        assertEquals(true, ok.deduped)
         assertFalse(rateLimited.ok)
         assertEquals("rate-limit", rateLimited.errorKind)
         assertEquals(30L, rateLimited.retryAfter)

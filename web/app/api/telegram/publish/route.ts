@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 
 import { tgPublishSchema } from '../../../../lib/shared/forms';
 import { tgVisibleText } from '../../../../lib/shared/tg-html';
-import { requireApiAuth, SESSION_COOKIE } from '../../../../lib/auth';
+import { requireApiAuth, validatedAuthKey } from '../../../../lib/auth';
 import { publishToTelegram, tgPublishResponse, tgRateLimit } from '../../../../lib/server/tg-publish';
 import { getGamificationDb, getNotificationDb, getWebhookDb, withDb } from '../../../../lib/server/db';
 import { blogArchivedError, resolveBlog } from '../../../../lib/server/blogs';
@@ -24,7 +24,7 @@ export async function POST(req: NextRequest): Promise<Response> {
   if (denied) return denied;
 
   const sessionKey = createHash('sha256')
-    .update(req.cookies.get(SESSION_COOKIE)?.value ?? '')
+    .update(validatedAuthKey(req) ?? '')
     .digest('hex')
     .slice(0, 16);
   const rl = tgRateLimit(sessionKey);

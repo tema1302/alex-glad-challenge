@@ -39,6 +39,7 @@ export function getAutomation(): BlogAutomation {
     automation = new BlogAutomation(dataPath('automation.sqlite'), {
       runBlog: (blogId) => runner.runBlog(blogId),
       blogExists: (id) => getBlogDb().getBlog(id) !== null,
+      owner: 'web',
     });
   }
   return automation;

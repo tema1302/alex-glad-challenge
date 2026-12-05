@@ -145,3 +145,50 @@ test('topicWriter: архивный блог не генерирует конт�
     safeRm(dir);
   }
 });
+
+test('topicWriter: startAngle задаёт первый угол и ротацию вариантов', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'topic-angle-'));
+  const db = new BlogDb(path.join(dir, 'blog.sqlite'));
+  try {
+    const blog = db.getBlogBySlug('nevsky-hram')!;
+    const captured: Captured[] = [];
+    const writer = new TopicPostWriter(fakeClient(captured, (i) => `Текст ${i}.`));
+    const variants = await writer.writeMany(db, blog, {
+      topic: 'Короткая заметка',
+      count: 2,
+      startAngle: 'short',
+    });
+
+    assert.deepEqual(variants.map((v) => v.variant), [1, 2], 'старт с short, дальше ротация');
+    assert.match(captured[0].messages[0].content, /Угол: короткий факт/);
+    assert.match(captured[1].messages[0].content, /Угол: размышление/);
+
+    await assert.rejects(
+      () => writer.writeMany(db, blog, { topic: 'x', startAngle: 'sarcastic' }),
+      /invalid angle/,
+    );
+  } finally {
+    db.close();
+    safeRm(dir);
+  }
+});
+
+test('topicWriter: архив во время генерации не отдаёт контент', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'topic-archive-mid-'));
+  const db = new BlogDb(path.join(dir, 'blog.sqlite'));
+  try {
+    const blog = db.getBlogBySlug('artemia-artel')!;
+    const captured: Captured[] = [];
+    const writer = new TopicPostWriter(fakeClient(captured, (i) => {
+      db.setBlogArchived(blog.id, true);
+      return `Текст ${i}`;
+    }));
+    await assert.rejects(
+      () => writer.writeMany(db, blog, { topic: 'Игротека' }),
+      /в архиве/,
+    );
+  } finally {
+    db.close();
+    safeRm(dir);
+  }
+});

@@ -85,8 +85,13 @@ export function createAutomationRunner(
       const rule = opts.getRule(blogId);
       let published = false;
       if (rule && rule.auto_publish === 1) {
-        assertPublishableBlog(blog);
-        const pub = await publish(content, blog, result.postId ?? undefined);
+        // Архив мог включиться во время news-пайплайна.
+        const fresh = opts.blogDb.getBlog(blogId);
+        if (!fresh || fresh.archived_at) {
+          throw new Error(`Блог «${fresh?.name ?? blog.name}» в архиве — публикация отменена`);
+        }
+        assertPublishableBlog(fresh);
+        const pub = await publish(content, fresh, result.postId ?? undefined);
         published = pub.ok;
         if (!pub.ok) throw new Error(`Публикация не удалась: ${pub.error}`);
       }

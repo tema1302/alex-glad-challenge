@@ -181,3 +181,105 @@ describe('BlogPostDetailPage: publish-целостность (dirty → save →
     expect(textarea).toHaveValue('Пост загрузился после retry');
   });
 });
+
+describe('BlogPostDetailPage: force-повтор после ошибки', () => {
+  it('кнопка появляется только при error и отправляет force=true после подтверждения', async () => {
+    const bodies: unknown[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url === '/api/settings') return json({ botChannelLabel: null });
+      if (url === '/api/blog/posts/7' && method === 'GET') {
+        return json({
+          post: { id: 7, news_id: null, content: 'Пост', verdict: null, created_at: '2026-12-05T10:00:00.000Z' },
+          blog: { id: 1, slug: 'main', name: 'Главный', tgChatId: '-100123' },
+          tg: {
+            status: 'error',
+            messageId: null,
+            createdAt: '2026-12-05T10:00:00.000Z',
+            error: 'Telegram не ответил. Проверьте канал: повтор может создать дубль',
+          },
+        });
+      }
+      if (url === '/api/blog/posts/7/publish' && method === 'POST') {
+        bodies.push(JSON.parse(String(init?.body ?? '{}')));
+        return json({ ok: true, messageId: 99 });
+      }
+      return json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <ToastProvider>
+        <BlogPostDetailPage />
+      </ToastProvider>,
+    );
+    const user = userEvent.setup();
+    await screen.findByLabelText(/Текст поста/);
+
+    await user.click(screen.getByRole('button', { name: 'Опубликовать заново' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('проверили канал');
+    expect(dialog.textContent).toContain('дубль');
+
+    await user.click(screen.getByRole('button', { name: 'Опубликовать ещё раз' }));
+    await screen.findByText(/Опубликовано заново/);
+    expect(bodies).toEqual([{ force: true }]);
+  });
+});
+
+describe('BlogPostDetailPage: ambiguous без outbox-строки', () => {
+  it('после 409 ambiguous показывает force даже при tg=null', async () => {
+    let posts = 0;
+    const bodies: unknown[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url === '/api/settings') return json({ botChannelLabel: null });
+      if (url === '/api/blog/posts/7' && method === 'GET') {
+        return json({
+          post: { id: 7, news_id: null, content: 'Пост', verdict: null, created_at: '2026-12-05T10:00:00.000Z' },
+          blog: { id: 1, slug: 'main', name: 'Главный', tgChatId: '-100123' },
+          tg: null,
+        });
+      }
+      if (url === '/api/blog/posts/7/publish' && method === 'POST') {
+        posts += 1;
+        bodies.push(JSON.parse(String(init?.body ?? '{}')));
+        if (posts === 1) {
+          return json(
+            {
+              ok: false,
+              error: 'Неизвестно, доставлено ли сообщение (таймаут). Проверьте канал',
+              errorKind: 'ambiguous',
+            },
+            409,
+          );
+        }
+        return json({ ok: true, messageId: 100 });
+      }
+      return json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <ToastProvider>
+        <BlogPostDetailPage />
+      </ToastProvider>,
+    );
+    const user = userEvent.setup();
+    await screen.findByLabelText(/Текст поста/);
+
+    await user.click(screen.getByRole('button', { name: 'Опубликовать в Telegram' }));
+    await user.click(await screen.findByRole('button', { name: 'Опубликовать', hidden: false }));
+    await screen.findByText(/Неизвестно, доставлено ли/);
+
+    await user.click(await screen.findByRole('button', { name: 'Опубликовать заново' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('проверили канал');
+    await user.click(screen.getByRole('button', { name: 'Опубликовать ещё раз' }));
+    await screen.findByText(/Опубликовано заново/);
+
+    expect(bodies).toEqual([{}, { force: true }]);
+  });
+});

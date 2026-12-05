@@ -144,6 +144,7 @@ describe('/api/blogs/[slug]/schedule', () => {
           topic: 'Субботняя заметка',
           variants: 1,
           autoPublish: true,
+          angle: null,
           enabled: true,
         },
       ],
@@ -182,6 +183,26 @@ describe('/api/blogs/[slug]/schedule', () => {
     });
   });
 
+  it('PUT autoPublishMode маппится в boolean/null, angle проходит', async () => {
+    const res = await PUT(
+      req('PUT', {
+        entries: [
+          {
+            dayOfWeek: 6,
+            timeLocal: '10:00',
+            autoPublishMode: 'inherit',
+            angle: 'short',
+          },
+        ],
+      }),
+      ctx(),
+    );
+    expect(res.status).toBe(200);
+    expect(mocks.replaceForBlog).toHaveBeenCalledWith(7, [
+      { dayOfWeek: 6, timeLocal: '10:00', autoPublish: null, angle: 'short' },
+    ]);
+  });
+
   it('PUT невалидное время → 400, без записи', async () => {
     const res = await PUT(
       req('PUT', { entries: [{ dayOfWeek: 6, timeLocal: '9:00' }] }),
@@ -218,7 +239,7 @@ describe('/api/blogs/[slug]/schedule', () => {
     );
     expect(res.status).toBe(400);
     await expect(res.json()).resolves.toMatchObject({
-      error: 'invalid timezone: Mars/Olympus',
+      error: 'Неизвестная таймзона: Mars/Olympus',
     });
   });
 });

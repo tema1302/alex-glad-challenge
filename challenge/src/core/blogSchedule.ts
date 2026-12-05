@@ -15,6 +15,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 
+import {
+  normalizeTopicAngle,
+  type TopicAngleId,
+} from './topicAngles.js';
+
 export const DEFAULT_TIMEZONE = 'Europe/Moscow';
 export const MAX_ATTEMPTS = 3;
 /** Через сколько минут зависший running можно считать упавшим и повторить. */
@@ -49,6 +54,8 @@ export interface BlogScheduleRow {
   variants: number;
   /** -1 = наследовать из automation_rules; 0 = только черновик; 1 = публиковать. */
   auto_publish: number;
+  /** Стартовый угол подачи; null = автоматический порядок. */
+  angle: TopicAngleId | null;
   enabled: number;
   created_at: string;
   updated_at: string;
@@ -62,6 +69,8 @@ export interface BlogScheduleInput {
   readonly variants?: number;
   /** undefined = сохранить прежнее значение слота; null = наследовать правило. */
   readonly autoPublish?: boolean | null;
+  /** undefined = сохранить прежний угол; null/'' = автоматический. */
+  readonly angle?: string | null;
   readonly enabled?: boolean;
 }
 
@@ -95,6 +104,8 @@ export interface BlogOneOffRow {
   comment: string;
   variants: number;
   auto_publish: number;
+  /** Стартовый угол подачи; null = автоматический порядок. */
+  angle: TopicAngleId | null;
   enabled: number;
   created_at: string;
   updated_at: string;
@@ -109,6 +120,8 @@ export interface BlogOneOffInput {
   readonly comment?: string;
   readonly variants?: number;
   readonly autoPublish?: boolean;
+  /** null/'' = автоматический угол, undefined = auto при создании. */
+  readonly angle?: string | null;
   readonly enabled?: boolean;
 }
 
@@ -130,6 +143,13 @@ export interface OneOffSlot {
   readonly blogId: number;
   readonly slotKey: string;
   readonly localDate: string;
+}
+
+export interface SchedulePause {
+  blog_id: number;
+  paused_until: string;
+  weekly_max_id: number;
+  one_off_max_id: number;
 }
 
 export interface MissedScanOptions {
@@ -154,6 +174,7 @@ CREATE TABLE IF NOT EXISTS blog_schedules (
   topic TEXT NOT NULL DEFAULT '',
   variants INTEGER NOT NULL DEFAULT 1,
   auto_publish INTEGER NOT NULL DEFAULT -1,
+  angle TEXT,
   enabled INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -183,6 +204,7 @@ CREATE TABLE IF NOT EXISTS blog_one_off_posts (
   comment TEXT NOT NULL DEFAULT '',
   variants INTEGER NOT NULL DEFAULT 1,
   auto_publish INTEGER NOT NULL DEFAULT 1,
+  angle TEXT,
   enabled INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -209,6 +231,15 @@ CREATE TABLE IF NOT EXISTS blog_schedule_meta (
   value TEXT NOT NULL
 );
 
+-- Архив = полная пауза: due-слоты до boundary и с id не больше max не
+-- догоняются после возврата. Новые слоты/one-off получают id больше max.
+CREATE TABLE IF NOT EXISTS blog_schedule_pause (
+  blog_id INTEGER PRIMARY KEY,
+  paused_until TEXT NOT NULL,
+  weekly_max_id INTEGER NOT NULL DEFAULT 0,
+  one_off_max_id INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE INDEX IF NOT EXISTS idx_blog_one_off_blog ON blog_one_off_posts(blog_id, run_date_local);
 CREATE INDEX IF NOT EXISTS idx_blog_one_off_date ON blog_one_off_posts(run_date_local);
 CREATE INDEX IF NOT EXISTS idx_blog_one_off_runs_blog ON blog_one_off_runs(blog_id);
@@ -217,6 +248,11 @@ CREATE INDEX IF NOT EXISTS idx_blog_schedule_runs_running
   ON blog_schedule_runs(status) WHERE status = 'running';
 CREATE INDEX IF NOT EXISTS idx_blog_one_off_runs_running
   ON blog_one_off_runs(status) WHERE status = 'running';
+-- Retention: удаление только по завершённым прогонам старше срока.
+CREATE INDEX IF NOT EXISTS idx_blog_schedule_runs_finished
+  ON blog_schedule_runs(finished_at);
+CREATE INDEX IF NOT EXISTS idx_blog_one_off_runs_finished
+  ON blog_one_off_runs(finished_at);
 `;
 
 const formatters = new Map<string, Intl.DateTimeFormat>();
@@ -335,6 +371,8 @@ interface NormalizedScheduleInput {
   readonly variants: number;
   /** undefined = сохранить прежнее значение; -1/0/1 = явное значение. */
   readonly autoPublish: number | undefined;
+  /** undefined = сохранить прежний угол; null = автоматический. */
+  readonly angle: TopicAngleId | null | undefined;
   readonly enabled: boolean;
 }
 
@@ -463,6 +501,55 @@ export function missedOneOffSlots(
   return out;
 }
 
+/**
+ * Начало occurrence раньше boundary паузы? Сравниваем в таймзоне слота:
+ * архив/разархивация фиксируют UTC-момент, а слот задан локальным временем.
+ * Битый boundary — fail-open: слот не блокируем навсегда.
+ */
+export function occurrenceBeforePause(
+  pausedUntil: string,
+  timezone: string,
+  localDate: string,
+  timeLocal: string,
+): boolean {
+  const ms = Date.parse(pausedUntil);
+  if (!Number.isFinite(ms)) return false;
+  const pause = localClock(new Date(ms), timezone);
+  if (localDate < pause.date) return true;
+  if (localDate > pause.date) return false;
+  return timeMinutes(timeLocal) < pause.minutes;
+}
+
+/** Слот существовал до паузы и его occurrence попал в паузу. */
+export function isPausedWeekly(
+  slot: ScheduleSlot,
+  pause: SchedulePause | null | undefined,
+): boolean {
+  if (!pause) return false;
+  if (slot.schedule.id > pause.weekly_max_id) return false;
+  return occurrenceBeforePause(
+    pause.paused_until,
+    slot.schedule.timezone,
+    slot.localDate,
+    slot.schedule.time_local,
+  );
+}
+
+/** Разовый пост, созданный до паузы, не догоняется после возврата. */
+export function isPausedOneOff(
+  slot: OneOffSlot,
+  pause: SchedulePause | null | undefined,
+): boolean {
+  if (!pause) return false;
+  if (slot.oneOff.id > pause.one_off_max_id) return false;
+  return occurrenceBeforePause(
+    pause.paused_until,
+    slot.oneOff.timezone,
+    slot.localDate,
+    slot.oneOff.time_local,
+  );
+}
+
 function normalizeOneOff(input: BlogOneOffInput): {
   runDate: string;
   timeLocal: string;
@@ -471,6 +558,7 @@ function normalizeOneOff(input: BlogOneOffInput): {
   comment: string;
   variants: number;
   autoPublish: boolean;
+  angle: TopicAngleId | null;
   enabled: boolean;
 } {
   const runDate = input.runDate.trim();
@@ -494,6 +582,7 @@ function normalizeOneOff(input: BlogOneOffInput): {
     comment,
     variants,
     autoPublish: input.autoPublish ?? true,
+    angle: normalizeTopicAngle(input.angle) ?? null,
     enabled: input.enabled ?? true,
   };
 }
@@ -520,7 +609,16 @@ function normalizeInput(input: BlogScheduleInput): NormalizedScheduleInput {
         : input.autoPublish === null
           ? AUTO_PUBLISH_INHERIT
           : undefined;
-  return { dayOfWeek, timeLocal, timezone, topic, variants, autoPublish, enabled: input.enabled ?? true };
+  return {
+    dayOfWeek,
+    timeLocal,
+    timezone,
+    topic,
+    variants,
+    autoPublish,
+    angle: normalizeTopicAngle(input.angle),
+    enabled: input.enabled ?? true,
+  };
 }
 
 function parseSqliteUtc(value: string): Date | null {
@@ -569,6 +667,19 @@ function canRetryAfterError(
   return now.getTime() >= anchor + delay * 60_000;
 }
 
+/**
+ * Natural key недельного слота не зависит от schedule.id (replaceForBlog
+ * исторически пересоздавал строку). Паттерн намеренно матчит и старый ключ
+ * `blog:id:date:time`, и будущий без id: `%` может быть пустым.
+ */
+export function weeklyNaturalKeyPattern(
+  blogId: number,
+  localDate: string,
+  timeLocal: string,
+): string {
+  return `${blogId}:%:${localDate}:${timeLocal}`;
+}
+
 export class BlogScheduleStore {
   /** true — файл создан этим конструктором (для однократного seed расписания). */
   readonly isNew: boolean;
@@ -583,12 +694,19 @@ export class BlogScheduleStore {
     // ждём освобождения блокировки вместо мгновенного SQLITE_BUSY.
     this.db.exec('PRAGMA busy_timeout = 5000');
     this.db.exec(SCHEMA);
-    // Аддитивная миграция: старые файлы не имеют per-slot auto_publish.
-    if (!this.hasColumn('blog_schedules', 'auto_publish')) {
-      this.db.exec(
-        `ALTER TABLE blog_schedules ADD COLUMN auto_publish INTEGER NOT NULL DEFAULT ${AUTO_PUBLISH_INHERIT}`,
-      );
-    }
+    // Аддитивные миграции: web и TG-бот могут открыть старый файл
+    // одновременно, поэтому duplicate-column от второго процесса — не ошибка.
+    this.ensureColumn(
+      'blog_schedules',
+      'auto_publish',
+      `ALTER TABLE blog_schedules ADD COLUMN auto_publish INTEGER NOT NULL DEFAULT ${AUTO_PUBLISH_INHERIT}`,
+    );
+    this.ensureColumn('blog_schedules', 'angle', 'ALTER TABLE blog_schedules ADD COLUMN angle TEXT');
+    this.ensureColumn(
+      'blog_one_off_posts',
+      'angle',
+      'ALTER TABLE blog_one_off_posts ADD COLUMN angle TEXT',
+    );
   }
 
   private hasColumn(table: string, column: string): boolean {
@@ -596,6 +714,16 @@ export class BlogScheduleStore {
       name: string;
     }>;
     return rows.some((row) => row.name === column);
+  }
+
+  private ensureColumn(table: string, column: string, ddl: string): void {
+    if (this.hasColumn(table, column)) return;
+    try {
+      this.db.exec(ddl);
+    } catch (e) {
+      // Другой процесс успел добавить колонку между PRAGMA и ALTER.
+      if (!(e instanceof Error) || !/duplicate column/i.test(e.message)) throw e;
+    }
   }
 
   close(): void {
@@ -628,7 +756,12 @@ export class BlogScheduleStore {
       .all(...(blogId !== undefined ? [blogId] : [])) as unknown as BlogScheduleRow[];
   }
 
-  /** Полная замена расписания блога (PUT-семантика), атомарно. */
+  /**
+   * Полная замена расписания блога (PUT-семантика), атомарно. Строка с тем же
+   * (day,time) обновляется на месте: id и created_at сохраняются, поэтому
+   * slotKey не меняется после правки темы/вариантов/угла, а claim находит уже
+   * вышедший слот. Удаляются только явно убранные слоты.
+   */
   replaceForBlog(blogId: number, entries: readonly BlogScheduleInput[]): BlogScheduleRow[] {
     const normalized = entries.map(normalizeInput);
     if (normalized.length > 14) throw new RangeError('too many schedule entries');
@@ -638,23 +771,43 @@ export class BlogScheduleStore {
       if (seen.has(key)) throw new RangeError(`duplicate schedule slot: ${key}`);
       seen.add(key);
     }
-    this.db.exec('BEGIN');
+    this.db.exec('BEGIN IMMEDIATE');
     try {
-      // Старые клиенты (Android PUT без autoPublish) присылают полную замену:
-      // не стираем явную настройку слота, переносим её по натуральному ключу.
+      // Старые клиенты (Android PUT без autoPublish/angle) присылают полную
+      // замену: не стираем явные настройки слота, переносим их по natural key.
       const previous = new Map(
-        this.list(blogId).map((row) => [`${row.day_of_week}:${row.time_local}`, row.auto_publish]),
+        this.list(blogId).map((row) => [`${row.day_of_week}:${row.time_local}`, row]),
       );
-      this.db.prepare('DELETE FROM blog_schedules WHERE blog_id = ?').run(blogId);
-      const stmt = this.db.prepare(
+      const keep = new Set(normalized.map((e) => `${e.dayOfWeek}:${e.timeLocal}`));
+      const remove = this.db.prepare('DELETE FROM blog_schedules WHERE id = ? AND blog_id = ?');
+      for (const row of previous.values()) {
+        if (!keep.has(`${row.day_of_week}:${row.time_local}`)) remove.run(row.id, blogId);
+      }
+      const upsert = this.db.prepare(
         `INSERT INTO blog_schedules
-           (blog_id, day_of_week, time_local, timezone, topic, variants, auto_publish, enabled)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+           (blog_id, day_of_week, time_local, timezone, topic, variants, auto_publish, angle, enabled)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(blog_id, day_of_week, time_local) DO UPDATE SET
+           timezone = excluded.timezone,
+           topic = excluded.topic,
+           variants = excluded.variants,
+           auto_publish = excluded.auto_publish,
+           angle = excluded.angle,
+           enabled = excluded.enabled,
+           -- Disabled → enabled — это новый старт: старые occurrence не должны
+           -- задним числом превратиться в missed. Остальные правки сохраняют
+           -- created_at (и watermark, если слот был на паузе).
+           created_at = CASE
+             WHEN blog_schedules.enabled = 0 AND excluded.enabled = 1 THEN datetime('now')
+             ELSE blog_schedules.created_at
+           END,
+           updated_at = datetime('now')`,
       );
       for (const e of normalized) {
-        const autoPublish =
-          e.autoPublish ?? previous.get(`${e.dayOfWeek}:${e.timeLocal}`) ?? AUTO_PUBLISH_INHERIT;
-        stmt.run(
+        const prev = previous.get(`${e.dayOfWeek}:${e.timeLocal}`);
+        const autoPublish = e.autoPublish ?? prev?.auto_publish ?? AUTO_PUBLISH_INHERIT;
+        const angle = e.angle === undefined ? (prev?.angle ?? null) : e.angle;
+        upsert.run(
           blogId,
           e.dayOfWeek,
           e.timeLocal,
@@ -662,6 +815,7 @@ export class BlogScheduleStore {
           e.topic,
           e.variants,
           autoPublish,
+          angle,
           e.enabled ? 1 : 0,
         );
       }
@@ -674,7 +828,16 @@ export class BlogScheduleStore {
   }
 
   due(now: Date, windowMinutes = 180): ScheduleSlot[] {
-    return dueScheduleSlots(this.list(), now, windowMinutes);
+    const slots = dueScheduleSlots(this.list(), now, windowMinutes);
+    if (slots.length === 0) return slots;
+    const pauses = this.pauseMap();
+    return slots.filter(
+      (slot) =>
+        // Новый/перенесённый слот не догоняет occurrence, начавшийся до его
+        // создания: смена времени в окне не публикует второй пост за день.
+        occurredAfterCreation(slot.schedule, slot.localDate) &&
+        !isPausedWeekly(slot, pauses.get(slot.blogId)),
+    );
   }
 
   listOneOff(blogId?: number): BlogOneOffRow[] {
@@ -711,8 +874,8 @@ export class BlogScheduleStore {
       const result = this.db
         .prepare(
           `INSERT INTO blog_one_off_posts
-             (blog_id, run_date_local, time_local, timezone, topic, comment, variants, auto_publish, enabled)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             (blog_id, run_date_local, time_local, timezone, topic, comment, variants, auto_publish, angle, enabled)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           blogId,
@@ -723,6 +886,7 @@ export class BlogScheduleStore {
           n.comment,
           n.variants,
           n.autoPublish ? 1 : 0,
+          n.angle,
           n.enabled ? 1 : 0,
         );
       const row = this.db
@@ -753,7 +917,7 @@ export class BlogScheduleStore {
     if (runs.some((run) => run.status === 'success' || run.status === 'running')) {
       throw new RangeError('one-off already started');
     }
-    this.db.exec('BEGIN');
+    this.db.exec('BEGIN IMMEDIATE');
     try {
       this.db.prepare('DELETE FROM blog_one_off_runs WHERE one_off_id = ?').run(id);
       this.db.prepare('DELETE FROM blog_one_off_posts WHERE id = ? AND blog_id = ?').run(id, blogId);
@@ -766,10 +930,35 @@ export class BlogScheduleStore {
   }
 
   dueOneOff(now: Date, windowMinutes = 180): OneOffSlot[] {
-    return dueOneOffSlots(this.listOneOff(), now, windowMinutes);
+    const slots = dueOneOffSlots(this.listOneOff(), now, windowMinutes);
+    if (slots.length === 0) return slots;
+    const pauses = this.pauseMap();
+    return slots.filter((slot) => !isPausedOneOff(slot, pauses.get(slot.blogId)));
   }
 
   claimOneOff(slot: OneOffSlot, now: Date): number | null {
+    // Пауза могла включиться между due()-snapshot и claim: перечитываем
+    // boundary внутри транзакции. Иначе старый one-off догонит после возврата.
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (isPausedOneOff(slot, this.getPause(slot.blogId))) {
+        this.db.exec('COMMIT');
+        return null;
+      }
+      const runId = this.claimOneOffTx(slot, now);
+      this.db.exec('COMMIT');
+      return runId;
+    } catch (e) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // no active transaction
+      }
+      throw e;
+    }
+  }
+
+  private claimOneOffTx(slot: OneOffSlot, now: Date): number | null {
     const nowIso = now.toISOString();
     const existing = this.db
       .prepare('SELECT * FROM blog_one_off_runs WHERE slot_key = ?')
@@ -829,13 +1018,15 @@ export class BlogScheduleStore {
   }
 
   /** Сохранить post_id до публикации: crash-retry переиспользует черновик. */
-  setOneOffPost(runId: number, postId: number): boolean {
+  setOneOffPost(runId: number, postId: number, startedAt?: string | null): boolean {
+    const sql = startedAt
+      ? `UPDATE blog_one_off_runs SET post_id = ?
+          WHERE id = ? AND status = 'running' AND started_at = ?`
+      : `UPDATE blog_one_off_runs SET post_id = ?
+          WHERE id = ? AND status = 'running'`;
     const res = this.db
-      .prepare(
-        `UPDATE blog_one_off_runs SET post_id = ?
-          WHERE id = ? AND status = 'running'`,
-      )
-      .run(postId, runId);
+      .prepare(sql)
+      .run(postId, runId, ...(startedAt ? [startedAt] : []));
     return Number(res.changes) === 1;
   }
 
@@ -882,71 +1073,114 @@ export class BlogScheduleStore {
    */
   claim(slot: ScheduleSlot, now: Date): number | null {
     const nowIso = now.toISOString();
-    const existing = this.db
-      .prepare('SELECT * FROM blog_schedule_runs WHERE slot_key = ?')
-      .get(slot.slotKey) as unknown as BlogScheduleRunRow | undefined;
-    if (!existing) {
-      try {
-        const result = this.db
-          .prepare(
-            `INSERT INTO blog_schedule_runs
-               (schedule_id, blog_id, slot_key, status, attempts, started_at)
-             VALUES (?, ?, ?, 'running', 1, ?)`,
-          )
-          .run(slot.schedule.id, slot.blogId, slot.slotKey, nowIso);
-        return Number(result.lastInsertRowid);
-      } catch (e) {
-        if (e instanceof Error && e.message.includes('UNIQUE')) return null;
-        throw e;
-      }
-    }
-    if (existing.status === 'running') {
-      const started = Date.parse(existing.started_at);
-      if (Number.isFinite(started) && now.getTime() - started < LEASE_MINUTES * 60_000) {
+    const pattern = weeklyNaturalKeyPattern(
+      slot.blogId,
+      slot.localDate,
+      slot.schedule.time_local,
+    );
+    // BEGIN IMMEDIATE сериализует web/TG/второй store: exact slot_key при
+    // разных schedule.id не спасает, natural-key check+insert должен быть
+    // атомарным. Внутри транзакции нет LLM/TG — только состояние run.
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (isPausedWeekly(slot, this.getPause(slot.blogId))) {
+        this.db.exec('COMMIT');
         return null;
       }
-      if (existing.attempts >= MAX_ATTEMPTS) {
-        // Процесс упал на последней попытке: фиксируем error, чтобы слот не
-        // остался вечным running и был виден в истории.
-        this.db
+      const rows = this.db
+        .prepare(
+          `SELECT * FROM blog_schedule_runs
+            WHERE blog_id = ? AND (slot_key = ? OR slot_key LIKE ?)
+            ORDER BY id DESC`,
+        )
+        .all(slot.blogId, slot.slotKey, pattern) as unknown as BlogScheduleRunRow[];
+
+      // Уже опубликованный/пропущенный occurrence не перезапускаем никогда.
+      if (rows.some((r) => r.status === 'success' || r.status === 'missed')) {
+        this.db.exec('COMMIT');
+        return null;
+      }
+
+      const running = rows.find((r) => r.status === 'running');
+      if (running) {
+        const started = Date.parse(running.started_at);
+        if (Number.isFinite(started) && now.getTime() - started < LEASE_MINUTES * 60_000) {
+          this.db.exec('COMMIT');
+          return null;
+        }
+        if (running.attempts >= MAX_ATTEMPTS) {
+          // Процесс упал на последней попытке: фиксируем error, чтобы слот не
+          // остался вечным running и был виден в истории.
+          this.db
+            .prepare(
+              `UPDATE blog_schedule_runs
+               SET status = 'error', message = 'stale running after crash', finished_at = ?
+               WHERE id = ? AND status = 'running' AND started_at = ?`,
+            )
+            .run(nowIso, running.id, running.started_at);
+          this.db.exec('COMMIT');
+          return null;
+        }
+        const res = this.db
           .prepare(
             `UPDATE blog_schedule_runs
-             SET status = 'error', message = 'stale running after crash', finished_at = ?
-             WHERE id = ? AND status = 'running'`,
+             SET attempts = attempts + 1, schedule_id = ?, message = '',
+                 started_at = ?, finished_at = NULL
+             WHERE id = ? AND status = 'running' AND started_at = ?`,
           )
-          .run(nowIso, existing.id);
-        return null;
+          .run(slot.schedule.id, nowIso, running.id, running.started_at);
+        this.db.exec('COMMIT');
+        return Number(res.changes) === 1 ? running.id : null;
       }
-      const res = this.db
+
+      const failed = rows.find((r) => r.status === 'error');
+      if (failed) {
+        if (failed.attempts >= MAX_ATTEMPTS || !canRetryAfterError(failed, now)) {
+          this.db.exec('COMMIT');
+          return null;
+        }
+        const res = this.db
+          .prepare(
+            `UPDATE blog_schedule_runs
+             SET status = 'running', attempts = attempts + 1, schedule_id = ?,
+                 message = '', started_at = ?, finished_at = NULL
+             WHERE id = ? AND status = 'error' AND attempts = ?`,
+          )
+          .run(slot.schedule.id, nowIso, failed.id, failed.attempts);
+        this.db.exec('COMMIT');
+        return Number(res.changes) === 1 ? failed.id : null;
+      }
+
+      const inserted = this.db
         .prepare(
-          `UPDATE blog_schedule_runs
-           SET attempts = attempts + 1, message = '', started_at = ?, finished_at = NULL
-           WHERE id = ? AND status = 'running' AND started_at = ?`,
+          `INSERT INTO blog_schedule_runs
+             (schedule_id, blog_id, slot_key, status, attempts, started_at)
+           VALUES (?, ?, ?, 'running', 1, ?)
+           ON CONFLICT(slot_key) DO NOTHING`,
         )
-        .run(nowIso, existing.id, existing.started_at);
-      return Number(res.changes) === 1 ? existing.id : null;
+        .run(slot.schedule.id, slot.blogId, slot.slotKey, nowIso);
+      this.db.exec('COMMIT');
+      return Number(inserted.changes) === 1 ? Number(inserted.lastInsertRowid) : null;
+    } catch (e) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // no active transaction
+      }
+      throw e;
     }
-    if (existing.status !== 'error' || existing.attempts >= MAX_ATTEMPTS) return null;
-    if (!canRetryAfterError(existing, now)) return null;
-    const res = this.db
-      .prepare(
-        `UPDATE blog_schedule_runs
-         SET status = 'running', attempts = attempts + 1,
-             message = '', started_at = ?, finished_at = NULL
-         WHERE id = ? AND status = 'error' AND attempts = ?`,
-      )
-      .run(nowIso, existing.id, existing.attempts);
-    return Number(res.changes) === 1 ? existing.id : null;
   }
 
   /** Сохранить post_id до публикации: crash-retry переиспользует черновик. */
-  setRunPost(runId: number, postId: number): boolean {
+  setRunPost(runId: number, postId: number, startedAt?: string | null): boolean {
+    const sql = startedAt
+      ? `UPDATE blog_schedule_runs SET post_id = ?
+          WHERE id = ? AND status = 'running' AND started_at = ?`
+      : `UPDATE blog_schedule_runs SET post_id = ?
+          WHERE id = ? AND status = 'running'`;
     const res = this.db
-      .prepare(
-        `UPDATE blog_schedule_runs SET post_id = ?
-          WHERE id = ? AND status = 'running'`,
-      )
-      .run(postId, runId);
+      .prepare(sql)
+      .run(postId, runId, ...(startedAt ? [startedAt] : []));
     return Number(res.changes) === 1;
   }
 
@@ -1016,6 +1250,67 @@ export class BlogScheduleStore {
     }
   }
 
+  listPauses(): SchedulePause[] {
+    return this.db
+      .prepare('SELECT * FROM blog_schedule_pause')
+      .all() as unknown as SchedulePause[];
+  }
+
+  getPause(blogId: number): SchedulePause | null {
+    const row = this.db
+      .prepare('SELECT * FROM blog_schedule_pause WHERE blog_id = ?')
+      .get(blogId) as unknown as SchedulePause | undefined;
+    return row ?? null;
+  }
+
+  private pauseMap(): Map<number, SchedulePause> {
+    return new Map(this.listPauses().map((p) => [p.blog_id, p]));
+  }
+
+  /**
+   * Граница паузы archive/unarchive: сдвигает missed-watermark (created_at) и
+   * запоминает max id слотов/one-off. Due-слоты старше boundary и с id ≤ max
+   * не догоняются; всё созданное после возврата получает id больше max.
+   * Идемпотентно: повторный вызов обновляет момент, max берёт максимум.
+   */
+  markPauseBoundary(blogId: number, now: Date): void {
+    const sqliteUtc = now.toISOString().slice(0, 19).replace('T', ' ');
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare('UPDATE blog_schedules SET created_at = ? WHERE blog_id = ?')
+        .run(sqliteUtc, blogId);
+      this.db
+        .prepare('UPDATE blog_one_off_posts SET created_at = ? WHERE blog_id = ?')
+        .run(sqliteUtc, blogId);
+      const weekly = this.db
+        .prepare('SELECT COALESCE(MAX(id), 0) AS maxId FROM blog_schedules WHERE blog_id = ?')
+        .get(blogId) as unknown as { maxId: number };
+      const oneOff = this.db
+        .prepare('SELECT COALESCE(MAX(id), 0) AS maxId FROM blog_one_off_posts WHERE blog_id = ?')
+        .get(blogId) as unknown as { maxId: number };
+      this.db
+        .prepare(
+          `INSERT INTO blog_schedule_pause
+             (blog_id, paused_until, weekly_max_id, one_off_max_id)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(blog_id) DO UPDATE SET
+             paused_until = excluded.paused_until,
+             weekly_max_id = MAX(blog_schedule_pause.weekly_max_id, excluded.weekly_max_id),
+             one_off_max_id = MAX(blog_schedule_pause.one_off_max_id, excluded.one_off_max_id)`,
+        )
+        .run(blogId, now.toISOString(), Number(weekly.maxId), Number(oneOff.maxId));
+      this.db.exec('COMMIT');
+    } catch (e) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // no active transaction
+      }
+      throw e;
+    }
+  }
+
   /**
    * Закрыть running, чья аренда истекла. Вызывается после due: слоты вне окна
    * больше не попадут в claim и иначе остались бы running навсегда.
@@ -1049,6 +1344,44 @@ export class BlogScheduleStore {
     closeStale('blog_schedule_runs');
     closeStale('blog_one_off_runs');
     return closed;
+  }
+
+  /**
+   * Retention завершённых прогонов. Срок по умолчанию 90 дней — заведомо
+   * больше missed-lookback (7 дней) и 3-часового окна, поэтому повторный
+   * missed/claim после очистки невозможен. running не удаляем: его закрывает
+   * releaseStaleRuns. One-off success оставляем навсегда — это guard
+   * deleteOneOff («уже публиковался»).
+   */
+  pruneRuns(now: Date, keepDays = 90): { weekly: number; oneOff: number } {
+    if (!Number.isInteger(keepDays) || keepDays < 8 || keepDays > 3650) {
+      throw new RangeError('keepDays must be an integer 8..3650');
+    }
+    const cutoff = new Date(now.getTime() - keepDays * 86_400_000).toISOString();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const weekly = this.db
+        .prepare(
+          `DELETE FROM blog_schedule_runs
+            WHERE status <> 'running' AND finished_at IS NOT NULL AND finished_at < ?`,
+        )
+        .run(cutoff);
+      const oneOff = this.db
+        .prepare(
+          `DELETE FROM blog_one_off_runs
+            WHERE status IN ('error', 'missed') AND finished_at IS NOT NULL AND finished_at < ?`,
+        )
+        .run(cutoff);
+      this.db.exec('COMMIT');
+      return { weekly: Number(weekly.changes), oneOff: Number(oneOff.changes) };
+    } catch (e) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // no active transaction
+      }
+      throw e;
+    }
   }
 
   /**
@@ -1110,7 +1443,11 @@ export class BlogScheduleStore {
     try {
       for (const slot of weekly) {
         if (!occurredAfterCreation(slot.schedule, slot.localDate)) continue;
-        const naturalKey = `${slot.blogId}:%:${slot.localDate}:${slot.schedule.time_local}`;
+        const naturalKey = weeklyNaturalKeyPattern(
+          slot.blogId,
+          slot.localDate,
+          slot.schedule.time_local,
+        );
         if (existsWeekly.get(slot.blogId, naturalKey)) continue;
         const res = insertWeekly.run(
           slot.schedule.id,

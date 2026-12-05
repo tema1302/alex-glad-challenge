@@ -59,4 +59,23 @@ class BlogStudioLogicTest {
         assertEquals("Нет RSS-источников", readinessHint(blog(3, "c", true, 0)))
         assertEquals("Готов к news", readinessHint(blog(4, "d", true, 1)))
     }
+
+    @Test
+    fun `runStatusMeta переводит серверные статусы и не падает на unknown`() {
+        assertEquals(RunStatusMeta("готово", RunTone.OK), runStatusMeta("success"))
+        assertEquals(RunStatusMeta("ошибка", RunTone.ERR), runStatusMeta("error"))
+        assertEquals(RunStatusMeta("выполняется", RunTone.DIM), runStatusMeta("running"))
+        assertEquals(RunStatusMeta("пропущен", RunTone.WARN), runStatusMeta("missed"))
+        assertEquals(RunStatusMeta("paused", RunTone.DIM), runStatusMeta("paused"))
+    }
+
+    @Test
+    fun `angleLabel и scheduleSlotLabel человекочитаемы`() {
+        assertEquals("как обычно", angleLabel(null))
+        assertEquals("короткий факт", angleLabel("short"))
+        assertEquals("размышление", angleLabel("reflection"))
+        assertEquals("неизвестный", angleLabel("неизвестный"))
+        assertEquals("Сб 10:00", scheduleSlotLabel(6, "10:00"))
+        assertEquals("? 10:00", scheduleSlotLabel(99, "10:00"))
+    }
 }

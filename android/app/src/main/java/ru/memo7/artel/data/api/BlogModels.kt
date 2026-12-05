@@ -239,12 +239,18 @@ data class PatchPostResponse(
     val post: PostDto,
 )
 
-/** POST /api/blog/posts/{id}/publish. Успех 200 {ok,messageId};
- * 400/429/502 — {ok:false,error,errorKind?,retryAfter?} (тело HTTP-ошибки). */
+/** POST /api/blog/posts/{id}/publish. force — осознанный повтор после ambiguous. */
+@Serializable
+data class PublishBlogPostRequest(
+    val force: Boolean? = null,
+)
+
+/** Успех 200 {ok,messageId,deduped?}; 400/429/502 — {ok:false,error,errorKind?,retryAfter?}. */
 @Serializable
 data class PublishPostResponse(
     val ok: Boolean,
     val messageId: Long? = null,
+    val deduped: Boolean? = null,
     val error: String? = null,
     val errorKind: String? = null,
     val retryAfter: Long? = null,
@@ -490,6 +496,10 @@ data class BlogScheduleDto(
     val timezone: String,
     val topic: String? = null,
     val variants: Int = 1,
+    /** null = наследовать auto_publish правила блога. */
+    val autoPublish: Boolean? = null,
+    /** human | short | reflection; null = автоматический порядок. */
+    val angle: String? = null,
     val enabled: Boolean = true,
     val createdAt: String,
     val updatedAt: String,
@@ -524,6 +534,10 @@ data class BlogScheduleEntryDto(
     val timezone: String? = null,
     val topic: String? = null,
     val variants: Int? = null,
+    /** Explicit-режим: inherit | draft | publish; null = сохранить прежнее. */
+    val autoPublishMode: String? = null,
+    /** human | short | reflection; null/"" = auto, null = сохранить прежнее. */
+    val angle: String? = null,
     val enabled: Boolean? = null,
 )
 
@@ -536,4 +550,62 @@ data class PutBlogScheduleRequest(
 data class PutBlogScheduleResponse(
     val ok: Boolean,
     val schedules: List<BlogScheduleDto> = emptyList(),
+)
+
+/* ---------- Разовые посты ---------- */
+
+@Serializable
+data class BlogOneOffDto(
+    val id: Long,
+    val runDate: String,
+    val timeLocal: String,
+    val timezone: String,
+    val topic: String,
+    val comment: String = "",
+    val variants: Int = 1,
+    val autoPublish: Boolean = true,
+    /** human | short | reflection; null = автоматический порядок. */
+    val angle: String? = null,
+    val enabled: Boolean = true,
+    val createdAt: String = "",
+    val updatedAt: String = "",
+)
+
+@Serializable
+data class BlogOneOffRunDto(
+    val id: Long,
+    val oneOffId: Long,
+    val status: String,
+    val attempts: Int = 0,
+    val postId: Long? = null,
+    val message: String? = null,
+    val startedAt: String? = null,
+    val finishedAt: String? = null,
+)
+
+/** GET /api/blogs/{slug}/one-off-posts → {ok,blog,oneOffs,runs}. */
+@Serializable
+data class BlogOneOffResponse(
+    val ok: Boolean = true,
+    val blog: PostBlogRefDto? = null,
+    val oneOffs: List<BlogOneOffDto> = emptyList(),
+    val runs: List<BlogOneOffRunDto> = emptyList(),
+)
+
+@Serializable
+data class BlogOneOffCreateRequest(
+    val runDate: String,
+    val timeLocal: String,
+    val timezone: String? = null,
+    val topic: String,
+    val comment: String? = null,
+    val variants: Int? = null,
+    val autoPublish: Boolean? = null,
+    val angle: String? = null,
+)
+
+@Serializable
+data class BlogOneOffCreateResponse(
+    val ok: Boolean = false,
+    val oneOff: BlogOneOffDto,
 )

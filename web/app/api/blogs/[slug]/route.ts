@@ -78,11 +78,24 @@ export async function PATCH(
     }
 
     if (patch.status !== undefined) {
-      db.setBlogArchived(blog.id, patch.status === 'archived');
-      // Архив — пауза, а не пропуск: идемпотентно сдвигаем watermark при
-      // каждом явном PATCH status, чтобы после возврата не создать missed за
-      // слоты, которые намеренно не запускались. Повторный PATCH безопасен.
-      getBlogScheduleStore().resetMissedTracking(blog.id, new Date());
+      const willArchive = patch.status === 'archived';
+      const wasArchived = blog.archived_at !== null;
+      // Архив — полная пауза. Boundary фиксируем только на реальном переходе:
+      // иначе повторный PATCH сдвигал бы watermark и мог подавить текущий due.
+      if (wasArchived !== willArchive) {
+        const store = getBlogScheduleStore();
+        const now = new Date();
+        if (willArchive) {
+          // Сначала закрываем создание контента, затем фиксируем boundary.
+          db.setBlogArchived(blog.id, true);
+          store.markPauseBoundary(blog.id, now);
+        } else {
+          // Boundary — пока блог ещё архивный: конкурентный one-off после
+          // возврата получит id больше max и будет разрешён.
+          store.markPauseBoundary(blog.id, now);
+          db.setBlogArchived(blog.id, false);
+        }
+      }
     }
     db.updateBlog(blog.id, {
       ...(patch.name !== undefined ? { name: patch.name } : {}),

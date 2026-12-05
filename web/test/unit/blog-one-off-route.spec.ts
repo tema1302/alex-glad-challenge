@@ -164,7 +164,9 @@ describe('/api/blogs/[slug]/one-off-posts', () => {
     });
     const res = await DELETE(req('DELETE', undefined, true, '?id=1'), ctx());
     expect(res.status).toBe(400);
-    await expect(res.json()).resolves.toMatchObject({ error: 'one-off already started' });
+    await expect(res.json()).resolves.toMatchObject({
+      error: 'Пост уже запускался — удалить его нельзя',
+    });
   });
 
   it('DELETE успешно → 200', async () => {

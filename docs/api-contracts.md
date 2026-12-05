@@ -167,11 +167,18 @@ tg/collect) её не принимают. Ошибки 400/401/429/503 такж�
 
 ### `GET/PUT /api/blogs/[slug]/schedule`
 
-`requireApiAuth`, `Cache-Control: no-store`. Недельные слоты: день 0..6
+`requireApiAuth`, `Cache-Control: no-store`. Недельные слоты: `id`, день 0..6
 (0=Sunday), `timeLocal` HH:MM, IANA `timezone`, `topic`, `variants` 1..3,
 `autoPublish: boolean | null` (`null` = наследовать `automation_rules.auto_publish`),
-`enabled`. PUT — полная замена `{entries:[...]}` (≤14); отсутствие `autoPublish`
-у старого клиента сохраняет прежнее значение слота по `(dayOfWeek,timeLocal)`.
+`angle: 'human'|'short'|'reflection'|null` (стартовый угол, `null` = auto),
+`enabled`. PUT — полная замена `{entries:[...]}` (≤14); отсутствие
+`autoPublish`/`angle` у старого клиента сохраняет прежние значения слота по
+`(dayOfWeek,timeLocal)`, а строка обновляется на месте (id и `created_at`
+стабильны). Смена `timeLocal`/`dayOfWeek` создаёт новый слот: occurrence,
+начавшийся до его `created_at`, не догоняется — новое время действует со
+следующего запуска. Для мобильного сброса `autoPublish` в inherit используется
+`autoPublishMode: 'inherit'|'draft'|'publish'` (JSON null не отправляется при
+`explicitNulls=false`); `angle: ""` = auto.
 GET также отдаёт `runs` этого блога. `runs[].status`:
 `running | success | error | missed`; `missed` — окно 180 минут истекло без
 запуска, `attempts=0`, `postId=null`, `message` объясняет слот. Ошибка
@@ -184,11 +191,13 @@ GET также отдаёт `runs` этого блога. `runs[].status`:
 Разовые праздничные посты на конкретную дату. `requireApiAuth`, no-store.
 
 - `GET` → `{ok, blog, oneOffs, runs}`; `oneOff` = `{id, runDate, timeLocal,
-  timezone, topic, comment, variants, autoPublish, enabled, createdAt, updatedAt}`.
-  `runs[].status` тот же: `running | success | error | missed`.
+  timezone, topic, comment, variants, autoPublish, angle, enabled, createdAt, updatedAt}`.
+  `runs[].status` тот же: `running | success | error | missed`; `runs` — до 100
+  последних записей, чтобы UI находил последний запуск каждого one-off.
 - `POST` `{runDate:'YYYY-MM-DD', timeLocal:'HH:MM', timezone?, topic, comment?,
-  variants?, autoPublish?}` → `201 {ok, oneOff}`. `autoPublish` по умолчанию
-  `true`. Прошлая дата/время старше окна 3 ч и дубль `(runDate,timeLocal)` —
+  variants?, autoPublish?, angle?}` → `201 {ok, oneOff}`. `autoPublish` по
+  умолчанию `true`; `angle` — `human|short|reflection` или `null`/`''` (auto).
+  Прошлая дата/время старше окна 3 ч и дубль `(runDate,timeLocal)` —
   `400/409`; архивный блог — `400`.
 - `DELETE ?id=N` → `{ok, deleted}`; опубликованный (`success`) или выполняющийся
   (`running`) пост удалить нельзя (`400`); неудачную (`error`) попытку можно
@@ -215,10 +224,11 @@ GET также отдаёт `runs` этого блога. `runs[].status`:
 
 `news`, `scout`, `blogs/[slug]/posts`, `digest/generate`, `blog/posts/[id]/publish`,
 `blogs/[slug]/one-off-posts` и Telegram-команды `/пост`/`/отложить`
-возвращают/сообщают ошибку «блог в архиве»; автоматизация и расписание (включая
-разовые посты) помечают запуск ошибкой «блог в архиве — пропущено».
-Missed-scan пропускает архивные блоги, чтобы не создавать шум в истории.
-Чтение постов/новостей остаётся доступным.
+возвращают/сообщают ошибку «блог в архиве». Архив — полная пауза: due-слоты
+архивного блога не claim-ятся и не пишут error; missed-scan их пропускает.
+При archive/unarchive фиксируется boundary: слоты и one-off, существовавшие до
+него, после возврата не догоняются; созданные после — работают. Чтение
+постов/новостей остаётся доступным.
 
 ### Blog-scoped публикация и конвейер
 
@@ -231,3 +241,9 @@ Missed-scan пропускает архивные блоги, чтобы не с
 - `/api/automation` (GET) отдаёт аддитивно `schedulerEnabled` — флаг
   `AUTOMATION_ENABLED`; `run`-ответ и `runs[].postId` — id вставленного ПОСТА
   (не новости). Интервальная автопубликация идёт через outbox (`source='blog'`).
+  `run` может вернуть `status:'skipped'` («прогон уже выполняется»): web и
+  TG-бот защищены DB-арендой `automation_leases` (15 минут), skipped не
+  начисляет gamification и не шлёт уведомление об ошибке.
+- `POST /api/blog/posts/[id]/publish` принимает `{force?: boolean}`: auth +
+  rate-limit 10/мин на сессию. `force` нужен для осознанного повтора после
+  `409 ambiguous`; уже успешный claim он не обходит (`200 {deduped:true}`).

@@ -161,6 +161,9 @@ export default function AutomationPage() {
         } else if (data.status === 'error') {
           // Прогон состоялся, но пайплайн упал — молчать нельзя.
           setError(data.message ?? 'прогон завершился с ошибкой');
+        } else if (data.status === 'skipped') {
+          // Аренду держит web/TG-процесс: это не ошибка, второй пост не нужен.
+          toast('ok', data.message ?? 'Прогон уже выполняется');
         } else {
           toast('ok', `Прогон выполнен${data.message ? `: ${data.message}` : ''}`);
         }

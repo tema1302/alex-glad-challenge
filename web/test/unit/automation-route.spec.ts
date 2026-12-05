@@ -8,22 +8,33 @@ process.env.WEB_ADMIN_PASSWORD = 'test-password';
 // schedulerEnabled детерминирован: dotenv не перезаписывает уже заданные ключи.
 process.env.AUTOMATION_ENABLED = '0';
 
-const mocks = vi.hoisted(() => ({
-  listBlogs: vi.fn(),
-  getBlog: vi.fn(),
-  listRules: vi.fn(),
-  listRuns: vi.fn(),
-  upsertRule: vi.fn(),
-  runNow: vi.fn(),
-  award: vi.fn(),
-  notifyAdd: vi.fn(),
-}));
+const mocks = vi.hoisted(() => {
+  const withDbState = { depth: 0 };
+  return {
+    withDbState,
+    listBlogs: vi.fn(),
+    getBlog: vi.fn(),
+    listRules: vi.fn(),
+    listRuns: vi.fn(),
+    upsertRule: vi.fn(),
+    runNow: vi.fn(),
+    award: vi.fn(),
+    notifyAdd: vi.fn(),
+  };
+});
 
 vi.mock('../../lib/server/db', () => ({
   getBlogDb: vi.fn(() => ({ listBlogs: mocks.listBlogs, getBlog: mocks.getBlog })),
   getGamificationDb: vi.fn(() => ({ award: mocks.award })),
   getNotificationDb: vi.fn(() => ({ add: mocks.notifyAdd })),
-  withDb: vi.fn((fn: () => unknown) => fn()),
+  withDb: vi.fn(async (fn: () => unknown) => {
+    mocks.withDbState.depth += 1;
+    try {
+      return await fn();
+    } finally {
+      mocks.withDbState.depth -= 1;
+    }
+  }),
 }));
 
 vi.mock('../../lib/server/automation-service', () => ({
@@ -236,6 +247,32 @@ describe('POST /api/automation', () => {
     expect(mocks.notifyAdd).toHaveBeenCalledWith(
       expect.objectContaining({ title: 'Автоматизация: ошибка' }),
     );
+  });
+
+  it('run не держит withDb вокруг runNow (publish снова зовёт withDb)', async () => {
+    mocks.runNow.mockImplementation(async () => {
+      if (mocks.withDbState.depth > 0) throw new Error('nested withDb deadlock');
+      return { status: 'success', message: 'Пост создан', postId: 12 };
+    });
+    const res = await POST(postReq({ action: 'run', blogId: 1 }));
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toMatchObject({ status: 'success' });
+  });
+
+  it('run skipped (аренда занята) → 200 без награды и уведомления', async () => {
+    mocks.runNow.mockResolvedValue({
+      status: 'skipped',
+      message: 'Прогон уже выполняется',
+      postId: null,
+    });
+    const res = await POST(postReq({ action: 'run', blogId: 1 }));
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toMatchObject({
+      status: 'skipped',
+      message: 'Прогон уже выполняется',
+    });
+    expect(mocks.award).not.toHaveBeenCalled();
+    expect(mocks.notifyAdd).not.toHaveBeenCalled();
   });
 
   it('run: runNow бросает → 500 safeMessage', async () => {

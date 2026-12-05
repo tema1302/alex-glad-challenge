@@ -37,11 +37,11 @@ function fakeClient(reply: (i: number) => string = (i) => `Вариант ${i}`)
   return client;
 }
 
-function ageSchedules(dir: string): void {
+function ageSchedules(dir: string, value = '2026-10-01 10:00:00'): void {
   const db = new DatabaseSync(path.join(dir, 'schedule.sqlite'));
   try {
-    db.prepare("UPDATE blog_schedules SET created_at = '2026-10-01 10:00:00'").run();
-    db.prepare("UPDATE blog_one_off_posts SET created_at = '2026-10-01 10:00:00'").run();
+    db.prepare('UPDATE blog_schedules SET created_at = ?').run(value);
+    db.prepare('UPDATE blog_one_off_posts SET created_at = ?').run(value);
   } finally {
     db.close();
   }
@@ -77,6 +77,11 @@ function setup(): {
   store.replaceForBlog(blog.id, [
     { dayOfWeek: 6, timeLocal: '10:00', topic: 'Субботняя заметка', variants: 2 },
   ]);
+  // Runner-время в тестах — 2026-10-24, а SQLite created_at по умолчанию
+  // реальный «сейчас». Старим расписание, иначе due-guard справедливо
+  // посчитает слот созданным позже occurrence. Дата — за 4 дня до слота:
+  // более ранняя суббота не должна шуметь missed в lookback.
+  ageSchedules(dir, '2026-10-20 10:00:00');
   return { dir, db, store, blog, now: new Date('2026-10-24T07:02:00Z') };
 }
 
@@ -701,6 +706,7 @@ test('scheduleRun: неизвестный блог фиксируется как
   const { dir, db, store, now } = setup();
   try {
     store.replaceForBlog(999, [{ dayOfWeek: 6, timeLocal: '10:00', variants: 1 }]);
+    ageSchedules(dir);
     const runner = createBlogScheduleRunner({
       blogDb: db,
       store,
@@ -713,6 +719,142 @@ test('scheduleRun: неизвестный блог фиксируется как
     const missing = outcomes.find((o) => o.blogId === 999);
     assert.equal(missing?.status, 'error');
     assert.match(missing?.message ?? '', /не найден/);
+  } finally {
+    store.close();
+    db.close();
+    safeRm(dir);
+  }
+});
+
+test('scheduleRun: PUT расписания внутри окна не публикует уже вышедший слот', async () => {
+  const { dir, db, store, blog, now } = setup();
+  try {
+    const runner = createBlogScheduleRunner({
+      blogDb: db,
+      store,
+      client: fakeClient((i) => `Текст ${i}`),
+      getRule: () => null,
+      now: () => now, // 10:02 MSK, слот 10:00 уже в окне
+    });
+    const first = await runner.runDue();
+    assert.equal(first.length, 1);
+    const postsAfterFirst = db.recentPosts(10, blog.id).length;
+
+    // Пользователь меняет тему/угол и сохраняет расписание в том же окне.
+    store.replaceForBlog(blog.id, [
+      { dayOfWeek: 6, timeLocal: '10:00', topic: 'Новая тема', variants: 2, angle: 'short' },
+    ]);
+    assert.deepEqual(await runner.runDue(), [], 'occurrence уже вышел — второй публикации нет');
+    assert.equal(db.recentPosts(10, blog.id).length, postsAfterFirst, 'дублей постов нет');
+  } finally {
+    store.close();
+    db.close();
+    safeRm(dir);
+  }
+});
+
+test('scheduleRun: архивный блог в due-окне не claim-ится и не пишет error', async () => {
+  const { dir, db, store, blog, now } = setup();
+  try {
+    db.setBlogArchived(blog.id, true);
+    const runner = createBlogScheduleRunner({
+      blogDb: db,
+      store,
+      client: fakeClient(),
+      getRule: () => null,
+      now: () => now,
+    });
+    assert.deepEqual(await runner.runDue(), []);
+    assert.equal(store.listRuns(5, blog.id).length, 0, 'архив — пауза без error-шума');
+    assert.equal(db.recentPosts(10, blog.id).length, 0, 'пост не создан');
+  } finally {
+    store.close();
+    db.close();
+    safeRm(dir);
+  }
+});
+
+test('scheduleRun: angle слота задаёт первый вариант и ротацию', async () => {
+  const { dir, db, store, blog, now } = setup();
+  try {
+    store.replaceForBlog(blog.id, [
+      {
+        dayOfWeek: 6,
+        timeLocal: '10:00',
+        topic: 'Субботняя заметка',
+        variants: 2,
+        angle: 'reflection',
+      },
+    ]);
+    const runner = createBlogScheduleRunner({
+      blogDb: db,
+      store,
+      client: fakeClient((i) => `Текст ${i}`),
+      getRule: () => null,
+      now: () => now,
+    });
+    const [outcome] = await runner.runDue();
+    assert.equal(outcome.status, 'success');
+    const posts = db.recentPosts(10, blog.id);
+    assert.deepEqual(posts.map((p) => p.variant).sort(), [0, 2], 'reflection → human');
+  } finally {
+    store.close();
+    db.close();
+    safeRm(dir);
+  }
+});
+
+test('scheduleRun: архив во время генерации отменяет публикацию', async () => {
+  const { dir, db, store, blog, now } = setup();
+  const calls: number[] = [];
+  try {
+    const runner = createBlogScheduleRunner({
+      blogDb: db,
+      store,
+      client: fakeClient((i) => {
+        // Архив включают, пока LLM пишет пост.
+        db.setBlogArchived(blog.id, true);
+        return `Текст ${i}`;
+      }),
+      getRule: () => rule(true),
+      publish: async (_content, _blog, postId): Promise<PublishResult> => {
+        calls.push(postId);
+        return { ok: true, messageId: 1 };
+      },
+      now: () => now,
+    });
+
+    const [outcome] = await runner.runDue();
+    assert.equal(outcome.status, 'error');
+    assert.match(outcome.message, /архив/);
+    assert.equal(calls.length, 0, 'публикация не выполнена');
+  } finally {
+    store.close();
+    db.close();
+    safeRm(dir);
+  }
+});
+
+test('scheduleRun: смена времени слота внутри окна не публикует второй пост', async () => {
+  const { dir, db, store, blog, now } = setup();
+  try {
+    const runner = createBlogScheduleRunner({
+      blogDb: db,
+      store,
+      client: fakeClient((i) => `Текст ${i}`),
+      getRule: () => null,
+      now: () => now, // 10:02 MSK
+    });
+    const first = await runner.runDue();
+    assert.equal(first.length, 1);
+    const postsAfterFirst = db.recentPosts(10, blog.id).length;
+
+    // Перенос слота на 09:00 (уже прошло) не должен догонять occurrence.
+    store.replaceForBlog(blog.id, [
+      { dayOfWeek: 6, timeLocal: '09:00', topic: 'Новое время', variants: 1 },
+    ]);
+    assert.deepEqual(await runner.runDue(), [], 'новое время действует со следующего occurrence');
+    assert.equal(db.recentPosts(10, blog.id).length, postsAfterFirst);
   } finally {
     store.close();
     db.close();

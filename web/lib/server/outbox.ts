@@ -80,14 +80,13 @@ class OutboxDb {
     this.db.exec('PRAGMA journal_mode = WAL');
     this.db.exec('PRAGMA busy_timeout = 5000');
     this.db.exec(SCHEMA);
-    if (!this.hasColumn('tg_publish_claims', 'chat_id')) {
-      this.db.exec('ALTER TABLE tg_publish_claims ADD COLUMN chat_id TEXT');
-    }
-    if (!this.hasColumn('tg_publish_claims', 'retryable')) {
-      this.db.exec(
-        'ALTER TABLE tg_publish_claims ADD COLUMN retryable INTEGER NOT NULL DEFAULT 1',
-      );
-    }
+    // Два web-воркера на старом файле: duplicate-column — не ошибка.
+    this.ensureColumn('tg_publish_claims', 'chat_id', 'ALTER TABLE tg_publish_claims ADD COLUMN chat_id TEXT');
+    this.ensureColumn(
+      'tg_publish_claims',
+      'retryable',
+      'ALTER TABLE tg_publish_claims ADD COLUMN retryable INTEGER NOT NULL DEFAULT 1',
+    );
     // Старые ok-публикации уже состоялись: не отправляем их повторно после
     // включения дедупликации. Legacy-ключ без канала читается в claimPublish.
     this.db.exec(
@@ -104,6 +103,15 @@ class OutboxDb {
       name: string;
     }>;
     return rows.some((row) => row.name === column);
+  }
+
+  private ensureColumn(table: string, column: string, ddl: string): void {
+    if (this.hasColumn(table, column)) return;
+    try {
+      this.db.exec(ddl);
+    } catch (e) {
+      if (!(e instanceof Error) || !/duplicate column/i.test(e.message)) throw e;
+    }
   }
 
   insert(row: OutboxInsert): number {
@@ -166,7 +174,9 @@ class OutboxDb {
       // отправляем повторно. Для нового канала владелец сможет force позже.
       if (legacyKey) {
         const legacy = this.findClaim(legacyKey);
-        if (legacy?.status === 'ok') {
+        // Без force legacy-ok блокирует повтор в новый канал; с force владелец
+        // осознанно подтвердил отправку — создаём новый claim.
+        if (legacy?.status === 'ok' && !force) {
           return { state: 'already', messageId: legacy.message_id };
         }
       }
@@ -219,6 +229,68 @@ class OutboxDb {
     return Number(res.changes) === 1
       ? { state: 'claimed', token: nowIso }
       : { state: 'in-progress' };
+  }
+
+  /**
+   * Retention истории отправок. ok-claims и ambiguous-tombstone (retryable=0)
+   * не удаляем: это ledger идемпотентности, без него повтор старого поста
+   * отправит второе сообщение. Чистим только безопасные error-записи.
+   * Из outbox сохраняем последнюю запись каждого поста (badge в карточке).
+   */
+  prune(now = new Date(), keepDays = 180): { outbox: number; claims: number; stale: number } {
+    if (!Number.isInteger(keepDays) || keepDays < 1 || keepDays > 3650) {
+      throw new RangeError('keepDays must be an integer 1..3650');
+    }
+    const nowIso = now.toISOString();
+    const isoCutoff = new Date(now.getTime() - keepDays * 86_400_000).toISOString();
+    // SQLite datetime('now') пишет 'YYYY-MM-DD HH:MM:SS' (UTC), без T/Z.
+    const sqliteCutoff = isoCutoff.slice(0, 19).replace('T', ' ');
+    const staleCutoff = new Date(now.getTime() - 24 * 60 * 60_000).toISOString();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const stale = this.db
+        .prepare(
+          `UPDATE tg_publish_claims
+              SET status = 'error', retryable = 0, finished_at = ?,
+                  error = 'Результат отправки неизвестен: аренда истекла'
+            WHERE status = 'sending' AND claimed_at < ?`,
+        )
+        .run(nowIso, staleCutoff);
+      const outbox = this.db
+        .prepare(
+          `DELETE FROM tg_outbox
+            WHERE created_at < ?
+              AND (
+                blog_post_id IS NULL
+                OR EXISTS (
+                  SELECT 1 FROM tg_outbox newer
+                   WHERE newer.blog_post_id = tg_outbox.blog_post_id
+                     AND newer.id > tg_outbox.id
+                )
+              )`,
+        )
+        .run(sqliteCutoff);
+      const claims = this.db
+        .prepare(
+          `DELETE FROM tg_publish_claims
+            WHERE status = 'error' AND retryable = 1
+              AND finished_at IS NOT NULL AND finished_at < ?`,
+        )
+        .run(isoCutoff);
+      this.db.exec('COMMIT');
+      return {
+        outbox: Number(outbox.changes),
+        claims: Number(claims.changes),
+        stale: Number(stale.changes),
+      };
+    } catch (e) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // no active transaction
+      }
+      throw e;
+    }
   }
 
   /** Завершить только свою аренду; false = запись уже перехвачена другим. */
