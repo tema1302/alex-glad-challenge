@@ -25,11 +25,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
@@ -40,7 +36,6 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
@@ -115,35 +110,26 @@ fun SettingsScreen(container: AppContainer, onBack: () -> Unit) {
                 fontFamily = FontFamily.Monospace,
             )
             Spacer(Modifier.height(10.dp))
-            var showToken by remember { mutableStateOf(false) }
-            // Раскрытый токен автоматически скрывается через 20 с (#124).
-            LaunchedEffect(showToken) {
-                if (showToken) {
-                    delay(20_000)
-                    showToken = false
-                }
-            }
             Text(
                 "Сессия",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val token = credentials?.token ?: ""
-                Text(
-                    when {
-                        credentials == null -> "—"
-                        showToken -> token
-                        else -> "•".repeat(8)
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.weight(1f),
-                )
-                androidx.compose.material3.TextButton(onClick = { showToken = !showToken }) {
-                    Text(if (showToken) "Скрыть" else "Показать")
-                }
-            }
+            val token = credentials?.token ?: ""
+            Text(
+                when {
+                    credentials == null -> "—"
+                    token.length <= 4 -> "•••• ••••"
+                    else -> "•••• •••• ${token.takeLast(4)}"
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                fontFamily = FontFamily.Monospace,
+            )
+            Text(
+                "Полный токен не показывается: для нового устройства войдите паролем.",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
 
         SectionTitle("Тема")
