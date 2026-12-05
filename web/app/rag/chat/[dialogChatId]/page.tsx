@@ -9,6 +9,7 @@ import { useParams, usePathname } from 'next/navigation';
 import type { SseEvent, SseSource, SseQuote, SseDebug, RagStageStep } from '../../../../lib/shared/sse';
 import { intFieldError, NUMBER_FIELD_LIMITS } from '../../../../lib/shared/forms';
 import { useModelPrefDefault } from '../../../../lib/shared/use-model-pref';
+import { useStreamBuffer } from '../../../../lib/shared/use-stream-buffer';
 import { Button } from '../../../components/ui/Button';
 import { Card } from '../../../components/ui/Card';
 import { BackButton } from '../../../components/ui/BackButton';
@@ -81,6 +82,20 @@ export default function RagChatSessionPage() {
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  // Автоскролл только пока пользователь у конца истории.
+  const stickRef = useRef(true);
+
+  // Дельты SSE копятся в буфере и применяются одним setMessages на кадр.
+  const appendStream = useCallback((chunk: string): void => {
+    setMessages((p) => {
+      if (p.length === 0) return p;
+      const next = p.slice();
+      const last = next[next.length - 1];
+      next[next.length - 1] = { ...last, content: last.content + chunk };
+      return next;
+    });
+  }, []);
+  const { push: pushStream, flush: flushStream, reset: resetStream } = useStreamBuffer(appendStream);
 
   // --- load on mount / id change ---
   useEffect(() => {
@@ -107,9 +122,10 @@ export default function RagChatSessionPage() {
     return () => { cancelled = true; };
   }, [dialogChatId]);
 
+  // --- autoscroll (только если пользователь у нижней кромки) ---
   useEffect(() => {
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (el && stickRef.current) el.scrollTop = el.scrollHeight;
   }, [messages]);
 
   const patch = useCallback(async (body: { title?: string; task?: string; taskClear?: boolean }): Promise<{ taskStateText?: string } | null> => {
@@ -160,6 +176,8 @@ export default function RagChatSessionPage() {
     setRunning(true);
     setInput('');
     setSources([]); setQuotes([]); setDebug(null); setStages([]);
+    // Отправка — явное намерение следовать за ответом: взводим автоскролл.
+    stickRef.current = true;
 
     const userMsg: ChatMessage = { id: -1, role: 'user', content: raw, ts: new Date().toISOString() };
     const assistantMsg: ChatMessage = { id: -2, role: 'assistant', content: '', ts: new Date().toISOString() };
@@ -182,6 +200,7 @@ export default function RagChatSessionPage() {
       if (!resp.ok || !resp.body) {
         const txt = await resp.text().catch(() => '');
         setError(`HTTP ${resp.status}: ${txt.slice(0, 200)}`);
+        resetStream(); // кадр не должен дописать текст в предыдущий баббл
         setMessages((p) => p.slice(0, -1));
         return;
       }
@@ -204,42 +223,46 @@ export default function RagChatSessionPage() {
           if (ev.type === 'stage') {
             setStages((p) => [...p, { step: ev.step, detail: ev.detail }]);
           } else if (ev.type === 'token') {
-            setMessages((p) => {
-              const next = p.slice();
-              next[next.length - 1] = { ...next[next.length - 1], content: next[next.length - 1].content + ev.delta };
-              return next;
-            });
+            pushStream(ev.delta);
           } else if (ev.type === 'done') {
             if (typeof ev.answer === 'string') {
+              // Авторитетный финал: выбрасываем недофлашенный хвост.
+              resetStream();
               setMessages((p) => {
                 const next = p.slice();
                 next[next.length - 1] = { ...next[next.length - 1], content: ev.answer as string };
                 return next;
               });
+            } else {
+              flushStream();
             }
             setSources(ev.sources ?? []);
             setQuotes(ev.quotes ?? []);
             setDebug(ev.debug ?? null);
           } else if (ev.type === 'error') {
             setError(ev.message);
+            resetStream();
             setMessages((p) => p.slice(0, -1));
           }
         }
       }
     } catch (e) {
       if (e instanceof DOMException && e.name === 'AbortError') {
+        flushStream(); // частичный текст остаётся
         setError('Отменено');
       } else {
+        flushStream();
         setError(e instanceof Error ? e.message : 'request failed');
         setMessages((p) => p.slice(0, -1));
       }
     } finally {
+      flushStream(); // остаток — до setRunning(false) и до reloadHistory
       setRunning(false);
       abortRef.current = null;
       // Перезабрать историю с серверными id/ts (flush дал настоящие id) — безопасно для персистента.
       void reloadHistory();
     }
-  }, [input, running, dialogChatId, strategy, llm, k, kError, chatKey, topicId, noRag]);
+  }, [input, running, dialogChatId, strategy, llm, k, kError, chatKey, topicId, noRag, flushStream, resetStream, pushStream]);
 
   const reloadHistory = useCallback(async (): Promise<void> => {
     try {
@@ -429,6 +452,10 @@ export default function RagChatSessionPage() {
       {/* История — chat-bubbles (assistant bg-surface, user bg-surface-2, без side-tab) */}
       <section
         ref={scrollRef}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+        }}
         className="h-[36vh] space-y-3 overflow-y-auto rounded-md border border-line bg-bg p-4"
       >
         {messages.length === 0 && <p className="text-sm text-dim">История пуста. Спросите что-нибудь по базе знаний.</p>}

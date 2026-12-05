@@ -6,6 +6,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SseEvent, SseUsage } from '../../lib/shared/sse';
+import { useStreamBuffer } from '../../lib/shared/use-stream-buffer';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { INPUT_CLASS } from '../components/ui/Field';
@@ -81,6 +82,20 @@ export default function JokerPage() {
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  // Автоскролл только пока пользователь у конца истории.
+  const stickRef = useRef(true);
+
+  // Дельты SSE копятся в буфере и применяются одним setMessages на кадр.
+  const appendStream = useCallback((chunk: string): void => {
+    setMessages((p) => {
+      if (p.length === 0) return p;
+      const next = p.slice();
+      const last = next[next.length - 1];
+      next[next.length - 1] = { ...last, content: last.content + chunk };
+      return next;
+    });
+  }, []);
+  const { push: pushStream, flush: flushStream, reset: resetStream } = useStreamBuffer(appendStream);
 
   // --- load single joker-session on mount ---
   useEffect(() => {
@@ -100,10 +115,10 @@ export default function JokerPage() {
     return () => { cancelled = true; };
   }, []);
 
-  // --- autoscroll ---
+  // --- autoscroll (только если пользователь у нижней кромки) ---
   useEffect(() => {
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (el && stickRef.current) el.scrollTop = el.scrollHeight;
   }, [messages]);
 
   // --- фокус в инпут на mount; оборвать стрим при размонтировании ---
@@ -116,6 +131,8 @@ export default function JokerPage() {
     setError(null);
     setRunning(true);
     setInput('');
+    // Отправка — явное намерение следовать за ответом: взводим автоскролл.
+    stickRef.current = true;
 
     const userMsg: SessionMessage = { role: 'user', content: text, ts: new Date().toISOString() };
     const assistantMsg: SessionMessage = { role: 'assistant', content: '', ts: new Date().toISOString() };
@@ -137,6 +154,7 @@ export default function JokerPage() {
         try { const j = JSON.parse(txt) as { error?: string }; if (j.error) msg = j.error; }
         catch { if (txt) msg = txt.slice(0, 200); }
         setError(msg);
+        resetStream(); // кадр не должен дописать текст в предыдущий баббл
         setMessages((p) => p.slice(0, -1));
         return;
       }
@@ -158,22 +176,23 @@ export default function JokerPage() {
           try { ev = JSON.parse(dataLine) as SseEvent; }
           catch { continue; }
           if (ev.type === 'token') {
-            setMessages((p) => {
-              const next = p.slice();
-              next[next.length - 1] = { ...next[next.length - 1], content: next[next.length - 1].content + ev.delta };
-              return next;
-            });
+            pushStream(ev.delta);
           } else if (ev.type === 'done') {
             if (typeof ev.answer === 'string') {
+              // Авторитетный финал: выбрасываем недофлашенный хвост.
+              resetStream();
               setMessages((p) => {
                 const next = p.slice();
                 next[next.length - 1] = { ...next[next.length - 1], content: ev.answer as string };
                 return next;
               });
+            } else {
+              flushStream();
             }
             if (ev.usage) setUsage(ev.usage);
           } else if (ev.type === 'error') {
             setError(ev.message);
+            resetStream();
             setMessages((p) => p.slice(0, -1));
           }
         }
@@ -181,16 +200,19 @@ export default function JokerPage() {
     } catch (e) {
       if (e instanceof DOMException && e.name === 'AbortError') {
         // Частичная реплика при отмене остаётся (как в /chat).
+        flushStream();
         setError('Отменено');
       } else {
+        flushStream();
         setError(e instanceof Error ? e.message : 'request failed');
         setMessages((p) => p.slice(0, -1));
       }
     } finally {
+      flushStream(); // остаток стрима — до setRunning(false)
       setRunning(false);
       abortRef.current = null;
     }
-  }, [input, running, temperature]);
+  }, [input, running, temperature, flushStream, resetStream, pushStream]);
 
   const cancel = (): void => { abortRef.current?.abort(); };
 
@@ -277,6 +299,10 @@ export default function JokerPage() {
         role="log"
         aria-live="polite"
         aria-atomic="false"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+        }}
         className="h-[50vh] space-y-3 overflow-y-auto rounded-md border border-line bg-bg p-4"
       >
         {messages.length === 0 && (
