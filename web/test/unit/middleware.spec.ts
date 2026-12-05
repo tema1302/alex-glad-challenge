@@ -235,11 +235,12 @@ describe('middleware: config.matcher — без prefetch-исключений', 
   });
 
   it('крафтовые prefetch-хедеры не открывают защищённую страницу без сессии', () => {
-    for (const headers of [
+    const headerSets: Array<Record<string, string>> = [
       { purpose: 'prefetch' },
       { 'next-router-prefetch': '1' },
       { purpose: 'prefetch', 'next-router-prefetch': '1' },
-    ]) {
+    ];
+    for (const headers of headerSets) {
       const res = middleware(req('/dashboard', { headers }));
       expect(res.status).toBe(302);
       expect(res.headers.get('location')).toContain('/login');
