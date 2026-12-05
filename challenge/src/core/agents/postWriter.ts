@@ -160,17 +160,39 @@ ${topicBlock}${commentBlock}
   }
 }
 
-export function cleanPost(raw: string, channel = 'Иди на факты глянь'): string {
+export interface CleanPostOptions {
+  /** Добавлять шапку «Канал: », если модель её не написала. По умолчанию — да. */
+  readonly header?: boolean;
+}
+
+export function cleanPost(
+  raw: string,
+  channel = 'Иди на факты глянь',
+  opts: CleanPostOptions = {},
+): string {
   let s = raw.trim();
   // Убираем markdown-обёртку.
   s = s.replace(/^```[\s\S]*?\n/, '').replace(/\n```$/, '');
   // Убираем "Вот пост:" и подобные преамбулы.
   s = s.replace(/^(вот\s+пост|готово|пост:|пост готов)\s*:?\s*/i, '');
+  // Пост по теме: название канала в тексте не нужно (оно и так в шапке поста),
+  // но модель может добавить его сама — срезаем только явный префикс канала.
+  if (opts.header === false) {
+    return stripChannelHeader(s, channel).trim();
+  }
   // Если нет шапки — добавляем.
   if (!s.startsWith(channel)) {
     s = `${channel}: ` + s;
   }
   return s.trim();
+}
+
+function stripChannelHeader(s: string, channel: string): string {
+  if (!channel || !s.startsWith(channel)) return s;
+  const rest = s.slice(channel.length);
+  // Оставляем текст, где название канала — часть фразы, а не шапка.
+  if (!/^[ \t]*(\n|[:—–-])/.test(rest)) return s;
+  return rest.replace(/^[ \t]*[:—–-]?\s*/, '');
 }
 
 function formatSamples(rows: StyleSampleRow[]): string {

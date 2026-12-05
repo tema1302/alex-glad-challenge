@@ -139,7 +139,8 @@ export class TopicPostWriter {
     const system = `${base}
 
 КАНАЛ (обязательно):
-- Шапка поста: «${channel}: » (без даты/времени). Первый символ ответа — «${channel[0]}».
+- Не добавляй шапку с названием канала и не начинай пост с «${channel}»: имя канала уже стоит над постом в Telegram.
+- Первый символ ответа — первый символ текста поста, без преамбул.
 ${signature ? `- Подпись в конце: ${signature}\n` : ''}- Табу: ${taboos}.
 - Язык: ${language}.
 - Не выдумывай факты, цитаты, даты и имена, которых нет в теме/контексте.
@@ -164,6 +165,6 @@ ${comment ? `\n=== КОММЕНТАРИЙ АВТОРА (вплавь в текс
       maxTokens: 2000,
     });
 
-    return { content: cleanPost(content, channel), variant, angle: angle.label };
+    return { content: cleanPost(content, channel, { header: false }), variant, angle: angle.label };
   }
 }

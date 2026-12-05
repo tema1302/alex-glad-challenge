@@ -61,7 +61,11 @@ test('topicWriter: 3 варианта — разные углы, канал бл
     assert.equal(variants.length, 3);
     assert.deepEqual(variants.map((v) => v.variant), [0, 1, 2]);
     assert.equal(new Set(variants.map((v) => v.angle)).size, 3, 'углы различаются');
-    assert.ok(variants.every((v) => v.content.startsWith('Невский храм на Доваторцев: ')));
+    assert.deepEqual(
+      variants.map((v) => v.content),
+      ['Текст 0.', 'Текст 1.', 'Текст 2.'],
+      'название канала в начале поста не дублируется',
+    );
 
     const first = captured[0].messages[0].content;
     assert.match(first, /голос храмовой общины/);
@@ -74,6 +78,33 @@ test('topicWriter: 3 варианта — разные углы, канал бл
     assert.ok(!first.includes('Челси'), 'футбольного дефолта нет');
     // Температура растёт между вариантами — подача действительно разная.
     assert.ok((captured[1].temperature ?? 0) > (captured[0].temperature ?? 0));
+  } finally {
+    db.close();
+    safeRm(dir);
+  }
+});
+
+test('topicWriter: пост по теме не начинается с названия канала', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'topic-noheader-'));
+  const db = new BlogDb(path.join(dir, 'blog.sqlite'));
+  try {
+    const blog = db.getBlogBySlug('lookatfacts')!;
+    const channel = blog.name; // «Иди на факты глянь»
+    const replies = [
+      `${channel}: МЮ выиграл у Ковентри.`, // модель всё-таки написала шапку
+      `${channel} — МЮ выиграл у Ковентри.`, // шапка через тире
+      `${channel} сегодня играет с «Ковентри».`, // название — часть фразы
+    ];
+    const captured: Captured[] = [];
+    const writer = new TopicPostWriter(fakeClient(captured, (i) => replies[i] ?? ''));
+    const variants = await writer.writeMany(db, blog, { topic: 'МЮ выиграл у Ковентри', count: 3 });
+
+    assert.equal(variants[0]?.content, 'МЮ выиграл у Ковентри.');
+    assert.equal(variants[1]?.content, 'МЮ выиграл у Ковентри.');
+    assert.equal(variants[2]?.content, `${channel} сегодня играет с «Ковентри».`);
+    // Промпт больше не требует шапку канала.
+    assert.ok(!captured[0].messages[0].content.includes('Шапка поста'));
+    assert.match(captured[0].messages[0].content, /Не добавляй шапку с названием канала/);
   } finally {
     db.close();
     safeRm(dir);

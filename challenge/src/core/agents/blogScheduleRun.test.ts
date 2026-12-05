@@ -147,7 +147,11 @@ test('scheduleRun: auto_publish=1 публикует первый вариант
     assert.equal(calls.length, 1);
     assert.equal(calls[0].blogId, blog.id);
     assert.equal(calls[0].postId, outcome.postId);
-    assert.match(calls[0].content, /^Невский храм/);
+    assert.equal(calls[0].content, 'Текст 0');
+    assert.ok(
+      !calls[0].content.startsWith('Невский храм'),
+      'название канала в начале поста не дублируется',
+    );
   } finally {
     store.close();
     db.close();

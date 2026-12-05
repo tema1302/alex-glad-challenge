@@ -30,7 +30,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -58,7 +60,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -919,6 +923,8 @@ private fun BlogGenerateScreen(container: AppContainer, blog: BlogDto, onBack: (
 
 @Composable
 private fun GenerateResultCard(response: GeneratePostsResponse, modifier: Modifier = Modifier) {
+    val clipboard = LocalClipboardManager.current
+    var copiedVariant by remember { mutableStateOf<Int?>(null) }
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         response.published?.let { published ->
             BentoCard(modifier = Modifier.fillMaxWidth()) {
@@ -937,6 +943,23 @@ private fun GenerateResultCard(response: GeneratePostsResponse, modifier: Modifi
                         post.angle?.let { angle ->
                             Spacer(Modifier.width(8.dp))
                             PillBadge(angle, MaterialTheme.colorScheme.secondary)
+                        }
+                        Spacer(Modifier.weight(1f))
+                        val isCopied = copiedVariant == post.variant
+                        IconButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(post.content))
+                                copiedVariant = post.variant
+                            },
+                        ) {
+                            Icon(
+                                if (isCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                contentDescription = if (isCopied) {
+                                    "Вариант ${post.variant} скопирован"
+                                } else {
+                                    "Скопировать вариант ${post.variant}"
+                                },
+                            )
                         }
                     }
                     Spacer(Modifier.height(6.dp))
