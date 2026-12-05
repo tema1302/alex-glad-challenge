@@ -33,6 +33,18 @@ describe('safeMessage', () => {
     expect(safeMessage('cannot read E:\\IT\\secret\\key.pem')).toBe('cannot read <path>');
   });
 
+  it('маскирует абсолютные POSIX-пути (деплой на Linux)', () => {
+    expect(
+      safeMessage("ENOENT: open '/root/alex-glad-challenge/challenge/.data/blog.sqlite'"),
+    ).toBe("ENOENT: open '<path>'");
+    expect(safeMessage('EACCES /app/.data/rag.sqlite')).toBe('EACCES <path>');
+  });
+
+  it('не маскирует обычные маршруты и относительные пути', () => {
+    expect(safeMessage('GET /api/summary failed: 500')).toBe('GET /api/summary failed: 500');
+    expect(safeMessage('challenge/.data/blog.sqlite')).toBe('challenge/.data/blog.sqlite');
+  });
+
   it('чистый текст не трогает', () => {
     expect(safeMessage('Токен бота недействителен. Проверьте TG_BOT_TOKEN')).toBe(
       'Токен бота недействителен. Проверьте TG_BOT_TOKEN',
