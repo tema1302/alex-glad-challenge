@@ -32,6 +32,23 @@ interface InboundHook {
 
 const EVENTS = ['post_published', 'todo_completed', 'automation_run', 'notification'] as const;
 
+// Загрузка одного списка. Любой сбой (сеть, !ok, битый JSON, чужой shape)
+// деградирует до null: параллельный запрос продолжает жить, `void load()`
+// не оставляет unhandled rejection, а ранее загруженный список остаётся
+// на экране как был.
+async function loadList<T>(url: string, key: string): Promise<T[] | null> {
+  try {
+    const r = await fetch(url);
+    if (!r.ok) return null;
+    const body: unknown = await r.json();
+    if (typeof body !== 'object' || body === null) return null;
+    const list = (body as Record<string, unknown>)[key];
+    return Array.isArray(list) ? (list as T[]) : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function IntegrationsPage() {
   const [webhooks, setWebhooks] = useState<Webhook[]>([]);
   const [name, setName] = useState('');
@@ -47,10 +64,15 @@ export default function IntegrationsPage() {
   const [inCreated, setInCreated] = useState<{ id: number; secret: string; url: string } | null>(null);
 
   const load = useCallback(async () => {
-    const r = await fetch('/api/integrations/webhooks');
-    if (r.ok) setWebhooks(((await r.json()) as { webhooks: Webhook[] }).webhooks);
-    const ri = await fetch('/api/integrations/inbound');
-    if (ri.ok) setInbound(((await ri.json()) as { hooks: InboundHook[] }).hooks);
+    // Два независимых GET-а параллельно: списки разные, порядок не важен.
+    // Деградация по каждому запросу: сбой одного не обнуляет второй и не
+    // роняет страницу — остаётся уже загруженный список.
+    const [rw, ri] = await Promise.all([
+      loadList<Webhook>('/api/integrations/webhooks', 'webhooks'),
+      loadList<InboundHook>('/api/integrations/inbound', 'hooks'),
+    ]);
+    if (rw) setWebhooks(rw);
+    if (ri) setInbound(ri);
   }, []);
 
   useEffect(() => {

@@ -103,7 +103,7 @@ export function useBrowserNotifications(intervalMs: number = BROWSER_NOTIFY_INTE
     const poll = async (): Promise<void> => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       try {
-        const r = await fetch('/api/notifications?unread=1');
+        const r = await fetch('/api/notifications?unread=1&limit=50');
         if (!r.ok) return;
         const data = (await r.json()) as { notifications?: UnreadNotification[] };
         const list = (data.notifications ?? []).slice().sort((a, b) => a.id - b.id);

@@ -25,13 +25,16 @@ async function openDropdown(): Promise<void> {
   });
 }
 
+let fetchMock: ReturnType<typeof vi.fn>;
+
 beforeEach(() => {
   window.localStorage.clear();
   MockNotification.permission = 'default';
   MockNotification.requestPermission.mockClear();
   vi.stubGlobal('Notification', MockNotification);
   // mount-эффект грузит /api/notifications — в этих тестах unread пуст.
-  vi.stubGlobal('fetch', vi.fn(async () => jsonResponseUnreadEmpty()));
+  fetchMock = vi.fn(async () => jsonResponseUnreadEmpty());
+  vi.stubGlobal('fetch', fetchMock);
 });
 
 afterEach(() => {
@@ -41,6 +44,14 @@ afterEach(() => {
 });
 
 describe('NotificationBell: футер opt-in браузерных уведомлений', () => {
+  it('при монтировании запрашивает список с limit=8', async () => {
+    render(<NotificationBell />);
+    await act(async () => {});
+
+    // Колокольчик тянет компактный список; поллер уведомлений — свой limit.
+    expect(fetchMock).toHaveBeenCalledWith('/api/notifications?limit=8');
+  });
+
   it('«включить» вызывает Notification.requestPermission; granted → тумблер «выключить» + localStorage', async () => {
     render(<NotificationBell />);
     await openDropdown();

@@ -119,6 +119,48 @@ describe('GET /api/notifications', () => {
     expect(res.status).toBe(200);
     expect(mocks.list).toHaveBeenCalledWith(100, true);
   });
+
+  it('?limit=8 → list(8, false) (колокольчик не тянет 100 записей)', async () => {
+    const res = await GET(getReq('http://127.0.0.1:3000/api/notifications?limit=8'));
+    expect(res.status).toBe(200);
+    expect(mocks.list).toHaveBeenCalledWith(8, false);
+  });
+
+  it('?limit=0 → клампится до 1', async () => {
+    const res = await GET(getReq('http://127.0.0.1:3000/api/notifications?limit=0'));
+    expect(res.status).toBe(200);
+    expect(mocks.list).toHaveBeenCalledWith(1, false);
+  });
+
+  it('?limit=9999 → клампится до 200', async () => {
+    const res = await GET(getReq('http://127.0.0.1:3000/api/notifications?limit=9999'));
+    expect(res.status).toBe(200);
+    expect(mocks.list).toHaveBeenCalledWith(200, false);
+  });
+
+  it('?limit=abc → дефолт 100, без исключения', async () => {
+    const res = await GET(getReq('http://127.0.0.1:3000/api/notifications?limit=abc'));
+    expect(res.status).toBe(200);
+    expect(mocks.list).toHaveBeenCalledWith(100, false);
+  });
+
+  it('?limit=-5 → клампится до 1', async () => {
+    const res = await GET(getReq('http://127.0.0.1:3000/api/notifications?limit=-5'));
+    expect(res.status).toBe(200);
+    expect(mocks.list).toHaveBeenCalledWith(1, false);
+  });
+
+  it('?limit= (пустой) → дефолт 100, без исключения', async () => {
+    const res = await GET(getReq('http://127.0.0.1:3000/api/notifications?limit='));
+    expect(res.status).toBe(200);
+    expect(mocks.list).toHaveBeenCalledWith(100, false);
+  });
+
+  it('?unread=1&limit=8 → list(8, true) (поллер браузерных уведомлений)', async () => {
+    const res = await GET(getReq('http://127.0.0.1:3000/api/notifications?unread=1&limit=8'));
+    expect(res.status).toBe(200);
+    expect(mocks.list).toHaveBeenCalledWith(8, true);
+  });
 });
 
 describe('POST /api/notifications', () => {

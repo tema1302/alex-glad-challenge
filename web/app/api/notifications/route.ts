@@ -10,6 +10,18 @@ import { getNotificationDb, withDb } from '../../../lib/server/db';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
+const DEFAULT_LIMIT = 100;
+const MIN_LIMIT = 1;
+const MAX_LIMIT = 200;
+
+// ?limit=8 — колокольчику/поллеру хватает 8 записей; страница /notifications
+// без параметра получает прежние 100. Мусор/пусто/NaN → дефолт, без исключений.
+function parseLimit(raw: string | null): number {
+  const n = Number.parseInt(raw ?? '', 10);
+  if (!Number.isFinite(n)) return DEFAULT_LIMIT;
+  return Math.min(MAX_LIMIT, Math.max(MIN_LIMIT, n));
+}
+
 function shape(n: { id: number; type: string; title: string; body: string; href: string | null; read: number; created_at: string }) {
   return {
     id: n.id,
@@ -26,11 +38,12 @@ export async function GET(req: NextRequest): Promise<Response> {
   const denied = requireApiAuth(req);
   if (denied) return denied;
   const unreadOnly = req.nextUrl.searchParams.get('unread') === '1';
+  const limit = parseLimit(req.nextUrl.searchParams.get('limit'));
   const data = await withDb(() => {
     const db = getNotificationDb();
     return {
       unread: db.unreadCount(),
-      notifications: db.list(100, unreadOnly).map(shape),
+      notifications: db.list(limit, unreadOnly).map(shape),
     };
   });
   return jsonOk({ ...data });

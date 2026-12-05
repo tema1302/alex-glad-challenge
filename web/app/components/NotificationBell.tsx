@@ -25,7 +25,7 @@ export function NotificationBell() {
 
   const load = useCallback(async () => {
     try {
-      const r = await fetch('/api/notifications');
+      const r = await fetch('/api/notifications?limit=8');
       if (!r.ok) return;
       const data = (await r.json()) as { unread: number; notifications: NotificationItem[] };
       setUnread(data.unread);

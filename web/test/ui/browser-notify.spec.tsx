@@ -75,7 +75,7 @@ describe('useBrowserNotifications', () => {
     render(<Host />);
     await flush();
 
-    expect(fetchMock).toHaveBeenCalledWith('/api/notifications?unread=1');
+    expect(fetchMock).toHaveBeenCalledWith('/api/notifications?unread=1&limit=50');
     expect(MockNotification.instances).toHaveLength(0);
     expect(window.localStorage.getItem('browserNotify:lastId')).toBe('5');
   });
