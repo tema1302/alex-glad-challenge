@@ -3,6 +3,7 @@ package ru.memo7.artel.data
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.flow.Flow
@@ -33,6 +34,8 @@ fun normalizeBaseUrl(baseUrl: String): String {
 data class AppSettings(
     val credentials: Credentials?,
     val theme: ThemeMode,
+    /** true — токен стёрт серверным 401 (не ручным logout): показать «сессия истекла». */
+    val sessionExpired: Boolean = false,
 )
 
 /**
@@ -48,6 +51,7 @@ class CredentialsStore(file: File) {
         val token = stringPreferencesKey("token")
         val theme = stringPreferencesKey("theme")
         val lastServerUrl = stringPreferencesKey("last_server_url")
+        val sessionExpired = booleanPreferencesKey("session_expired")
     }
 
     val settings: Flow<AppSettings> = dataStore.data.map { prefs ->
@@ -58,6 +62,7 @@ class CredentialsStore(file: File) {
             theme = prefs[Keys.theme]?.let { stored ->
                 ThemeMode.entries.firstOrNull { it.name == stored }
             } ?: ThemeMode.SYSTEM,
+            sessionExpired = prefs[Keys.sessionExpired] == true,
         )
     }
 
@@ -69,6 +74,7 @@ class CredentialsStore(file: File) {
             prefs[Keys.serverUrl] = credentials.baseUrl.trim()
             prefs[Keys.token] = credentials.token.trim()
             prefs[Keys.lastServerUrl] = credentials.baseUrl.trim()
+            prefs[Keys.sessionExpired] = false
         }
     }
 
@@ -76,6 +82,8 @@ class CredentialsStore(file: File) {
         dataStore.edit { prefs ->
             prefs.remove(Keys.serverUrl)
             prefs.remove(Keys.token)
+            // Ручной logout — не «сессия истекла».
+            prefs[Keys.sessionExpired] = false
         }
     }
 
@@ -83,6 +91,7 @@ class CredentialsStore(file: File) {
     suspend fun clearToken() {
         dataStore.edit { prefs ->
             prefs.remove(Keys.token)
+            prefs[Keys.sessionExpired] = true
         }
     }
 
@@ -92,7 +101,10 @@ class CredentialsStore(file: File) {
      */
     suspend fun clearTokenIf(token: String) {
         dataStore.edit { prefs ->
-            if (prefs[Keys.token] == token) prefs.remove(Keys.token)
+            if (prefs[Keys.token] == token) {
+                prefs.remove(Keys.token)
+                prefs[Keys.sessionExpired] = true
+            }
         }
     }
 
