@@ -87,8 +87,14 @@ data class ScoutResult(
 /** step SSE-событий сервера → человекочитаемая стадия. */
 internal fun streamStageLabel(step: String): String = when (step) {
     "start" -> "Запуск пайплайна…"
+    "twitter" -> "Загрузка из X…"
+    "sources" -> "Сбор источников…"
     else -> step
 }
+
+/** X/Twitter в scout: окно «за 3 дня» и хайп относительно среднего блогера. */
+private const val TWITTER_RANKING_AUTHOR_HYPE = "authorHype"
+private const val TWITTER_WINDOW_DAYS = 3
 
 class BlogViewModel(
     private val repository: ArtelRepository,
@@ -582,7 +588,17 @@ class BlogViewModel(
         }
     }
 
-    fun runScout(hours: Int?, topK: Int?, query: String?, enableTelegram: Boolean, enableForum: Boolean, llm: String?) {
+    fun runScout(
+        hours: Int?,
+        topK: Int?,
+        query: String?,
+        enableTelegram: Boolean,
+        enableForum: Boolean,
+        llm: String?,
+        enableTwitter: Boolean = false,
+        twitterHandles: List<String> = emptyList(),
+        twitterRefresh: Boolean = true,
+    ) {
         if (_scout.value is StreamState.Running) return
         _scout.value = StreamState.Running(streamStageLabel("start"))
         viewModelScope.launch {
@@ -596,6 +612,11 @@ class BlogViewModel(
                     blog = blogSlug,
                     enableTelegram = enableTelegram,
                     enableForum = enableForum,
+                    enableTwitter = enableTwitter,
+                    twitterHandles = twitterHandles.takeIf { enableTwitter && it.isNotEmpty() },
+                    twitterRefresh = if (enableTwitter) twitterRefresh else null,
+                    twitterRanking = if (enableTwitter) TWITTER_RANKING_AUTHOR_HYPE else null,
+                    twitterWindowDays = if (enableTwitter) TWITTER_WINDOW_DAYS else null,
                     llm = llm,
                 ),
             ) { event ->
@@ -626,7 +647,11 @@ class BlogViewModel(
         viewModelScope.launch {
             _pipelineOp.value = when (
                 val result = repository.blogPipelineAction(
-                    BlogPipelineTransitionRequest(to = to, detail = detail?.takeIf { it.isNotBlank() }),
+                    BlogPipelineTransitionRequest(
+                        action = "transition",
+                        to = to,
+                        detail = detail?.takeIf { it.isNotBlank() },
+                    ),
                 )
             ) {
                 is ApiResult.Success -> {
@@ -644,7 +669,7 @@ class BlogViewModel(
         if (_pipelineOp.value is OpState.Busy) return
         _pipelineOp.value = OpState.Busy
         viewModelScope.launch {
-            _pipelineOp.value = when (val result = repository.blogPipelineAction(BlogPipelineResetRequest())) {
+            _pipelineOp.value = when (val result = repository.blogPipelineAction(BlogPipelineResetRequest(action = "reset"))) {
                 is ApiResult.Success -> {
                     _pipeline.value = UiState.Success(result.data)
                     OpState.Done("Пайплайн сброшен")

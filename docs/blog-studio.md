@@ -56,6 +56,50 @@ JSON-схемы, severity-правила фактчекера, grounding-пра�
 `{{signature}}`, `{{topK}}` и `{{priority}}` — они подставляются из профиля и
 контекста блога. Неизвестные плейсхолдеры остаются как есть.
 
+## Источники Scout
+
+`/blog/scout` (web и Android) параллельно запускает source-агентов, затем
+LLM-оркестратор сводит их темы в топ `topK`. SSE отдаёт
+`start → twitter? → sources → done/error`: после X-refresh приходит `sources`,
+и только затем начинаются сбор RSS/форумов/TG и оркестратор. Источники:
+
+| Источник | Включение | Что делает |
+|---|---|---|
+| RSS | всегда | `RssSourceAgent` читает встроенные феды `FEEDS` (`challenge/src/core/agents/rss.ts`) и дедуплит новости в `BlogDb` |
+| Форумы/соцсети | по умолчанию | Mastodon + Lemmy + Sports.ru (`ForumScannerAgent`), без credentials |
+| Telegram | opt-in (`enableTelegram`) | MTProto-сбор (`TG_SESSION`), credential-тяжёлый путь |
+| X (Twitter) | opt-in (`enableTwitter`) | live-таймлайны блогеров + `TwitterScannerAgent` по сохранённым твитам |
+
+**RSS и `blogs.sources` — разные контуры.** Scout использует встроенные феды
+`challenge/src/core/agents/rss.ts`; настройка «RSS-источники» блога
+(`blogs.sources`) применяется news-пайплайном (`/api/blog/news`, автоматизация)
+и на состав Scout не влияет. Это ограничение текущей реализации, а не скрытый
+fallback.
+
+### X/Twitter
+
+- `twitterHandles` — до 5 handles без `@` (`^[A-Za-z0-9_]{1,15}$`); пустой
+  список при включённом X — `400` до старта SSE. В API `@` больше не
+  снимается: `['@markrstats']` → `400` — breaking для старых API-клиентов;
+  Twitter-поля раньше не были доступны в UI, поэтому web/Android не затронуты.
+- `twitterRefresh` (default `true`) — route после `stage twitter` и строго до
+  `withDb` тянет до 20 последних постов на handle через FxTwitter v2
+  `/2/profile/{handle}/statuses` (fallback — syndication). Это единственный
+  шаг X вне `withDb`; после него уходит `stage sources`, затем в одном
+  `withDb` сохраняются таймлайны и запускается `runSourceAgents` — сбор
+  RSS/форумов/TG и оркестратор по-прежнему внутри `withDb` (pre-existing).
+  Ошибка одного handle не роняет остальные и стрим.
+- `twitterRanking`: web/Android шлют `authorHype` (default route);
+  core/CLI default — `popularity` для обратной совместимости.
+- `authorHype`: хайп — views строго выше среднего по этому блогеру за
+  `twitterWindowDays` (default 3) при минимум 2 постах в baseline; 0 views
+  хайпом не считается. `popularity` — прежний взвешенный engagement.
+- `count` у агента — все найденные кандидаты; в SSE `done.agents[].topics`
+  уходят первые 10 (title/url/source). Если кандидатов больше, UI пишет
+  «показаны первые N»; `url` — только http(s) или `null`. Кандидаты видны в
+  «Агентах-источниках»; оркестратор не обязан выбрать их в `topK`.
+- Handles задаются на прогон и не сохраняются per-blog — follow-up.
+
 ## HTTP API
 
 | Метод/путь | Назначение |
@@ -70,9 +114,11 @@ JSON-схемы, severity-правила фактчекера, grounding-пра�
 | `GET/POST/DELETE /api/blogs/[slug]/one-off-posts` | разовые праздничные посты на дату |
 | `POST /api/blog/posts/[id]/publish` | публикация; `{force:true}` — осознанный повтор после ambiguous |
 | `GET /api/blog/pulse` | сводка для dashboard |
+| `POST /api/blog/scout` | SSE: source-агенты → топ; X/Twitter opt-in (`enableTwitter`, `twitterHandles`, `twitterRefresh`) |
 
-Все мутации закрыты `requireApiAuth` (cookie или mobile Bearer). Ответы PATCH и
-POST — camelCase `BlogDto`; `sources` всегда массив, `counts` — статистика,
+Все мутации закрыты auth (cookie или mobile Bearer): blog-роуты — через
+`requireApiAuth`, `/api/blog/scout` — через middleware. Ответы PATCH и POST —
+camelCase `BlogDto`; `sources` всегда массив, `counts` — статистика,
 `readyForNews` — готовность.
 
 ## UI
@@ -91,6 +137,9 @@ POST — camelCase `BlogDto`; `sources` всегда массив, `counts` — 
   догоняется (due-guard по `created_at`).
 - Промпты: рейл агентов на desktop, select-подобный список на mobile, счётчик
   8000, предпросмотр, сброс к встроенному, защита от потери правок.
+- `/blog/scout` — чекбокс X (Twitter), поле блогеров через запятую и
+  «Обновить из X перед прогоном»; «Агенты-источники» раскрывают кандидатов
+  (title/url/source, до 10 на агента).
 - Dashboard: блок «Пульс контента» (до 4 блогов, готовность, посты за 7 дней).
 
 ### Android
@@ -99,6 +148,8 @@ POST — camelCase `BlogDto`; `sources` всегда массив, `counts` — 
   возвращаются из карточки.
 - Внутри блога: «Промпты агентов» (все 7), «Настройки» (общие поля + архив),
   «Расписание» (слоты, `autoPublishMode`, угол, разовые посты и история).
+- «Scout» — те же переключатели X, handles и refresh; «Агенты-источники»
+  открывают диалог с кандидатами и ошибками по каждому агенту.
 - Статусы истории — русские: `success → готово`, `error → ошибка`,
   `running → выполняется`, `missed → пропущен`; неизвестный статус нейтрален.
 - PATCH отправляет только изменённые ключи; `prompt: null` уходит явным JSON null.
@@ -165,6 +216,15 @@ POST — camelCase `BlogDto`; `sources` всегда массив, `counts` — 
 - `/blog/pipeline` получает опциональный `blog` (slug): конвейер идёт по RSS и
   голосу выбранного блога; без выбора — легаси (стандартные источники и голос
   канала). Публичный гость по-прежнему без блог-контекста (401 на API).
+- X live-refresh — best-effort: FxTwitter/syndication могут ответить 429/403
+  или не отдать views; тогда пост не считается хайпом, ошибка видна в
+  twitter-агенте, а стрим продолжается.
+- Scout RSS не читает `blogs.sources` (см. «Источники Scout»): настройка
+  источников блога действует на news-пайплайн, не на Scout.
+- Handles X не персистятся per-blog — каждый прогон задаёт их заново
+  (follow-up).
+- Оркестратор может не выбрать хайп-кандидата в `topK`; кандидаты остаются
+  видны в «Агентах-источниках».
 
 ## Проверка
 

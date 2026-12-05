@@ -87,8 +87,10 @@ export type SseBlogNewsEvent = SseBlogNewsStage | SseBlogNewsDone | SseBlogNewsE
 
 // --- P4b: /api/blog/scout SSE ---
 // runSourceAgents не имеет onProgress-колбэка (внутри Promise.all + console.log), поэтому
-// стрим отдаёт только start → done/error — аналог /api/blog/news. В done — финальный топ
-// оркестратора + сводка по каждому source-агенту (из rawResults: имя/кол-во тем/ошибка).
+// стрим отдаёт start → [twitter] → sources → done/error — аналог /api/blog/news; step
+// 'twitter' — live-загрузка таймлайнов X до withDb, step 'sources' — сбор RSS/форумов/TG
+// и оркестратор (сеть refresh'а больше не «висит» в UI). В done — финальный топ
+// оркестратора + сводка по каждому source-агенту (из rawResults: имя/кол-во тем/ошибка/кандидаты).
 export interface SseBlogScoutTopic {
   title: string;
   source: string;
@@ -98,14 +100,21 @@ export interface SseBlogScoutTopic {
   orchestratorReason: string;
   url: string | null;
 }
+// Кандидаты агента до ранжирования (cap 10 на агента) — для клика по «Агенты-источники».
+export interface SseBlogScoutAgentTopic {
+  title: string;
+  url: string | null;
+  source: string;
+}
 export interface SseBlogScoutAgent {
   agent: string;
   count: number;
   error: string | null;
+  topics?: SseBlogScoutAgentTopic[];
 }
 export interface SseBlogScoutStage {
   type: 'stage';
-  step: 'start';
+  step: 'start' | 'twitter' | 'sources';
 }
 export interface SseBlogScoutDone {
   type: 'done';

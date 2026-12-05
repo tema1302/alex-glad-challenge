@@ -11,6 +11,9 @@ import {
   rankByPopularity,
   rankByDiscussion,
   authorActivity,
+  authorViewBaselines,
+  rankByAuthorHype,
+  authorViewHypeScore,
   TWEET_WINDOW_PRESETS,
 } from './tweets.js';
 
@@ -140,4 +143,128 @@ test('authorActivity: кол-во твитов в окне, ties по попул
   assert.equal(act[0].count, 2);
   assert.equal(act[1].handle, 'b');
   assert.equal(act[1].count, 1);
+});
+
+const ALICE_BASELINE = [
+  { author_handle: 'alice', views: 100 },
+  { author_handle: 'alice', views: 200 },
+  { author_handle: 'alice', views: 300 },
+];
+
+test('authorViewBaselines: среднее по автору, handle case-insensitive и без @', () => {
+  const baselines = authorViewBaselines([
+    { author_handle: 'Alice', views: 100 },
+    { author_handle: '@alice', views: 200 },
+    { author_handle: ' ALICE ', views: 300 },
+  ]);
+  assert.equal(baselines.size, 1);
+  assert.deepEqual(baselines.get('alice'), {
+    handle: 'alice',
+    count: 3,
+    totalViews: 600,
+    avgViews: 200,
+  });
+});
+
+test('rankByAuthorHype: строго выше среднего; tie 200 и нули отсекаются', () => {
+  const ranked = rankByAuthorHype(
+    [
+      { author_handle: '@Alice', views: 300 },
+      { author_handle: 'alice', views: 200 },
+      { author_handle: 'alice', views: 0 },
+    ],
+    { baselineRows: ALICE_BASELINE },
+  );
+  assert.equal(ranked.length, 1);
+  assert.equal(ranked[0].author_handle, '@Alice');
+  assert.equal(ranked[0].views, 300);
+  assert.equal(ranked[0].authorAvgViews, 200);
+  assert.equal(ranked[0].viewsRatio, 1.5);
+  assert.equal(ranked[0].baselineCount, 3);
+  assert.ok(Number.isFinite(ranked[0].viewsRatio));
+});
+
+test('rankByAuthorHype: все нули → пусто, без NaN', () => {
+  const ranked = rankByAuthorHype([
+    { author_handle: 'a', views: 0 },
+    { author_handle: 'a', views: 0 },
+  ]);
+  assert.deepEqual(ranked, []);
+});
+
+test('rankByAuthorHype: один пост не набирает minBaselineCount', () => {
+  assert.deepEqual(rankByAuthorHype([{ author_handle: 'a', views: 100 }]), []);
+});
+
+test('rankByAuthorHype: minBaselineCount=3 исключает автора с двумя постами', () => {
+  const rows = [
+    { author_handle: 'a', views: 100 },
+    { author_handle: 'a', views: 200 },
+  ];
+  // default minBaselineCount=2: avg 150, пост 200 — хайп.
+  assert.equal(rankByAuthorHype(rows).length, 1);
+  assert.deepEqual(rankByAuthorHype(rows, { minBaselineCount: 3 }), []);
+});
+
+test('rankByAuthorHype: ratio desc → views desc → исходный порядок', () => {
+  const baselineRows = [
+    { author_handle: 'a', views: 100 },
+    { author_handle: 'a', views: 100 },
+    { author_handle: 'b', views: 100 },
+    { author_handle: 'b', views: 100 },
+    { author_handle: 'c', views: 50 },
+    { author_handle: 'c', views: 50 },
+    { author_handle: 'd', views: 100 },
+    { author_handle: 'd', views: 100 },
+  ];
+  const ranked = rankByAuthorHype(
+    [
+      { author_handle: 'a', views: 200 }, // ratio 2
+      { author_handle: 'd', views: 200 }, // ratio 2, тот же views — после a
+      { author_handle: 'c', views: 100 }, // ratio 2, views меньше
+      { author_handle: 'b', views: 300 }, // ratio 3
+    ],
+    { baselineRows },
+  );
+  assert.deepEqual(
+    ranked.map((r) => r.author_handle),
+    ['b', 'a', 'd', 'c'],
+  );
+});
+
+test('rankByAuthorHype: baselineRows шире окна кандидатов', () => {
+  const baselineRows = [
+    { author_handle: 'alice', views: 100 },
+    { author_handle: 'alice', views: 100 },
+    { author_handle: 'alice', views: 100 },
+    { author_handle: 'alice', views: 100 },
+  ];
+  const candidates = [
+    { author_handle: 'alice', views: 400 },
+    { author_handle: 'alice', views: 150 },
+    { author_handle: 'alice', views: 50 },
+  ];
+  // Без baselineRows среднее по кандидатам 200 — хайп только 400.
+  assert.deepEqual(
+    rankByAuthorHype(candidates).map((r) => r.views),
+    [400],
+  );
+  // С широким baseline (avg 100) хайп — 400 и 150.
+  const ranked = rankByAuthorHype(candidates, { baselineRows });
+  assert.deepEqual(
+    ranked.map((r) => r.views),
+    [400, 150],
+  );
+  assert.equal(ranked[0].authorAvgViews, 100);
+  assert.equal(ranked[0].baselineCount, 4);
+});
+
+test('authorViewHypeScore: 0..100, ratio <= 1 и NaN → 0', () => {
+  assert.equal(authorViewHypeScore(1.5), 50);
+  assert.equal(authorViewHypeScore(2), 100);
+  assert.equal(authorViewHypeScore(0.9), 0);
+  assert.equal(authorViewHypeScore(1), 0);
+  assert.equal(authorViewHypeScore(-2), 0);
+  assert.equal(authorViewHypeScore(Number.NaN), 0);
+  assert.equal(authorViewHypeScore(1_000_000), 100);
 });

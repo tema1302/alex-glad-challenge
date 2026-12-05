@@ -23,10 +23,11 @@ data class JokerSendRequest(
     val temperature: Double? = null,
 )
 
-/** PATCH /api/joke/session {reset:true} — очистка сообщений и usage. */
+/** PATCH /api/joke/session {reset:true} — очистка сообщений и usage.
+ *  reset обязателен: с дефолтом true поле не попадало в JSON и сброс не срабатывал. */
 @Serializable
 data class JokerResetRequest(
-    val reset: Boolean = true,
+    val reset: Boolean,
 )
 
 /* ---------- Antonov (rewrite / thread) ---------- */

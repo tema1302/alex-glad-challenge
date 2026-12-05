@@ -23,10 +23,20 @@ export async function runSourceAgents(
     topK?: number;
     enableTelegram?: boolean;
     enableForum?: boolean;
-    /** Twitter-агент (opt-in): читает сохранённые твиты блогеров из БД, ранжирует по популярности. */
+    /** Twitter-агент (opt-in): читает сохранённые твиты блогеров из БД, ранжирует. */
     enableTwitter?: boolean;
     /** Фильтр авторов для Twitter-агента (handles без @); пусто — все сохранённые. */
     twitterHandles?: string[];
+    /** Ранжирование Twitter-агента: popularity (default) или authorHype. */
+    twitterRanking?: 'popularity' | 'authorHype';
+    /** Окно кандидатов, дней. Default: authorHype → 3, popularity → из maxAgeHours. */
+    twitterWindowDays?: number;
+    /** Окно baseline для authorHype (default — twitterWindowDays). */
+    twitterBaselineWindowDays?: number;
+    /** authorHype: минимум просмотров у поста (default 1). */
+    twitterMinViews?: number;
+    /** authorHype: минимум постов автора в baseline (default 2). */
+    twitterMinBaselineCount?: number;
     sessionDir?: string;
     ask?: AskFn;
     /** Блог для per-blog промпта оркестратора; null/undefined — legacy default. */
@@ -54,13 +64,22 @@ export async function runSourceAgents(
   }
 
   if (opts.enableTwitter === true) {
-    // Twitter по умолчанию выкл (opt-in): агент читает уже ингестнутые твиты из БД
-    // (без сети), окно — из maxAgeHours. Ингест твитов — отдельный шаг (CLI tweets add / web).
+    // Twitter по умолчанию выкл (opt-in): агент читает уже ингестнутые твиты из БД.
+    // Сеть здесь НЕ вызывается: live-refresh (FxTwitter v2) — отдельный шаг route
+    // ДО withDb, чтобы не держать сериализованную SQLite-очередь на время HTTP.
+    const ranking = opts.twitterRanking ?? 'popularity';
+    const windowDays =
+      opts.twitterWindowDays ??
+      (ranking === 'authorHype' ? 3 : Math.max(1, Math.ceil(maxAgeHours / 24)));
     agents.push(
       new TwitterScannerAgent(db, {
         limit: 10,
-        windowDays: Math.max(1, Math.ceil(maxAgeHours / 24)),
+        windowDays,
         handles: opts.twitterHandles,
+        ranking,
+        baselineWindowDays: opts.twitterBaselineWindowDays,
+        minViews: opts.twitterMinViews,
+        minBaselineCount: opts.twitterMinBaselineCount,
       }),
     );
   }

@@ -220,6 +220,76 @@ GET также отдаёт `runs` этого блога. `runs[].status`:
 }
 ```
 
+### `POST /api/automation`
+
+`requireApiAuth`; тело обязано содержать `action: 'configure' | 'run'`.
+Отсутствующий или неизвестный `action` → `400 { error }`, где `error` —
+`action: ожидается "configure" или "run"`; чужая схема не «примеряет» тело и
+не маскирует ошибку configure сообщением про `run`.
+
+- `configure` (`automationConfigureSchema`): `blogId`, опциональные `enabled`,
+  `intervalMinutes` (≥5), `autoPublish`. Ответ `{ok:true}`; `400` — валидация
+  или архивный блог.
+- `run` (`automationRunSchema`): `blogId`. Ответ `{ok, status, message, postId}`
+  (`postId` — id вставленного ПОСТА, не новости). `status:'skipped'` — прогон
+  уже выполняется: web и TG-бот защищены DB-арендой `automation_leases`
+  (15 минут); skipped не начисляет gamification и не шлёт уведомление об
+  ошибке. `500` — ошибка прогона, текст без секретов.
+
+`GET /api/automation` отдаёт `rules`, `runs` и аддитивный `schedulerEnabled`
+(флаг `AUTOMATION_ENABLED`).
+
+### `POST /api/blog/scout` (SSE)
+
+Источник: `web/app/api/blog/scout/route.ts`, `scoutOptsSchema` из
+`web/lib/shared/forms.ts`, события — `web/lib/shared/sse.ts`. Закрыт
+middleware (cookie админа или mobile Bearer): без auth — `401` JSON. Успех —
+`text/event-stream; charset=utf-8`, `Cache-Control: no-cache, no-transform`.
+
+Тело:
+
+| Поле | Тип | Семантика |
+|---|---|---|
+| `hours`, `topK`, `query` | `number`, `number`, `string` | окно RSS/форумов 1..168, размер топа 1..10, запрос оркестратору ≤500 |
+| `enableTelegram`, `enableForum` | `boolean` | TG по умолчанию выкл (MTProto/`TG_SESSION`), форумы вкл |
+| `enableTwitter` | `boolean` | X-агент opt-in; пустой `twitterHandles` → `400` до SSE |
+| `twitterHandles` | `string[]` | handles без `@`, regex `^[A-Za-z0-9_]{1,15}$`, максимум 5 |
+| `twitterRefresh` | `boolean` | default `true`; live-refresh таймлайнов перед прогоном |
+| `twitterRanking` | `'popularity' \| 'authorHype'` | default web-route — `authorHype`; core/CLI default — `popularity` |
+| `twitterWindowDays` | `number` | `1..30`; default `3` только при `twitterRanking: 'authorHype'`. При `popularity` поле не задаётся — окно выводится из `hours` (как раньше); окно кандидатов и baseline |
+| `llm`, `blog` | `'local' \| 'cloud'`, `string` | LLM и slug блога; неизвестный/архивный блог → `400` |
+
+`twitterHandles` — до 5 handles без `@`, regex `^[A-Za-z0-9_]{1,15}$`.
+Старый API-вызов с `@` (`['@markrstats']`) теперь получает `400`: схема не
+снимает `@`. Это breaking для API-клиентов, но не для UI: Twitter-поля раньше
+не были доступны в web/Android, поэтому существующие клиенты их не слали.
+
+Порядок SSE: `start → twitter? → sources → done/error`. При
+`enableTwitter && twitterRefresh && handles.length > 0` route после `start`
+шлёт `stage twitter` и тянет таймлайны FxTwitter v2
+(`/2/profile/{handle}/statuses`, до 20 постов на handle, concurrency 2) —
+это единственный сетевой шаг X вне `withDb`, HTTP не держит сериализованную
+SQLite-очередь. После refresh (или сразу, если он не запускался) route шлёт
+`stage sources`, затем в одном `withDb` сохраняет таймлайны
+(`persistTwitterTimelines`) и запускает `runSourceAgents`: сбор RSS/форумов/TG
+и LLM-оркестратор по-прежнему идут внутри этого `withDb` (pre-existing
+поведение — вне очереди только refresh X). Ошибка отдельного handle попадает
+в `error` twitter-агента и не роняет стрим.
+
+| Событие | Поля |
+|---|---|
+| `stage` | `step: 'start' \| 'twitter' \| 'sources'`; `twitter` — только при refresh X, `sources` — старт сбора источников и оркестратора |
+| `done` | `ranked[]`: `title/source/hypeScore/hypeReason/orchestratorScore/orchestratorReason/url`; `agents[]` |
+| `error` | `message` без секретов; фатальная ошибка стрима |
+
+`done.agents[]` — по каждому source-агенту: `agent`, `count` (все кандидаты
+агента), `error` и `topics` (первые 10 кандидатов `title/url/source`; `url` —
+только http(s) или `null`). Если кандидатов больше, UI пишет «показаны первые
+N». Partial failure источников — это `agents[].error`, а не `error`-событие.
+`authorHype`: кандидат — пост с views строго выше среднего по этому блогеру за
+окно, при минимум 2 постах в baseline; 0 views хайпом не считается.
+`popularity` остаётся для CLI и обратной совместимости.
+
 ### Архивный блог
 
 `news`, `scout`, `blogs/[slug]/posts`, `digest/generate`, `blog/posts/[id]/publish`,
@@ -241,9 +311,8 @@ GET также отдаёт `runs` этого блога. `runs[].status`:
 - `/api/automation` (GET) отдаёт аддитивно `schedulerEnabled` — флаг
   `AUTOMATION_ENABLED`; `run`-ответ и `runs[].postId` — id вставленного ПОСТА
   (не новости). Интервальная автопубликация идёт через outbox (`source='blog'`).
-  `run` может вернуть `status:'skipped'` («прогон уже выполняется»): web и
-  TG-бот защищены DB-арендой `automation_leases` (15 минут), skipped не
-  начисляет gamification и не шлёт уведомление об ошибке.
+  Аренда `automation_leases` и `status:'skipped'` описаны в
+  `POST /api/automation` выше.
 - `POST /api/blog/posts/[id]/publish` принимает `{force?: boolean}`: auth +
   rate-limit 10/мин на сессию. `force` нужен для осознанного повтора после
   `409 ambiguous`; уже успешный claim он не обходит (`200 {deduped:true}`).

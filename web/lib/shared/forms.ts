@@ -226,8 +226,14 @@ export const pipelineActionSchema = z
   });
 export type PipelineActionInput = z.infer<typeof pipelineActionSchema>;
 
+// X/Twitter handle: 1..15 символов, только латиница/цифры/подчёркивание, без '@'.
+// Нормализация (снятие '@', lowercase) — на границе route/core, не в схеме:
+// transform усложнил бы тип ScoutOptsInput для клиента.
+export const TWEET_HANDLE_RE = /^[A-Za-z0-9_]{1,15}$/;
+
 // POST /api/blog/scout (SSE) — opts для runSourceAgents. enableTelegram по умолчанию
 // выключен на уровне route (MTProto/TG_SESSION — credential-тяжёлый путь); соцсети/форумы — вкл.
+// X/Twitter: live-таймлайн по блогерам (до 5 handle'ов), окно по умолчанию 3 дня.
 export const scoutOptsSchema = z.object({
   hours: z.coerce.number().int().min(1, 'hours: 1..168').max(168).optional(),
   topK: z.coerce.number().int().min(1, 'topK: 1..10').max(10).optional(),
@@ -235,7 +241,13 @@ export const scoutOptsSchema = z.object({
   enableTelegram: z.boolean().optional(),
   enableForum: z.boolean().optional(),
   enableTwitter: z.boolean().optional(),
-  twitterHandles: z.array(z.string().trim().min(1).max(15)).max(20).optional(),
+  twitterHandles: z
+    .array(z.string().trim().regex(TWEET_HANDLE_RE, 'Handle: 1..15 символов, латиница/цифры/_, без @'))
+    .max(5, 'Блогеров X — не больше 5')
+    .optional(),
+  twitterRefresh: z.boolean().optional(),
+  twitterRanking: z.enum(['popularity', 'authorHype']).optional(),
+  twitterWindowDays: z.coerce.number().int().min(1).max(30).optional(),
   llm: z.enum(['local', 'cloud']).optional(),
   blog: z.string().trim().min(1).max(100).optional(),
 });
@@ -674,8 +686,8 @@ export function noteFileError(name: string, size: number): string | null {
 // --- number-draft (S4 «Инпуты»): строковый state числовых полей форм ---
 
 // Границы зеркалят zod-схемы выше (newsOptsSchema hours/top/forIndex,
-// scoutOptsSchema hours/topK, ragQuerySchema/ragChatSendSchema k); zod —
-// авторитет, пин синхронности — test/unit/forms.spec.ts. forIndex без max
+// scoutOptsSchema hours/topK/twitterWindowDays, ragQuerySchema/ragChatSendSchema k);
+// zod — авторитет, пин синхронности — test/unit/forms.spec.ts. forIndex без max
 // (≥0). Без server-only — импортируется клиентом.
 export const NUMBER_FIELD_LIMITS = {
   hours: { min: 1, max: 168 },
@@ -683,6 +695,7 @@ export const NUMBER_FIELD_LIMITS = {
   topK: { min: 1, max: 10 },
   forIndex: { min: 0 },
   k: { min: 1, max: 20 },
+  twitterWindowDays: { min: 1, max: 30 },
 } as const;
 
 /**

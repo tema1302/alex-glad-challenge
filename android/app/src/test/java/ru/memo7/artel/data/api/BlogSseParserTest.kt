@@ -128,6 +128,38 @@ class BlogSseParserTest {
     }
 
     @Test
+    fun `scout done декодирует topics агентов`() {
+        val (events, remainder) = drainScout(
+            "data: {\"type\":\"done\",\"ranked\":[],\"agents\":[" +
+                "{\"agent\":\"twitter\",\"count\":2,\"error\":null,\"topics\":[" +
+                "{\"title\":\"Пост о хайпе\",\"url\":\"https://x.com/markrstats/status/1\",\"source\":\"twitter/markrstats\"}," +
+                "{\"title\":\"Без ссылки\",\"url\":null,\"source\":\"twitter/other\"}]}]}\n\n",
+        )
+        val done = events.single() as BlogStreamEvent.ScoutEvent.Done
+        assertEquals(
+            listOf(
+                ScoutAgentTopicDto(
+                    title = "Пост о хайпе",
+                    url = "https://x.com/markrstats/status/1",
+                    source = "twitter/markrstats",
+                ),
+                ScoutAgentTopicDto(title = "Без ссылки", url = null, source = "twitter/other"),
+            ),
+            done.agents.single().topics,
+        )
+        assertEquals("", remainder)
+    }
+
+    @Test
+    fun `scout done без topics даёт пустой список`() {
+        val (events, _) = drainScout(
+            "data: {\"type\":\"done\",\"ranked\":[],\"agents\":[{\"agent\":\"rss\",\"count\":1,\"error\":null}]}\n\n",
+        )
+        val done = events.single() as BlogStreamEvent.ScoutEvent.Done
+        assertEquals(emptyList<ScoutAgentTopicDto>(), done.agents.single().topics)
+    }
+
+    @Test
     fun `scout error становится Failure`() {
         val (events, _) = drainScout("data: {\"type\":\"error\",\"message\":\"упало\"}\n\n")
         assertEquals(listOf<BlogStreamEvent.ScoutEvent>(BlogStreamEvent.ScoutEvent.Failure("упало")), events)

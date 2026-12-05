@@ -206,16 +206,34 @@ describe('POST /api/automation', () => {
     expect(mocks.upsertRule).not.toHaveBeenCalled();
   });
 
-  it('400: тело не подходит ни под configure, ни под run (intervalMinutes < 5)', async () => {
+  it('400: тело не подходит под configure (intervalMinutes < 5) — ошибка configure, не run', async () => {
     const res = await POST(postReq({ action: 'configure', blogId: 1, intervalMinutes: 1 }));
     expect(res.status).toBe(400);
+    const body = (await res.json()) as { error: string };
+    // zod-сообщение min(5) из configure-схемы; главное — не `expected "run"`.
+    expect(body.error).toMatch(/greater than or equal to 5/);
+    expect(body.error).not.toMatch(/expected "run"/);
     expect(mocks.upsertRule).not.toHaveBeenCalled();
     expect(mocks.runNow).not.toHaveBeenCalled();
   });
 
-  it('400: неизвестный action', async () => {
+  it('400: без action — понятная ошибка про configure/run, моки не званы', async () => {
+    const res = await POST(postReq({ blogId: 1 }));
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toContain('configure');
+    expect(body.error).toContain('run');
+    expect(body.error).not.toContain('expected "run"');
+    expect(mocks.upsertRule).not.toHaveBeenCalled();
+    expect(mocks.runNow).not.toHaveBeenCalled();
+  });
+
+  it('400: неизвестный action — та же ошибка про configure/run, моки не званы', async () => {
     const res = await POST(postReq({ action: 'delete', blogId: 1 }));
     expect(res.status).toBe(400);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toBe('action: ожидается "configure" или "run"');
+    expect(mocks.upsertRule).not.toHaveBeenCalled();
     expect(mocks.runNow).not.toHaveBeenCalled();
   });
 

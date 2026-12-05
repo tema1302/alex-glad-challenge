@@ -1,14 +1,17 @@
 // Twitter-источник статистических постов: ингест твитов блогеров + source-агент scout.
 //
-// Два пути ингеста:
+// Пути ингеста:
 //   1. fetchTweet/ingestTweet — одиночный твит по URL/ID через api.fxtwitter.com (rich JSON,
 //      работает без ключей). Основной валидируемый путь.
-//   2. fetchAuthorTimeline — таймлайн блогера через syndication.twitter.com (best-effort:
-//      хост может быть недоступен/заблокирован; в prod идёт через netFetch proxy-first).
+//   2. fetchAuthorTimeline — таймлайн блогера: основной путь FxTwitter v2
+//      (/2/profile/<handle>/statuses, отдаёт views), fallback — syndication.twitter.com
+//      (__NEXT_DATA__, best-effort). fetchTwitterTimelines — пакетный сбор по handles с
+//      воркер-пулом; persistTwitterTimelines — идемпотентная запись в БД.
 //   3. ingestManualTweet — офлайн-ввод (текст+метрики), когда scraping недоступен.
 // Fetcher инжектируется (как ForumFetcher): тесты без сети, prod — netFetch.
 // Source-агент TwitterScannerAgent читает УЖЕ сохранённые твиты из БД (без сети) и ранжирует
-// по популярности — интеграция tweet-хранилища в scout (runSourceAgents, opt-in enableTwitter).
+// по популярности или по хайпу автора (views строго выше среднего) — интеграция tweet-хранилища
+// в scout (runSourceAgents, opt-in enableTwitter).
 // Внешний контент — tainted: clean() на границе парсинга (tweets.ts).
 
 import { createHash } from 'node:crypto';
@@ -21,6 +24,8 @@ import {
   parseFxTweet,
   parseFxAuthor,
   rankByPopularity,
+  rankByAuthorHype,
+  authorViewHypeScore,
   windowSinceIso,
   type Tweet,
   type TweetAuthor,
@@ -62,6 +67,7 @@ export async function fetchTweet(input: string, fetcher: TwitterFetcher = netFet
     headers: { 'User-Agent': USER_AGENT },
     timeoutMs: 15_000,
     label: 'twitter tweet',
+    redirect: 'error', // фиксированный хост, редиректы не ожидаются
   });
   if (!resp.ok) throw new Error(`twitter tweet HTTP ${resp.status}`);
   const tweet = parseFxTweet(await resp.json());
@@ -76,6 +82,7 @@ export async function fetchAuthor(handle: string, fetcher: TwitterFetcher = netF
     headers: { 'User-Agent': USER_AGENT },
     timeoutMs: 15_000,
     label: `twitter author @${h}`,
+    redirect: 'error', // фиксированный хост, редиректы не ожидаются
   });
   if (!resp.ok) throw new Error(`twitter author HTTP ${resp.status}`);
   const author = parseFxAuthor(await resp.json());
@@ -141,34 +148,285 @@ export function extractTweetsFromJson(data: unknown): Tweet[] {
   return Array.from(out.values());
 }
 
+const HANDLE_RE = /^[A-Za-z0-9_]{1,15}$/;
+const TIMELINE_TIMEOUT_MS = 8_000;
+
+/** Нормализовать handle таймлайна (без @) и проверить допустимость; иначе throw. */
+function normalizeTimelineHandle(handle: string): string {
+  const h = clean(handle).replace(/^@/, '');
+  if (!HANDLE_RE.test(h)) {
+    throw new Error('twitter timeline: некорректный handle (ожидается 1-15 символов A-Z, 0-9, _)');
+  }
+  return h;
+}
+
+/** limit: положительное целое, не больше 100; мусор → fallback. */
+function timelineLimit(limit: number | undefined, fallback: number): number {
+  if (limit === undefined || !Number.isFinite(limit) || limit < 1) return fallback;
+  return Math.min(100, Math.floor(limit));
+}
+
+/** Отфильтровать по автору/окну sinceIso, отсортировать свежие сверху, обрезать limit. */
+function finalizeTimeline(
+  tweets: readonly Tweet[],
+  handle: string,
+  sinceIso: string | undefined,
+  limit: number,
+): Tweet[] {
+  const sinceMs = sinceIso ? Date.parse(sinceIso) : Number.NaN;
+  const h = handle.toLowerCase();
+  return tweets
+    .filter((t) => t.authorHandle.toLowerCase() === h)
+    .filter((t) => !Number.isFinite(sinceMs) || Date.parse(t.publishedAt) >= sinceMs)
+    .sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt))
+    .slice(0, limit);
+}
+
 /**
- * Таймлайн блогера через syndication (best-effort). Парсит __NEXT_DATA__ HTML,
- * собирает твиты автора. Хост может быть недоступен — вызывающий обрабатывает ошибку.
+ * Разобрать ответ FxTwitter v2 `/2/profile/<handle>/statuses` ({code, results[]}) → Tweet[].
+ * Формат статуса v2 отличается от single-tweet: `reposts` вместо `retweets`, `views` может
+ * быть null. Мапим в форму parseFxTweet, чтобы переиспользовать parseMedia/clean/даты.
+ * Дедуп по tweetId: повтор ID не дублирует твит, последняя версия статуса перезаписывает
+ * предыдущую; порядок — по первому появлению ID.
+ */
+export function parseFxTimeline(data: unknown): Tweet[] {
+  if (!isRecord(data) || !Array.isArray(data.results)) return [];
+  const out = new Map<string, Tweet>();
+  for (const item of data.results) {
+    if (!isRecord(item) || item.type !== 'status') continue;
+    const tweet = parseFxTweet({ tweet: { ...item, retweets: item.reposts } });
+    if (tweet) out.set(tweet.tweetId, tweet);
+  }
+  return Array.from(out.values());
+}
+
+interface TimelineFetchOptions {
+  readonly sinceIso?: string;
+  readonly signal?: AbortSignal;
+  readonly timeoutMs?: number;
+}
+
+/** Fallback-путь: syndication timeline (__NEXT_DATA__), тот же фильтр/сортировка/limit. */
+async function fetchSyndicationTimeline(
+  handle: string,
+  fetcher: TwitterFetcher,
+  limit: number,
+  opts: TimelineFetchOptions,
+): Promise<Tweet[]> {
+  const url = `${SYNDICATION_BASE}/srv/timeline-profile/screen-name/${encodeURIComponent(handle)}`;
+  const resp = await fetcher(url, {
+    headers: { 'User-Agent': USER_AGENT },
+    timeoutMs: opts.timeoutMs ?? TIMELINE_TIMEOUT_MS,
+    label: `twitter timeline @${handle}`,
+    signal: opts.signal,
+    redirect: 'error', // фиксированный хост, редиректы не ожидаются
+  });
+  if (!resp.ok) throw new Error(`syndication HTTP ${resp.status}`);
+  const html = await resp.text();
+  const m = html.match(/<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/);
+  if (!m) throw new Error('syndication: нет __NEXT_DATA__ (возможно, хост недоступен)');
+  let data: unknown;
+  try {
+    data = JSON.parse(m[1]);
+  } catch {
+    throw new Error('syndication: битый JSON');
+  }
+  return finalizeTimeline(extractTweetsFromJson(data), handle, opts.sinceIso, limit);
+}
+
+/**
+ * Таймлайн блогера: FxTwitter v2 (с просмотрами) — основной путь, syndication — fallback
+ * при non-ok/parse error/исключении. Ошибки наружу — без URL. Сеть инжектится fetcher'ом.
  */
 export async function fetchAuthorTimeline(
   handle: string,
   fetcher: TwitterFetcher = netFetch,
   limit = 20,
+  opts: TimelineFetchOptions = {},
 ): Promise<Tweet[]> {
-  const h = clean(handle, 15).replace(/^@/, '');
-  const url = `${SYNDICATION_BASE}/srv/timeline-profile/screen-name/${encodeURIComponent(h)}`;
-  const resp = await fetcher(url, {
-    headers: { 'User-Agent': USER_AGENT },
-    timeoutMs: 15_000,
-    label: `twitter timeline @${h}`,
-  });
-  if (!resp.ok) throw new Error(`twitter timeline HTTP ${resp.status}`);
-  const html = await resp.text();
-  const m = html.match(/<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/);
-  if (!m) throw new Error('twitter timeline: нет __NEXT_DATA__ (возможно, хост недоступен)');
-  let data: unknown;
+  const h = normalizeTimelineHandle(handle);
+  const count = timelineLimit(limit, 20);
+  const sinceSec = opts.sinceIso ? Math.floor(Date.parse(opts.sinceIso) / 1000) : Number.NaN;
+  const query = new URLSearchParams({ count: String(count) });
+  if (Number.isFinite(sinceSec)) query.set('since', String(sinceSec));
+  const url = `${FX_BASE}/2/profile/${encodeURIComponent(h)}/statuses?${query.toString()}`;
+
+  let primaryError = '';
   try {
-    data = JSON.parse(m[1]);
-  } catch {
-    throw new Error('twitter timeline: битый JSON');
+    const resp = await fetcher(url, {
+      headers: { 'User-Agent': USER_AGENT },
+      timeoutMs: opts.timeoutMs ?? TIMELINE_TIMEOUT_MS,
+      label: `twitter timeline @${h}`,
+      signal: opts.signal,
+      redirect: 'error', // фиксированный хост, редиректы не ожидаются
+    });
+    if (resp.status === 204) return [];
+    if (!resp.ok) throw new Error(`FxTwitter HTTP ${resp.status}`);
+    const data: unknown = await resp.json();
+    if (!isRecord(data) || data.code !== 200 || !Array.isArray(data.results)) {
+      throw new Error('FxTwitter: неожиданный формат ответа');
+    }
+    return finalizeTimeline(parseFxTimeline(data), h, opts.sinceIso, count);
+  } catch (e) {
+    if (opts.signal?.aborted) throw e;
+    primaryError = e instanceof Error ? e.message : 'неизвестная ошибка';
   }
-  const all = extractTweetsFromJson(data);
-  return all.filter((t) => t.authorHandle.toLowerCase() === h.toLowerCase()).slice(0, limit);
+
+  try {
+    return await fetchSyndicationTimeline(h, fetcher, count, opts);
+  } catch (e) {
+    if (opts.signal?.aborted) throw e;
+    const fallbackError = e instanceof Error ? e.message : 'неизвестная ошибка';
+    throw new Error(
+      `twitter timeline @${h}: FxTwitter v2 и syndication недоступны (${primaryError}; ${fallbackError})`,
+    );
+  }
+}
+
+export interface TwitterTimelineOptions {
+  readonly limit?: number; // default 20, cap 100
+  readonly windowDays?: number; // default 3
+  readonly signal?: AbortSignal;
+  readonly timeoutMs?: number; // default 8000
+  readonly concurrency?: number; // default 2
+  readonly now?: Date;
+}
+
+export interface TwitterTimelineResult {
+  readonly handle: string;
+  readonly tweets: Tweet[];
+  readonly error?: string;
+}
+
+function normalizeListHandle(value: string): string {
+  return clean(value).replace(/^@/, '').toLowerCase();
+}
+
+/**
+ * Отмена вызывающей стороной — не per-handle ошибка: бросаем наружу, чтобы route
+ * не продолжал работу после disconnect'а клиента.
+ */
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (!signal?.aborted) return;
+  const reason: unknown = signal.reason;
+  if (reason instanceof Error) throw reason;
+  throw new Error(
+    'twitter timelines: отменено',
+    reason === undefined ? undefined : { cause: reason },
+  );
+}
+
+/**
+ * Параллельно забрать таймлайны блогеров (FxTwitter v2 + syndication fallback).
+ * Один упавший handle не роняет остальные: в его результате будет error.
+ * Отмена (opts.signal) — исключение, а не error-результат: route обязан прекратить работу.
+ * Порядок результатов — порядок уникальных входных handles (без @, lowercase).
+ */
+export async function fetchTwitterTimelines(
+  handles: readonly string[],
+  fetcher: TwitterFetcher = netFetch,
+  opts: TwitterTimelineOptions = {},
+): Promise<TwitterTimelineResult[]> {
+  throwIfAborted(opts.signal);
+  const limit = timelineLimit(opts.limit, 20);
+  const timeoutMs = opts.timeoutMs ?? TIMELINE_TIMEOUT_MS;
+  const rawConcurrency = opts.concurrency ?? 2;
+  const concurrency = Number.isFinite(rawConcurrency) && rawConcurrency >= 1
+    ? Math.floor(rawConcurrency)
+    : 2;
+  const windowDays =
+    opts.windowDays !== undefined && Number.isFinite(opts.windowDays) && opts.windowDays > 0
+      ? opts.windowDays
+      : 3;
+  const sinceIso = windowSinceIso(windowDays, opts.now);
+
+  const tasks: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of handles) {
+    const handle = normalizeListHandle(raw);
+    if (seen.has(handle)) continue;
+    seen.add(handle);
+    tasks.push(handle);
+  }
+
+  const results: TwitterTimelineResult[] = new Array(tasks.length);
+  let cursor = 0;
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      throwIfAborted(opts.signal);
+      const index = cursor++;
+      if (index >= tasks.length) return;
+      const handle = tasks[index];
+      if (!HANDLE_RE.test(handle)) {
+        results[index] = {
+          handle,
+          tweets: [],
+          error: 'некорректный handle (ожидается 1-15 символов A-Z, 0-9, _)',
+        };
+        continue;
+      }
+      try {
+        const tweets = await fetchAuthorTimeline(handle, fetcher, limit, {
+          sinceIso,
+          signal: opts.signal,
+          timeoutMs,
+        });
+        results[index] = { handle, tweets };
+      } catch (e) {
+        if (opts.signal?.aborted) throw e;
+        results[index] = {
+          handle,
+          tweets: [],
+          error: e instanceof Error ? e.message : 'twitter timeline: неизвестная ошибка',
+        };
+      }
+    }
+  };
+  const workers = Math.min(concurrency, tasks.length);
+  await Promise.all(Array.from({ length: workers }, () => worker()));
+  return results;
+}
+
+export interface TwitterPersistStats {
+  readonly inserted: number;
+  readonly updated: number;
+  readonly authors: number;
+}
+
+/**
+ * Сохранить собранные таймлайны идемпотентно: повторный вызов даёт inserted=0, updated=N.
+ * Минимальный профиль автора создаётся, только если его ещё нет (существующий не перетираем).
+ * Наличие автора проверяется без учёта регистра handle (MarkRstats == markrstats), чтобы
+ * не создавать дубль; записывается handle в том виде, как он пришёл в твите.
+ */
+export function persistTwitterTimelines(
+  db: BlogDb,
+  results: readonly TwitterTimelineResult[],
+  blogId?: number | null,
+): TwitterPersistStats {
+  let inserted = 0;
+  let updated = 0;
+  const knownAuthors = new Set(db.tweetAuthors().map((a) => a.handle.toLowerCase()));
+  const authors = new Set<string>();
+  for (const result of results) {
+    for (const tweet of result.tweets) {
+      if (!tweet.authorHandle) continue;
+      if (db.upsertTweet(tweet, blogId ?? null)) inserted += 1;
+      else updated += 1;
+      const key = tweet.authorHandle.toLowerCase();
+      if (!knownAuthors.has(key)) {
+        db.upsertTweetAuthor({
+          handle: tweet.authorHandle,
+          name: tweet.authorName,
+          description: '',
+          followers: 0,
+        });
+        knownAuthors.add(key);
+      }
+      authors.add(key);
+    }
+  }
+  return { inserted, updated, authors: authors.size };
 }
 
 export interface IngestResult {
@@ -257,46 +515,106 @@ export function ingestManualTweet(
   return { tweet: db.getTweetByTweetId(tweetId)!, isNew };
 }
 
+export type TwitterRanking = 'popularity' | 'authorHype';
+
 export interface TwitterScannerOptions {
   readonly limit?: number;
   readonly windowDays?: number;
   readonly handles?: readonly string[];
+  /** popularity (default) — взвешенный engagement; authorHype — views строго выше среднего по автору. */
+  readonly ranking?: TwitterRanking;
+  /** Окно baseline для authorHype (default — windowDays); шире окна кандидатов → отдельный запрос. */
+  readonly baselineWindowDays?: number;
+  readonly minViews?: number; // authorHype: default 1
+  readonly minBaselineCount?: number; // authorHype: default 2
 }
 
-/** Source-агент scout: читает сохранённые твиты из БД (без сети), ранжирует по популярности. */
+/** Source-агент scout: читает сохранённые твиты из БД (без сети), ранжирует. */
 export class TwitterScannerAgent implements SourceAgent {
   readonly name = 'twitter';
   private readonly db: BlogDb;
   private readonly limit: number;
   private readonly windowDays: number;
-  private readonly handles: readonly string[];
+  private readonly handleSet: ReadonlySet<string> | null;
+  private readonly ranking: TwitterRanking;
+  private readonly baselineWindowDays: number;
+  private readonly minViews: number;
+  private readonly minBaselineCount: number;
 
   constructor(db: BlogDb, opts: TwitterScannerOptions = {}) {
     this.db = db;
     this.limit = opts.limit ?? 10;
     this.windowDays = opts.windowDays ?? 7;
-    this.handles = opts.handles ?? [];
+    const handles = opts.handles ?? [];
+    this.handleSet =
+      handles.length > 0
+        ? new Set(handles.map((h) => clean(h).replace(/^@/, '').toLowerCase()))
+        : null;
+    this.ranking = opts.ranking ?? 'popularity';
+    this.baselineWindowDays = opts.baselineWindowDays ?? this.windowDays;
+    this.minViews = opts.minViews ?? 1;
+    this.minBaselineCount = opts.minBaselineCount ?? 2;
+  }
+
+  private filterHandles(rows: TweetRow[]): TweetRow[] {
+    const set = this.handleSet;
+    if (!set) return rows;
+    return rows.filter((r) => set.has(r.author_handle.toLowerCase()));
   }
 
   async fetch(): Promise<SourceAgentResult> {
-    let rows = this.db.listTweets({ sinceIso: windowSinceIso(this.windowDays) });
-    if (this.handles.length > 0) {
-      const set = new Set(this.handles.map((h) => h.toLowerCase().replace(/^@/, '')));
-      rows = rows.filter((r) => set.has(r.author_handle.toLowerCase()));
-    }
-    const ranked = rankByPopularity(rows).slice(0, this.limit);
-    const topics: TrendingTopic[] = ranked.map((r) => {
-      const flat = r.text.replace(/\s+/g, ' ');
-      return {
-        title: flat.slice(0, 120),
-        description: flat.slice(0, 200),
-        source: `twitter/${r.author_handle}`,
-        url: r.url,
-        hypeScore: Math.min(100, r.popularity),
-        hypeReason: `${r.likes} likes, ${r.retweets} RT, ${r.views} views`,
-        rawContent: r.text,
-      };
-    });
+    const candidates = this.filterHandles(
+      this.db.listTweets({ sinceIso: windowSinceIso(this.windowDays) }),
+    );
+    const topics =
+      this.ranking === 'authorHype'
+        ? this.authorHypeTopics(candidates)
+        : this.popularityTopics(candidates);
     return { agent: this.name, topics };
+  }
+
+  private popularityTopics(rows: readonly TweetRow[]): TrendingTopic[] {
+    return rankByPopularity(rows)
+      .slice(0, this.limit)
+      .map((r) => {
+        const flat = r.text.replace(/\s+/g, ' ');
+        return {
+          title: flat.slice(0, 120),
+          description: flat.slice(0, 200),
+          source: `twitter/${r.author_handle}`,
+          url: r.url,
+          hypeScore: Math.min(100, r.popularity),
+          hypeReason: `${r.likes} likes, ${r.retweets} RT, ${r.views} views`,
+          rawContent: r.text,
+        };
+      });
+  }
+
+  private authorHypeTopics(candidates: readonly TweetRow[]): TrendingTopic[] {
+    // Baseline шире окна кандидатов — среднее по автору считается по отдельному запросу.
+    const baselineRows =
+      this.baselineWindowDays > this.windowDays
+        ? this.filterHandles(
+            this.db.listTweets({ sinceIso: windowSinceIso(this.baselineWindowDays) }),
+          )
+        : candidates;
+    return rankByAuthorHype(candidates, {
+      baselineRows,
+      minViews: this.minViews,
+      minBaselineCount: this.minBaselineCount,
+    })
+      .slice(0, this.limit)
+      .map((r) => {
+        const flat = r.text.replace(/\s+/g, ' ');
+        return {
+          title: flat.slice(0, 120),
+          description: flat.slice(0, 200),
+          source: `twitter/${r.author_handle}`,
+          url: r.url,
+          hypeScore: authorViewHypeScore(r.viewsRatio),
+          hypeReason: `views ${r.views} · avg ${Math.round(r.authorAvgViews)} · ×${r.viewsRatio.toFixed(1)}`,
+          rawContent: r.text,
+        };
+      });
   }
 }

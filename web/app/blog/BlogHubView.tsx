@@ -71,7 +71,7 @@ const HUB_ENTRIES: ReadonlyArray<{
   {
     href: '/blog/scout',
     title: 'Поиск тем',
-    hint: 'Три агента ищут горячие темы по вашему запросу: RSS, форумы, Telegram.',
+    hint: 'Источники: RSS, форумы, Telegram и X (Twitter) — горячие темы по вашему запросу.',
   },
   {
     href: '/blog/settings',

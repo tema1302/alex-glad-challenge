@@ -224,3 +224,107 @@ export function authorActivity<T extends TweetEngagement & { author_handle: stri
     .map(([handle, v]) => ({ handle, count: v.count, popularity: v.popularity }))
     .sort((a, b) => b.count - a.count || b.popularity - a.popularity);
 }
+
+/** Минимальная проекция твита для оценки просмотров автора (DB-строка или кандидат). */
+export interface TweetViewRow {
+  readonly author_handle: string;
+  readonly views: number;
+}
+
+/** Базовая статистика просмотров автора за окно baseline. */
+export interface AuthorViewBaseline {
+  readonly handle: string;
+  readonly count: number;
+  readonly totalViews: number;
+  readonly avgViews: number;
+}
+
+/** Опции отбора «хайпа»: порог просмотров, минимум baseline-постов, набор строк baseline. */
+export interface AuthorHypeOptions {
+  readonly minViews?: number; // default 1
+  readonly minBaselineCount?: number; // default 2
+  readonly baselineRows?: readonly TweetViewRow[]; // default candidates
+}
+
+/** Метрики кандидата относительно среднего по его автору. */
+export interface AuthorHypeStats {
+  readonly authorAvgViews: number;
+  readonly viewsRatio: number;
+  readonly baselineCount: number;
+}
+
+/** Нормализация handle: trim, без ведущего @, lowercase. */
+function normalizeAuthorHandle(value: string): string {
+  return value.trim().replace(/^@/, '').toLowerCase();
+}
+
+/** Просмотры — неотрицательное конечное число; мусор из внешнего источника считаем нулём. */
+function safeViews(value: number): number {
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/**
+ * Средние просмотры по авторам (handle нормализуется: trim, без @, lowercase).
+ * Строки без handle пропускаются: отнести их к конкретному автору нельзя.
+ */
+export function authorViewBaselines<T extends TweetViewRow>(
+  rows: readonly T[],
+): Map<string, AuthorViewBaseline> {
+  const acc = new Map<string, { count: number; totalViews: number }>();
+  for (const row of rows) {
+    const handle = normalizeAuthorHandle(row.author_handle);
+    if (!handle) continue;
+    const cur = acc.get(handle) ?? { count: 0, totalViews: 0 };
+    cur.count += 1;
+    cur.totalViews += safeViews(row.views);
+    acc.set(handle, cur);
+  }
+  const baselines = new Map<string, AuthorViewBaseline>();
+  for (const [handle, v] of acc) {
+    baselines.set(handle, {
+      handle,
+      count: v.count,
+      totalViews: v.totalViews,
+      avgViews: v.totalViews / v.count,
+    });
+  }
+  return baselines;
+}
+
+/**
+ * Кандидаты «выше среднего по автору»: views > avg, views >= minViews,
+ * baselineCount >= minBaselineCount, avg > 0.
+ * baselineRows по умолчанию — сами кандидаты (baseline может быть шире окна).
+ * Сортировка: ratio desc → views desc → исходный порядок (stable sort).
+ */
+export function rankByAuthorHype<T extends TweetViewRow>(
+  candidates: readonly T[],
+  opts: AuthorHypeOptions = {},
+): Array<T & AuthorHypeStats> {
+  const minViews = opts.minViews ?? 1;
+  const minBaselineCount = opts.minBaselineCount ?? 2;
+  const baselines = authorViewBaselines(opts.baselineRows ?? candidates);
+  const ranked: Array<T & AuthorHypeStats> = [];
+  for (const row of candidates) {
+    const baseline = baselines.get(normalizeAuthorHandle(row.author_handle));
+    if (!baseline || baseline.avgViews <= 0 || baseline.count < minBaselineCount) continue;
+    const views = safeViews(row.views);
+    if (views < minViews || views <= baseline.avgViews) continue;
+    ranked.push({
+      ...row,
+      authorAvgViews: baseline.avgViews,
+      viewsRatio: views / baseline.avgViews,
+      baselineCount: baseline.count,
+    });
+  }
+  return ranked.sort((a, b) => b.viewsRatio - a.viewsRatio || b.views - a.views);
+}
+
+/**
+ * Оценка хайпа 0..100: ratio 1.5 → 50, ratio >= 2 → 100.
+ * ratio <= 1 и NaN → 0; бесконечный ratio зажимается в 100.
+ */
+export function authorViewHypeScore(ratio: number): number {
+  if (Number.isNaN(ratio) || ratio <= 1) return 0;
+  return Math.max(0, Math.min(100, Math.round((ratio - 1) * 100)));
+}

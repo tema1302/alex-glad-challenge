@@ -132,7 +132,7 @@ const CAPABILITY_GROUPS: Array<{
         href: '/blog/scout',
         icon: IconRss,
         title: 'Скаут тем',
-        desc: 'Три агента прочёсывают RSS, форумы и Telegram и сводят найденное в топ лучших тем по вашему запросу.',
+        desc: 'RSS, форумы, Telegram и X (Twitter) собирают темы, оркестратор сводит их в топ по вашему запросу.',
       },
       {
         href: '/blog/news',

@@ -53,10 +53,25 @@ export async function GET(req: NextRequest): Promise<Response> {
 export async function POST(req: NextRequest): Promise<Response> {
   const denied = requireApiAuth(req);
   if (denied) return denied;
-  const body = await req.json().catch(() => ({}));
+  const body: unknown = await req.json().catch(() => ({}));
+  // action выбирается явно: без него тело не должно «примеривать» run-схему и
+  // маскировать configure-ошибку сообщением `expected "run"`.
+  const action =
+    typeof body === 'object' &&
+    body !== null &&
+    'action' in body &&
+    typeof body.action === 'string'
+      ? body.action
+      : null;
+  if (action !== 'configure' && action !== 'run') {
+    return jsonError('action: ожидается "configure" или "run"', 400);
+  }
 
-  const configure = automationConfigureSchema.safeParse(body);
-  if (configure.success) {
+  if (action === 'configure') {
+    const configure = automationConfigureSchema.safeParse(body);
+    if (!configure.success) {
+      return jsonError(configure.error.issues[0]?.message ?? 'invalid request', 400);
+    }
     try {
       await withDb(() => {
         // Архивный блог не автоматизируется: прямой API-вызов получает явную

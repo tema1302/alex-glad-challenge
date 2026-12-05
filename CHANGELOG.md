@@ -5,6 +5,61 @@
 
 ---
 
+## Scout X/Twitter и action-контракт автоматизации (2026-12-05)
+
+**Задание:** Scout не умел брать X/Twitter, а Android-запросы автоматизации
+падали в 400: DTO не отправлял `action`, сервер пытался примерить `run`-схему
+к `configure`-телу и маскировал реальную ошибку. Нужно было также честно
+описать источники Scout в документации.
+
+**Что сделано:**
+- **X/Twitter в Scout:** `POST /api/blog/scout` принимает `enableTwitter`,
+  `twitterHandles` (без `@`, `^[A-Za-z0-9_]{1,15}$`, ≤5), `twitterRefresh`
+  (default `true`), `twitterRanking` (`popularity|authorHype`, default
+  `authorHype`) и `twitterWindowDays` (default 3). Пустые handles при
+  включённом X — `400` до SSE.
+- **Live-refresh:** X-refresh — единственный сетевой шаг вне `withDb`: route
+  тянет таймлайны FxTwitter v2 `/2/profile/{handle}/statuses` (syndication —
+  fallback), затем шлёт `stage sources` и в одном `withDb` сохраняет их и
+  запускает `runSourceAgents` (сбор RSS/форумов/TG и оркестратор — внутри
+  `withDb`, pre-existing). Partial failure не роняет SSE: ошибки уходят в
+  `error` twitter-агента; SSE отдаёт `start → twitter? → sources → done/error`,
+  а `done.agents[].topics` (title/url/source, cap 10) отдаёт кандидатов для UI.
+- **Хайп:** `authorHype` — views строго выше среднего по этому блогеру за
+  окно, минимум 2 поста в baseline; 0 views хайпом не считается. Старый
+  `popularity` остаётся default core/CLI для обратной совместимости.
+- **Android automation 400:** `action` обязателен в request-DTO; route явно
+  различает `configure|run`, при отсутствии/неизвестном action — `400
+  action: ожидается "configure" или "run"`. Configure-ошибки больше не
+  маскируются run-схемой; архивный блог по-прежнему получает явный 400.
+- **Тот же класс в Android-запросах:** `BlogPipelineTransitionRequest.action`,
+  `BlogPipelineResetRequest.action`, `ChatResetRequest.reset` и
+  `JokerResetRequest.reset` объявлены без дефолта. Раньше
+  `encodeDefaults=false` не сериализовал их, и pipeline-переходы/сбросы чата и
+  Joker молча ломались; теперь поле всегда попадает в JSON.
+- **UI:** web и Android Scout — чекбокс X, поле handles, refresh;
+  «Агенты-источники» кликабельны и раскрывают кандидатов.
+- **Документация:** `docs/api-contracts.md` — секции `POST /api/blog/scout
+  (SSE)` и `POST /api/automation`; `docs/blog-studio.md` — «Источники Scout»
+  с честным разделением Scout RSS и `blogs.sources` (news-пайплайн).
+
+**Зачем:** владелец может подключить X-блогеров к поиску тем и видеть их
+кандидатов, Android перестаёт получать ложный 400 на configure, а
+документация не обещает того, чего код не делает.
+
+**Проверки:** challenge typecheck ✓; challenge test **769/769** ✓; web
+typecheck ✓; web Vitest **904/904** ✓; web build ✓; Android
+`:app:testDebugUnitTest` — **207/207** ✓; `:app:compileDebugKotlin` —
+BUILD SUCCESSFUL; `:app:assembleDebug` — BUILD SUCCESSFUL. Секретов в diff
+нет.
+
+**Риски:** FxTwitter/syndication — best-effort: 429/403 или отсутствие views
+оставляют пост без хайпа; handles задаются на прогон и не персистятся
+per-blog (follow-up); LLM-оркестратор может не выбрать хайп-кандидата в
+`topK` — кандидаты видны в «Агентах-источниках».
+
+---
+
 ## Расписание без дублей, DB-lease, force-повтор и Android-паритет (2026-12-05)
 
 **Задание:** закрыть остаток `run-2026-12-04-3`: PUT расписания внутри

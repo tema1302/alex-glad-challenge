@@ -39,11 +39,27 @@ export {
   fetchTweet,
   fetchAuthor,
   fetchAuthorTimeline,
+  fetchTwitterTimelines,
+  persistTwitterTimelines,
+  parseFxTimeline,
   extractTweetsFromJson,
   ingestTweet,
   ingestManualTweet,
 } from './twitterSource.js';
-export type { TwitterFetcher, IngestResult, ManualTweetInput, TwitterScannerOptions } from './twitterSource.js';
+export type {
+  TwitterFetcher,
+  IngestResult,
+  ManualTweetInput,
+  TwitterScannerOptions,
+  TwitterRanking,
+  TwitterTimelineOptions,
+  TwitterTimelineResult,
+  TwitterPersistStats,
+} from './twitterSource.js';
+// Math-функции хайпа/просмотров живут в tweets.ts (чистые, без I/O) — реэкспорт для
+// потребителей agents-barrel'а (web/server, CLI).
+export { authorViewBaselines, rankByAuthorHype, authorViewHypeScore } from '../tweets.js';
+export type { TweetViewRow, AuthorViewBaseline, AuthorHypeOptions, AuthorHypeStats } from '../tweets.js';
 export { writePostFromTweet, tweetToNews } from './statsPost.js';
 export type { TweetPostResult, WritePostFromTweetOptions } from './statsPost.js';
 

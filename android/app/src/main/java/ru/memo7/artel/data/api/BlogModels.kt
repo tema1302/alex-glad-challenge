@@ -405,7 +405,9 @@ data class BlogNewsEventDto(
 /* ---------- Scout (SSE) ---------- */
 
 /** POST /api/blog/scout — hours 1..168, topK 1..10, query ≤500;
- * enableTelegram по умолчанию выключен (MTProto), enableForum — включён. */
+ * enableTelegram по умолчанию выключен (MTProto), enableForum — включён.
+ * Twitter opt-in: handles без @ ([A-Za-z0-9_]{1,15}, до 5), окно 3 дня,
+ * ранжирование authorHype — просмотры поста vs среднее блогера. */
 @Serializable
 data class BlogScoutRequest(
     val hours: Int? = null,
@@ -414,6 +416,11 @@ data class BlogScoutRequest(
     val blog: String? = null,
     val enableTelegram: Boolean? = null,
     val enableForum: Boolean? = null,
+    val enableTwitter: Boolean? = null,
+    val twitterHandles: List<String>? = null,
+    val twitterRefresh: Boolean? = null,
+    val twitterRanking: String? = null,
+    val twitterWindowDays: Int? = null,
     val llm: String? = null,
 )
 
@@ -428,11 +435,20 @@ data class ScoutRankedDto(
     val url: String? = null,
 )
 
+/** Кандидат агента до ранжирования: порядок полей как в SSE done.agents[].topics. */
+@Serializable
+data class ScoutAgentTopicDto(
+    val title: String,
+    val url: String? = null,
+    val source: String = "",
+)
+
 @Serializable
 data class ScoutAgentDto(
     val agent: String,
     val count: Int = 0,
     val error: String? = null,
+    val topics: List<ScoutAgentTopicDto> = emptyList(),
 )
 
 /** Сырое SSE-событие scout: stage {step} / done {ranked,agents} / error {message}. */
@@ -473,17 +489,19 @@ data class BlogPipelineDto(
     val sandbox: Boolean = false,
 )
 
+// action обязателен: ApiFactory.json не кодирует дефолты, а сервер ждёт literal "transition".
 @Serializable
 data class BlogPipelineTransitionRequest(
-    val action: String = "transition",
+    val action: String,
     val to: String,
     val from: String? = null,
     val detail: String? = null,
 )
 
+// action обязателен: ApiFactory.json не кодирует дефолты, а сервер ждёт literal "reset".
 @Serializable
 data class BlogPipelineResetRequest(
-    val action: String = "reset",
+    val action: String,
 )
 
 /* ---------- Расписание ---------- */

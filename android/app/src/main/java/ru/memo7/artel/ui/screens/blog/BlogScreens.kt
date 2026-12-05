@@ -18,16 +18,19 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -56,6 +59,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -77,6 +83,7 @@ import ru.memo7.artel.data.api.NewsPostDto
 import ru.memo7.artel.data.api.PostListItemDto
 import ru.memo7.artel.data.api.PostTgDto
 import ru.memo7.artel.data.api.PublishedOutcomeDto
+import ru.memo7.artel.data.api.ScoutAgentDto
 import ru.memo7.artel.data.api.StyleSampleDto
 import ru.memo7.artel.data.api.blogGeneralPatchJson
 import ru.memo7.artel.di.AppContainer
@@ -100,9 +107,12 @@ private const val MAX_SOURCES_COUNT = 20
 private const val MAX_SCHEDULE_ENTRIES = 14
 private const val MAX_TRANSITION_DETAIL_LENGTH = 500
 private const val DEFAULT_POSTS_LIMIT = 20
+private const val MAX_TWITTER_HANDLES = 5
+private const val MAX_TWITTER_HANDLES_INPUT = 160
 
 private val TIME_LOCAL_REGEX = Regex("""^([01]\d|2[0-3]):[0-5]\d$""")
 private val LOCAL_DATE_REGEX = Regex("""^\d{4}-\d{2}-\d{2}$""")
+private val TWITTER_HANDLE_REGEX = Regex("""^[A-Za-z0-9_]{1,15}$""")
 private val DAY_NAMES = listOf("Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб")
 
 /** Разделы меню блога — входы из хаба. */
@@ -1205,6 +1215,38 @@ private fun NewsResultCard(
 
 /* ---------- Scout (SSE) ---------- */
 
+/** "a, @b a" → ["a","b"]: сервер ждёт handles без @; дедуп без учёта регистра,
+ *  сохраняем первое написание (в X handle регистронезависим). */
+private fun parseTwitterHandles(raw: String): List<String> {
+    val seen = mutableSetOf<String>()
+    return raw.split(',', ' ', '\n', '\t')
+        .map { it.trim().removePrefix("@").trim() }
+        .filter { it.isNotEmpty() }
+        .filter { seen.add(it.lowercase()) }
+}
+
+/** null — handles валидны; иначе текст inline-ошибки под полем. */
+private fun twitterHandlesError(handles: List<String>): String? = when {
+    handles.isEmpty() -> "Добавьте хотя бы одного блогера"
+    handles.size > MAX_TWITTER_HANDLES -> "Блогеров X — не больше $MAX_TWITTER_HANDLES"
+    else -> handles.firstOrNull { !TWITTER_HANDLE_REGEX.matches(it) }?.let {
+        "«$it»: 1–15 символов, латиница, цифры и _, без @"
+    }
+}
+
+/** raw-имя агента сервера → человекочитаемое. */
+private fun scoutAgentLabel(agent: String): String = when (agent) {
+    "rss" -> "RSS"
+    "forum" -> "Форумы"
+    "telegram" -> "Telegram"
+    "twitter" -> "X (Twitter)"
+    else -> agent
+}
+
+/** Ссылки scout (RSS/LLM/соцсети) — только абсолютные http(s); иначе кнопку не показываем. */
+private fun String?.asHttpUrlOrNull(): String? =
+    this?.trim()?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+
 @Composable
 private fun BlogScoutScreen(container: AppContainer, blog: BlogDto, onBack: () -> Unit) {
     val vm = blogViewModel(container, "scout", blog.slug)
@@ -1214,7 +1256,14 @@ private fun BlogScoutScreen(container: AppContainer, blog: BlogDto, onBack: () -
     var query by remember { mutableStateOf("") }
     var enableTelegram by remember { mutableStateOf(false) }
     var enableForum by remember { mutableStateOf(true) }
+    var enableTwitter by remember { mutableStateOf(false) }
+    var twitterHandles by remember { mutableStateOf("") }
+    var twitterRefresh by remember { mutableStateOf(true) }
+    var agentsDialog by remember { mutableStateOf<List<ScoutAgentDto>?>(null) }
     var llm by remember { mutableStateOf("cloud") }
+
+    val twitterHandleList = remember(twitterHandles) { parseTwitterHandles(twitterHandles) }
+    val twitterError = if (enableTwitter) twitterHandlesError(twitterHandleList) else null
 
     Column(Modifier.fillMaxSize()) {
         BlogHeader("Scout", blog.name, onBack)
@@ -1269,6 +1318,44 @@ private fun BlogScoutScreen(container: AppContainer, blog: BlogDto, onBack: () -
                             )
                             Switch(checked = enableForum, onCheckedChange = { enableForum = it })
                         }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "X (Twitter) — просмотры за 3 дня vs среднее блогера",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Switch(checked = enableTwitter, onCheckedChange = { enableTwitter = it })
+                        }
+                        if (enableTwitter) {
+                            OutlinedTextField(
+                                value = twitterHandles,
+                                onValueChange = { twitterHandles = it.take(MAX_TWITTER_HANDLES_INPUT) },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text("Блогеры X через запятую") },
+                                singleLine = true,
+                                isError = twitterError != null,
+                                supportingText = {
+                                    Text(
+                                        twitterError
+                                            ?: "Без @, до $MAX_TWITTER_HANDLES. Например: markrstats, FabrizioRomano",
+                                    )
+                                },
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Ascii,
+                                    imeAction = ImeAction.Done,
+                                    capitalization = KeyboardCapitalization.None,
+                                    autoCorrectEnabled = false,
+                                ),
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "Обновить из X перед прогоном",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Switch(checked = twitterRefresh, onCheckedChange = { twitterRefresh = it })
+                            }
+                        }
                         Spacer(Modifier.height(8.dp))
                         FieldLabel("Модель")
                         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -1283,6 +1370,7 @@ private fun BlogScoutScreen(container: AppContainer, blog: BlogDto, onBack: () -
                         Spacer(Modifier.height(10.dp))
                         Button(
                             onClick = {
+                                agentsDialog = null
                                 vm.runScout(
                                     hours = hours.toIntOrNull(),
                                     topK = topK.toIntOrNull(),
@@ -1290,9 +1378,12 @@ private fun BlogScoutScreen(container: AppContainer, blog: BlogDto, onBack: () -
                                     enableTelegram = enableTelegram,
                                     enableForum = enableForum,
                                     llm = llm,
+                                    enableTwitter = enableTwitter,
+                                    twitterHandles = if (enableTwitter) twitterHandleList else emptyList(),
+                                    twitterRefresh = twitterRefresh,
                                 )
                             },
-                            enabled = scout !is StreamState.Running,
+                            enabled = scout !is StreamState.Running && twitterError == null,
                             shape = ArtelShapes.pill,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -1311,7 +1402,12 @@ private fun BlogScoutScreen(container: AppContainer, blog: BlogDto, onBack: () -
                         Text(state.stage, style = MaterialTheme.typography.labelMedium)
                     }
                 }
-                is StreamState.Done -> item(key = "result") { ScoutResultCard(state.result) }
+                is StreamState.Done -> item(key = "result") {
+                    ScoutResultCard(
+                        result = state.result,
+                        onOpenAgents = { agentsDialog = state.result.agents },
+                    )
+                }
                 is StreamState.Failed -> item(key = "error") {
                     Text(
                         state.message,
@@ -1323,10 +1419,18 @@ private fun BlogScoutScreen(container: AppContainer, blog: BlogDto, onBack: () -
             }
         }
     }
+
+    agentsDialog?.let { agents ->
+        ScoutAgentsDialog(agents = agents, onDismiss = { agentsDialog = null })
+    }
 }
 
 @Composable
-private fun ScoutResultCard(result: ScoutResult, modifier: Modifier = Modifier) {
+private fun ScoutResultCard(
+    result: ScoutResult,
+    onOpenAgents: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val uriHandler = LocalUriHandler.current
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (result.ranked.isNotEmpty()) {
@@ -1355,7 +1459,7 @@ private fun ScoutResultCard(result: ScoutResult, modifier: Modifier = Modifier) 
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            item.url?.let { url ->
+                            item.url.asHttpUrlOrNull()?.let { url ->
                                 TextButton(onClick = { uriHandler.openUri(url) }) { Text("Открыть источник") }
                             }
                         }
@@ -1364,13 +1468,29 @@ private fun ScoutResultCard(result: ScoutResult, modifier: Modifier = Modifier) 
             }
         }
         if (result.agents.isNotEmpty()) {
-            BentoCard(modifier = Modifier.fillMaxWidth()) {
+            BentoCard(onClick = onOpenAgents, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Агенты-источники", style = MaterialTheme.typography.titleMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Агенты-источники",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            Icons.Rounded.ChevronRight,
+                            contentDescription = "Подробнее",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        "подробнее — темы и ошибки по каждому агенту",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     result.agents.forEach { agent ->
                         Text(
-                            agent.error?.let { "${agent.agent}: ошибка — $it" }
-                                ?: "${agent.agent}: тем найдено — ${agent.count}",
+                            agent.error?.let { "${scoutAgentLabel(agent.agent)}: ошибка — $it" }
+                                ?: "${scoutAgentLabel(agent.agent)}: кандидатов — ${agent.count}",
                             style = MaterialTheme.typography.bodyMedium,
                             color = if (agent.error != null) {
                                 MaterialTheme.colorScheme.error
@@ -1383,6 +1503,75 @@ private fun ScoutResultCard(result: ScoutResult, modifier: Modifier = Modifier) 
             }
         }
     }
+}
+
+/** Полноразмерный список тем по агентам: AlertDialog + вертикальный скролл. */
+@Composable
+private fun ScoutAgentsDialog(agents: List<ScoutAgentDto>, onDismiss: () -> Unit) {
+    val uriHandler = LocalUriHandler.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Агенты-источники") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                agents.forEach { agent ->
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                scoutAgentLabel(agent.agent),
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            PillBadge("кандидатов — ${agent.count}", MaterialTheme.colorScheme.tertiary)
+                        }
+                        agent.error?.let { error ->
+                            Text(
+                                "Ошибка: $error",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        if (agent.topics.isEmpty()) {
+                            Text(
+                                "темы не переданы",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            agent.topics.forEach { topic ->
+                                Column {
+                                    Text(topic.title, style = MaterialTheme.typography.bodyMedium)
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (topic.source.isNotBlank()) {
+                                            PillBadge(topic.source, MaterialTheme.colorScheme.secondary)
+                                        }
+                                        topic.url.asHttpUrlOrNull()?.let { url ->
+                                            TextButton(onClick = { uriHandler.openUri(url) }) { Text("Открыть") }
+                                        }
+                                    }
+                                }
+                            }
+                            if (agent.topics.size < agent.count) {
+                                Text(
+                                    "показаны первые ${agent.topics.size} из ${agent.count}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Закрыть") }
+        },
+    )
 }
 
 /* ---------- Дайджест ---------- */

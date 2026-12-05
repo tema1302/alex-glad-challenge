@@ -315,14 +315,20 @@ class ArtelRepository(private val store: CredentialsStore) {
 
     suspend fun runAutomation(blogId: Long): ApiResult<AutomationRunResponse> =
         call { api ->
-            val response = api.automationAction(AutomationRunRequest(blogId = blogId))
+            val response = api.automationAction(AutomationRunRequest(action = "run", blogId = blogId))
             requireSuccess(response, "Не удалось запустить правило")
         }.also { cachedAutomation = null }
 
     suspend fun configureAutomation(blogId: Long, enabled: Boolean, intervalMinutes: Int, autoPublish: Boolean): ApiResult<OkResponse> =
         call { api ->
             val response = api.automationConfigure(
-                AutomationConfigureRequest(blogId = blogId, enabled = enabled, intervalMinutes = intervalMinutes, autoPublish = autoPublish)
+                AutomationConfigureRequest(
+                    action = "configure",
+                    blogId = blogId,
+                    enabled = enabled,
+                    intervalMinutes = intervalMinutes,
+                    autoPublish = autoPublish,
+                )
             )
             requireSuccess(response, "Не удалось сохранить настройки")
         }.also { cachedAutomation = null }

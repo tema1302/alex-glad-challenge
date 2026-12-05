@@ -1,12 +1,12 @@
-// /blog/scout — 3 source-агента (RSS/соцсети-форумы/TG) → оркестратор (день 28, web P4b).
-// 'use client': форма (query/hours/topK/Forum/TG/llm) → SSE (start → done/error).
+// /blog/scout — source-агенты (RSS/соцсети-форумы/TG/X) → оркестратор (день 28, web P4b).
+// 'use client': форма (query/hours/topK/Forum/TG/X/llm) → SSE (start/[twitter]/sources → done/error).
 // runSourceAgents без onProgress → прогресс = индикатор «работаю». В done — финальный топ
-// оркестратора + сводка по агентам. НИКАКИХ импортов core/.
+// оркестратора + сводка по агентам с темами-кандидатами. НИКАКИХ импортов core/.
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SseBlogScoutEvent } from '../../../lib/shared/sse';
-import { intFieldError, NUMBER_FIELD_LIMITS } from '../../../lib/shared/forms';
+import { intFieldError, NUMBER_FIELD_LIMITS, TWEET_HANDLE_RE } from '../../../lib/shared/forms';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { SectionHead } from '../../components/ui/SectionHead';
@@ -24,15 +24,58 @@ interface RankedTopic {
   orchestratorReason: string;
   url: string | null;
 }
+interface AgentTopic {
+  title: string;
+  url: string | null;
+  source: string;
+}
 interface AgentSummary {
   agent: string;
   count: number;
   error: string | null;
+  topics?: AgentTopic[];
 }
 
 interface BlogOption {
   slug: string;
   name: string;
+}
+
+// X/Twitter handles: split по запятой/пробелам/переводам строк, снять один
+// ведущий '@'; дедуп без учёта регистра (в X handle регистронезависим).
+function parseTwitterHandles(raw: string): string[] {
+  const seen = new Set<string>();
+  const handles: string[] = [];
+  for (const part of raw.split(/[\s,]+/)) {
+    const handle = part.trim().replace(/^@/, '');
+    if (!handle) continue;
+    const key = handle.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    handles.push(handle);
+  }
+  return handles;
+}
+
+const AGENT_LABELS: Record<string, string> = {
+  rss: 'RSS',
+  forum: 'Форумы',
+  telegram: 'Telegram',
+  twitter: 'X (Twitter)',
+};
+const agentLabel = (agent: string): string => AGENT_LABELS[agent] ?? agent;
+
+// SSE-стадия сервера → честная подпись (sources — сбор RSS/форумов/TG + оркестратор,
+// а не «X всё ещё грузится»).
+function stageLabel(step: 'start' | 'twitter' | 'sources' | null): string {
+  switch (step) {
+    case 'twitter':
+      return 'Загружаю посты из X…';
+    case 'sources':
+      return 'Собираю RSS, форумы и Telegram…';
+    default:
+      return 'Scout работает… (RSS/соцсети/+TG параллельно → оркестратор)';
+  }
 }
 
 // Кликабельные примеры: подставляют запрос в поле, чтобы не набирать вручную.
@@ -54,12 +97,27 @@ export default function BlogScoutPage() {
   const [topK, setTopK] = useState('3');
   const hoursError = intFieldError(hours, { ...NUMBER_FIELD_LIMITS.hours, label: 'Часов' });
   const topKError = intFieldError(topK, { ...NUMBER_FIELD_LIMITS.topK, label: 'Топ (topK)' });
-  const paramsInvalid = hoursError !== null || topKError !== null;
   const [enableForum, setEnableForum] = useState(true);
   const [enableTelegram, setEnableTelegram] = useState(false);
+  const [enableTwitter, setEnableTwitter] = useState(false);
+  const [twitterHandles, setTwitterHandles] = useState('');
+  const [twitterRefresh, setTwitterRefresh] = useState(true);
+  // Парсинг и валидация на клиенте — зеркало scoutOptsSchema (TWEET_HANDLE_RE,
+  // max 5), чтобы не гонять заведомо 400-й запрос; сервер валидирует повторно.
+  const twitterHandlesList = parseTwitterHandles(twitterHandles);
+  const twitterError = ((): string | null => {
+    if (!enableTwitter) return null;
+    if (twitterHandlesList.length === 0) return 'Добавьте хотя бы одного блогера';
+    if (twitterHandlesList.length > 5) return 'Блогеров X — не больше 5';
+    const invalid = twitterHandlesList.find((h) => !TWEET_HANDLE_RE.test(h));
+    if (invalid) return `Handle «${invalid}»: 1–15 символов, латиница/цифры/_, без @`;
+    return null;
+  })();
+  const paramsInvalid = hoursError !== null || topKError !== null || twitterError !== null;
   const [llm, setLlm] = useState<Llm>('cloud');
 
   const [running, setRunning] = useState(false);
+  const [stage, setStage] = useState<'start' | 'twitter' | 'sources' | null>(null);
   const [ranked, setRanked] = useState<RankedTopic[]>([]);
   const [agents, setAgents] = useState<AgentSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -94,6 +152,7 @@ export default function BlogScoutPage() {
     setRanked([]);
     setAgents([]);
     setError(null);
+    setStage(null);
   };
 
   const run = useCallback(async () => {
@@ -106,6 +165,7 @@ export default function BlogScoutPage() {
     const handle = (ev: SseBlogScoutEvent): void => {
       switch (ev.type) {
         case 'stage':
+          setStage(ev.step);
           break;
         case 'done':
           setRanked(ev.ranked);
@@ -116,6 +176,8 @@ export default function BlogScoutPage() {
           break;
       }
     };
+
+    const handles = parseTwitterHandles(twitterHandles);
 
     try {
       const resp = await fetch('/api/blog/scout', {
@@ -128,6 +190,11 @@ export default function BlogScoutPage() {
           query: query.trim() || undefined,
           enableForum,
           enableTelegram,
+          enableTwitter,
+          ...(enableTwitter && handles.length > 0 ? { twitterHandles: handles } : {}),
+          ...(enableTwitter
+            ? { twitterRefresh, twitterRanking: 'authorHype', twitterWindowDays: 3 }
+            : {}),
           llm,
         }),
         signal: ac.signal,
@@ -170,7 +237,20 @@ export default function BlogScoutPage() {
       setRunning(false);
       abortRef.current = null;
     }
-  }, [query, hours, topK, enableForum, enableTelegram, llm, blog, paramsInvalid, running]);
+  }, [
+    query,
+    hours,
+    topK,
+    enableForum,
+    enableTelegram,
+    enableTwitter,
+    twitterHandles,
+    twitterRefresh,
+    llm,
+    blog,
+    paramsInvalid,
+    running,
+  ]);
 
   const cancel = (): void => {
     abortRef.current?.abort();
@@ -180,8 +260,8 @@ export default function BlogScoutPage() {
     <div className="space-y-6">
       <SectionHead
         code="blog · scout"
-        title="Scout: темы из RSS и соцсетей"
-        description="Этап 1 пайплайна: RSS, Mastodon, Lemmy и Sports.ru собирают темы параллельно, оркестратор выбирает финальный топ под запрос — без написания поста."
+        title="Scout: темы из RSS, соцсетей и X (Twitter)"
+        description="Этап 1 пайплайна: RSS, Mastodon, Lemmy, Sports.ru и публичные посты блогеров в X (Twitter) собирают темы параллельно, оркестратор выбирает финальный топ под запрос — без написания поста."
       />
 
       <Card label="Параметры сбора">
@@ -282,6 +362,37 @@ export default function BlogScoutPage() {
               </div>
             </div>
 
+            {/* Поле handles/refresh — выше action-row: inline-ошибка видна рядом с CTA,
+                а не под кнопками. */}
+            {enableTwitter && (
+              <div className="space-y-2 rounded-md border border-line-strong/60 p-3">
+                <Field
+                  id="scout-twitter-handles"
+                  label="Блогеры X через запятую"
+                  hint="Сравниваем просмотры постов за 3 дня со средним по этому блогеру; в список — только выше среднего"
+                  error={twitterError ?? undefined}
+                >
+                  <input
+                    className={`w-full ${INPUT_CLASS}`}
+                    type="text"
+                    placeholder="markrstats, FabrizioRomano"
+                    value={twitterHandles}
+                    onChange={(e) => setTwitterHandles(e.target.value)}
+                    disabled={running}
+                  />
+                </Field>
+                <label className="flex items-center gap-1.5 text-sm text-ink">
+                  <input
+                    type="checkbox"
+                    checked={twitterRefresh}
+                    onChange={(e) => setTwitterRefresh(e.target.checked)}
+                    disabled={running}
+                  />
+                  Обновить из X перед прогоном
+                </label>
+              </div>
+            )}
+
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex flex-wrap items-center gap-4 text-sm text-ink">
                 <label className="flex items-center gap-1.5">
@@ -301,6 +412,15 @@ export default function BlogScoutPage() {
                     disabled={running}
                   />
                   TG
+                </label>
+                <label className="flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={enableTwitter}
+                    onChange={(e) => setEnableTwitter(e.target.checked)}
+                    disabled={running}
+                  />
+                  X (Twitter)
                 </label>
               </div>
 
@@ -325,7 +445,8 @@ export default function BlogScoutPage() {
         </form>
         <p className="mt-3 text-xs leading-relaxed text-dim">
           Соцсети/форумы: Mastodon + Lemmy + Sports.ru. TG требует настроенной MTProto-сессии и по
-          умолчанию выключен; прогон ходит в RSS/соцсети + LLM.
+          умолчанию выключен; прогон ходит в RSS/соцсети + LLM. X: публичные посты блогеров, окно
+          3 дня.
         </p>
       </Card>
 
@@ -336,7 +457,7 @@ export default function BlogScoutPage() {
               className="spin inline-block h-3 w-3 rounded-full border border-line-strong border-t-accent"
               aria-hidden
             />
-            Scout работает… (RSS/соцсети/+TG параллельно → оркестратор)
+            {stageLabel(stage)}
           </div>
         </Card>
       )}
@@ -348,13 +469,52 @@ export default function BlogScoutPage() {
       )}
 
       {agents.length > 0 && (
-        <Card label={`Source-агенты (${agents.length})`}>
+        <Card label={`Агенты-источники (${agents.length})`}>
+          <p className="mb-2 text-xs text-dim">
+            Кандидаты до оркестратора; кликните агента, чтобы увидеть темы.
+          </p>
           <ul className="space-y-1 text-sm">
             {agents.map((a) => (
-              <li key={a.agent} className="flex items-center gap-2">
-                <span className="font-mono text-xs text-accent">{a.agent}</span>
-                <span className="text-dim">тем: {a.count}</span>
-                {a.error && <span className="text-xs text-err">ошибка: {a.error}</span>}
+              <li key={a.agent}>
+                <details>
+                  <summary className="flex cursor-pointer flex-wrap items-center gap-2">
+                    <span className="font-medium text-ink">{agentLabel(a.agent)}</span>
+                    <span className="text-dim">кандидатов: {a.count}</span>
+                    {a.error && <span className="text-xs text-err">ошибка: {a.error}</span>}
+                  </summary>
+                  {a.topics && a.topics.length > 0 ? (
+                    <>
+                      <ul className="mt-1 space-y-1 pl-4">
+                        {a.topics.map((t, i) => (
+                          <li key={i} className="text-xs">
+                            <span className="text-ink">{t.title}</span>{' '}
+                            <span className="text-dim">({t.source})</span>
+                            {t.url && (
+                              <>
+                                {' '}
+                                <a
+                                  href={t.url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="text-accent hover:underline"
+                                >
+                                  открыть ↗
+                                </a>
+                              </>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                      {a.topics.length < a.count && (
+                        <p className="mt-1 pl-4 text-xs text-dim">
+                          показаны первые {a.topics.length} из {a.count}
+                        </p>
+                      )}
+                    </>
+                  ) : (
+                    <p className="mt-1 pl-4 text-xs text-dim">темы не переданы</p>
+                  )}
+                </details>
               </li>
             ))}
           </ul>

@@ -9,6 +9,7 @@ import {
   styleSampleSchema,
   tgPublishSchema,
   todoAddSchema,
+  TWEET_HANDLE_RE,
 } from '../../lib/shared/forms';
 
 describe('tgPublishSchema', () => {
@@ -64,6 +65,54 @@ describe('newsOptsSchema / scoutOptsSchema', () => {
   });
 });
 
+describe('scoutOptsSchema — X/Twitter', () => {
+  it('TWEET_HANDLE_RE: 1..15 символов, латиница/цифры/_, без @', () => {
+    expect(TWEET_HANDLE_RE.test('markrstats')).toBe(true);
+    expect(TWEET_HANDLE_RE.test('a')).toBe(true);
+    expect(TWEET_HANDLE_RE.test('a'.repeat(15))).toBe(true);
+    expect(TWEET_HANDLE_RE.test('a'.repeat(16))).toBe(false);
+    expect(TWEET_HANDLE_RE.test('@markrstats')).toBe(false);
+    expect(TWEET_HANDLE_RE.test('mark.stats')).toBe(false);
+    expect(TWEET_HANDLE_RE.test('')).toBe(false);
+  });
+
+  it('enableTwitter:true + handles без @ принимаются; @-handle отклоняется', () => {
+    const ok = scoutOptsSchema.safeParse({
+      enableTwitter: true,
+      twitterHandles: ['markrstats', 'ChelseaFC'],
+      twitterRefresh: true,
+      twitterRanking: 'authorHype',
+      twitterWindowDays: 3,
+    });
+    expect(ok.success).toBe(true);
+    expect(scoutOptsSchema.safeParse({ twitterHandles: ['@markrstats'] }).success).toBe(false);
+    expect(scoutOptsSchema.safeParse({ twitterHandles: [' markrstats '] }).success).toBe(true);
+  });
+
+  it('twitterHandles: не больше 5; пустые/пробелы/точка/16 символов отклоняются', () => {
+    expect(scoutOptsSchema.safeParse({ twitterHandles: ['a', 'b', 'c', 'd', 'e'] }).success).toBe(true);
+    expect(scoutOptsSchema.safeParse({ twitterHandles: ['a', 'b', 'c', 'd', 'e', 'f'] }).success).toBe(false);
+    expect(scoutOptsSchema.safeParse({ twitterHandles: [''] }).success).toBe(false);
+    expect(scoutOptsSchema.safeParse({ twitterHandles: ['   '] }).success).toBe(false);
+    expect(scoutOptsSchema.safeParse({ twitterHandles: ['mark.stats'] }).success).toBe(false);
+    expect(scoutOptsSchema.safeParse({ twitterHandles: ['a'.repeat(16)] }).success).toBe(false);
+  });
+
+  it('twitterWindowDays: coerce, 1..30, целое', () => {
+    expect(scoutOptsSchema.safeParse({ twitterWindowDays: 0 }).success).toBe(false);
+    expect(scoutOptsSchema.safeParse({ twitterWindowDays: 31 }).success).toBe(false);
+    expect(scoutOptsSchema.safeParse({ twitterWindowDays: 3 }).success).toBe(true);
+    expect(scoutOptsSchema.parse({ twitterWindowDays: '3' }).twitterWindowDays).toBe(3);
+    expect(scoutOptsSchema.safeParse({ twitterWindowDays: 3.5 }).success).toBe(false);
+  });
+
+  it('twitterRanking: только popularity|authorHype', () => {
+    expect(scoutOptsSchema.safeParse({ twitterRanking: 'authorHype' }).success).toBe(true);
+    expect(scoutOptsSchema.safeParse({ twitterRanking: 'popularity' }).success).toBe(true);
+    expect(scoutOptsSchema.safeParse({ twitterRanking: 'views' }).success).toBe(false);
+  });
+});
+
 describe('NUMBER_FIELD_LIMITS — границы number-draft-полей зеркалят zod', () => {
   // Константа — единственный источник границ для intFieldError (тексты ошибок
   // форм); zod остаётся авторитетом. Пин не даёт константе молча разъехаться.
@@ -89,6 +138,12 @@ describe('NUMBER_FIELD_LIMITS — границы number-draft-полей зер�
     expect(scoutOptsSchema.safeParse({ topK: topK.max }).success).toBe(true);
     expect(scoutOptsSchema.safeParse({ topK: topK.min - 1 }).success).toBe(false);
     expect(scoutOptsSchema.safeParse({ topK: topK.max + 1 }).success).toBe(false);
+
+    const twitterWindowDays = NUMBER_FIELD_LIMITS.twitterWindowDays;
+    expect(scoutOptsSchema.safeParse({ twitterWindowDays: twitterWindowDays.min }).success).toBe(true);
+    expect(scoutOptsSchema.safeParse({ twitterWindowDays: twitterWindowDays.max }).success).toBe(true);
+    expect(scoutOptsSchema.safeParse({ twitterWindowDays: twitterWindowDays.min - 1 }).success).toBe(false);
+    expect(scoutOptsSchema.safeParse({ twitterWindowDays: twitterWindowDays.max + 1 }).success).toBe(false);
 
     expect(scoutOptsSchema.safeParse({ hours: NUMBER_FIELD_LIMITS.hours.max }).success).toBe(true);
   });

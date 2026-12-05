@@ -157,9 +157,19 @@ export {
   ingestTweet,
   ingestManualTweet,
   fetchAuthorTimeline,
+  fetchTwitterTimelines,
+  persistTwitterTimelines,
   TwitterScannerAgent,
 } from '@challenge/core/agents/twitterSource';
-export type { IngestResult, ManualTweetInput, TwitterFetcher } from '@challenge/core/agents/twitterSource';
+export type {
+  IngestResult,
+  ManualTweetInput,
+  TwitterFetcher,
+  TwitterScannerOptions,
+  TwitterTimelineOptions,
+  TwitterTimelineResult,
+  TwitterPersistStats,
+} from '@challenge/core/agents/twitterSource';
 export { writePostFromTweet } from '@challenge/core/agents/statsPost';
 export type { TweetPostResult } from '@challenge/core/agents/statsPost';
 export {
@@ -168,11 +178,23 @@ export {
   authorActivity,
   popularityScore,
   discussionScore,
+  authorViewBaselines,
+  rankByAuthorHype,
+  authorViewHypeScore,
   windowSinceIso,
   parseTweetUrl,
   TWEET_WINDOW_PRESETS,
 } from '@challenge/core/tweets';
-export type { Tweet, TweetAuthor, TweetMedia, AuthorActivity } from '@challenge/core/tweets';
+export type {
+  Tweet,
+  TweetAuthor,
+  TweetMedia,
+  AuthorActivity,
+  TweetViewRow,
+  AuthorViewBaseline,
+  AuthorHypeOptions,
+  AuthorHypeStats,
+} from '@challenge/core/tweets';
 // Недельное расписание (Сб/Вс): слоты в таймзоне + идемпотентный прогон.
 export {
   BlogScheduleStore,
