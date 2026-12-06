@@ -66,6 +66,13 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
   return (
     <html lang="ru" suppressHydrationWarning className={`${manrope.variable} ${plexMono.variable} ${unbounded.variable}`}>
       <body className="min-h-screen bg-bg font-sans text-ink antialiased">
+        {/* B24: skip-link — первый Tab уводит к контенту, минуя навигацию. */}
+        <a
+          href="#main-content"
+          className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-dialog focus:rounded-md focus:bg-surface focus:px-3 focus:py-2 focus:text-sm focus:text-ink focus:shadow-panel"
+        >
+          К содержимому
+        </a>
         <ThemeProvider nonce={nonce}>
           <ToastProvider>
             <div className="flex min-h-screen flex-col">
@@ -77,7 +84,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
                     <Sidebar />
                     {/* min-w-0 обязателен: иначе flex-item растягивается по min-content
                         длинного <pre>/таблицы и весь сайт получает горизонтальный скролл. */}
-                    <main className="min-w-0 flex-1 px-3 py-4 sm:px-5 sm:py-6">
+                    <main id="main-content" className="min-w-0 flex-1 px-3 py-4 sm:px-5 sm:py-6">
                       {isFullBleed ? (
                         children
                       ) : (
@@ -88,7 +95,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
                   <Footer />
                 </>
               ) : (
-                <main className="min-w-0 flex-1">{children}</main>
+                <main id="main-content" className="min-w-0 flex-1">{children}</main>
               )}
             </div>
           </ToastProvider>

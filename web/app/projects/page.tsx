@@ -137,7 +137,7 @@ export default function ProjectsPage() {
 
       <Card label="Новый проект">
         <div className="flex gap-2">
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Название проекта" className={INPUT_CLASS} />
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Название проекта" aria-label="Название проекта" className={INPUT_CLASS} />
           <Button variant="primary" onClick={createProject}>Создать</Button>
         </div>
       </Card>
@@ -146,8 +146,10 @@ export default function ProjectsPage() {
         {projects.map((p) => (
           <button
             key={p.id}
+            type="button"
+            aria-pressed={active === p.id}
             onClick={() => setActive(p.id)}
-            className={`rounded-xl border p-4 text-left transition-colors ${
+            className={`rounded-xl border p-4 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-dim ${
               active === p.id ? 'border-accent bg-surface-2' : 'border-line bg-surface hover:bg-surface-2'
             }`}
           >
@@ -161,13 +163,13 @@ export default function ProjectsPage() {
       {active != null ? (
         <Card label="Элементы">
           <div className="mb-3 flex flex-wrap gap-2">
-            <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Что сделать" className={`flex-1 ${INPUT_CLASS}`} />
-            <select value={kind} onChange={(e) => setKind(e.target.value as 'note' | 'task' | 'link')} className={INPUT_CLASS}>
+            <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Что сделать" aria-label="Что сделать" className={`flex-1 ${INPUT_CLASS}`} />
+            <select value={kind} onChange={(e) => setKind(e.target.value as 'note' | 'task' | 'link')} aria-label="Тип элемента" className={INPUT_CLASS}>
               <option value="task">задача</option>
               <option value="note">заметка</option>
               <option value="link">ссылка</option>
             </select>
-            <input type="date" value={dueAt} onChange={(e) => setDueAt(e.target.value)} className={INPUT_CLASS} />
+            <input type="date" value={dueAt} onChange={(e) => setDueAt(e.target.value)} aria-label="Дедлайн" className={INPUT_CLASS} />
             <Button variant="primary" onClick={createItem}>+</Button>
           </div>
           {items.length === 0 ? (
@@ -176,7 +178,7 @@ export default function ProjectsPage() {
             <ul className="space-y-2">
               {items.map((it) => (
                 <li key={it.id} className="flex items-center gap-3 rounded-lg border border-line bg-surface px-3 py-2">
-                  <input type="checkbox" checked={it.done} onChange={() => toggle(it)} className="h-4 w-4 accent-accent" />
+                  <input type="checkbox" checked={it.done} onChange={() => toggle(it)} aria-label={`Выполнено: ${it.title}`} className="h-4 w-4 accent-accent" />
                   <div className="min-w-0 flex-1">
                     <p className={`truncate text-sm ${it.done ? 'text-dim line-through' : 'text-ink'}`}>{it.title}</p>
                     {it.dueAt ? <p className="text-xs text-dim">до {it.dueAt.slice(0, 10)}</p> : null}

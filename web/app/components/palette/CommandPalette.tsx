@@ -23,6 +23,8 @@ export function CommandPalette({ isAdmin }: { isAdmin: boolean }) {
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
   const listId = 'command-palette-listbox';
 
   const items = useMemo(() => buildPaletteItems(isAdmin), [isAdmin]);
@@ -35,9 +37,12 @@ export function CommandPalette({ isAdmin }: { isAdmin: boolean }) {
     setOpen(false);
     setQuery('');
     setActive(0);
+    // B24: вернуть фокус туда, откуда палитру открыли.
+    returnFocusRef.current?.focus();
   }, []);
 
   const openPalette = useCallback((): void => {
+    returnFocusRef.current = document.activeElement as HTMLElement | null;
     setQuery('');
     setActive(0);
     setOpen(true);
@@ -62,7 +67,7 @@ export function CommandPalette({ isAdmin }: { isAdmin: boolean }) {
     };
   }, [openPalette]);
 
-  // Открытая палитра: фокус в поле, Esc — закрыть.
+  // Открытая палитра: фокус в поле, Esc — закрыть, Tab — внутри диалога.
   useEffect(() => {
     if (!open) return;
     inputRef.current?.focus();
@@ -70,6 +75,22 @@ export function CommandPalette({ isAdmin }: { isAdmin: boolean }) {
       if (e.key === 'Escape') {
         e.preventDefault();
         close();
+        return;
+      }
+      if (e.key === 'Tab') {
+        const nodes = dialogRef.current?.querySelectorAll<HTMLElement>(
+          'input, button, a[href], [tabindex]:not([tabindex="-1"])',
+        );
+        if (!nodes || nodes.length === 0) return;
+        const first = nodes[0]!;
+        const last = nodes[nodes.length - 1]!;
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener('keydown', onKey);
@@ -98,6 +119,7 @@ export function CommandPalette({ isAdmin }: { isAdmin: boolean }) {
       onClick={close}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label="Быстрая навигация"

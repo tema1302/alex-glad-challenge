@@ -33,21 +33,24 @@ export function BranchesPanel({ sessionId }: { sessionId: string }) {
           <li
             key={b.id}
             className={
-              'flex cursor-pointer items-center justify-between gap-2 rounded border px-2 py-1 text-sm ' +
+              'flex items-center justify-between gap-2 rounded border px-2 py-1 text-sm ' +
               (b.active
                 ? 'border-accent bg-accent/10'
                 : 'border-line hover:border-line-strong')
             }
             title={b.parentId === null ? 'корень' : `родитель: branch-${b.parentId}`}
           >
-            <span
+            <button
+              type="button"
+              aria-pressed={b.active}
+              disabled={busy || b.active}
               onClick={() => { if (!b.active && !busy) void post({ action: 'switch', id: b.id }); }}
-              className="flex-1"
+              className="flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-dim disabled:cursor-default"
             >
               <span className="font-mono text-dim">#{b.id}</span>{' '}
               {b.label}
               {b.active && <span className="ml-2 text-xs text-accent">● активна</span>}
-            </span>
+            </button>
             <span className="text-xs text-dim tabular-nums">{b.messageCount} сообщ.</span>
           </li>
         ))}
