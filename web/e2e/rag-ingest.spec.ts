@@ -6,6 +6,9 @@
 import { expect, test, type Page } from '@playwright/test';
 import { login } from './helpers';
 
+// LLM/эмбеддинги — только там, где они реально подняты.
+const SKIP = process.env.E2E_SKIP_PRODUCT === '1';
+
 const stamp = Date.now();
 const NOTE_TITLE = `e2e-заметка: тестовая заметка про виджеты ${stamp}`;
 const NOTE_TEXT = `Тестовая заметка про виджеты. Маркер-псевдослово: виджетоборг. Создана e2e и удаляется в конце прогона.`;
@@ -50,6 +53,7 @@ test.describe('База знаний /rag/ingest (админ)', () => {
   test('заметка: добавление → «Добавлено N фрагментов» → счётчик вырос → удаление возвращает', async ({
     page,
   }) => {
+    test.skip(SKIP, 'E2E_SKIP_PRODUCT=1');
     const before = await notesCount(page);
 
     await page.getByLabel('Название').fill(NOTE_TITLE);
@@ -80,6 +84,7 @@ test.describe('База знаний /rag/ingest (админ)', () => {
   test('файл .txt: setInputFiles → «Добавлено N фрагментов» → своя заметка удалена', async ({
     page,
   }) => {
+    test.skip(SKIP, 'E2E_SKIP_PRODUCT=1');
     const before = await notesCount(page);
 
     await page.getByRole('tab', { name: 'Файл' }).click();

@@ -4,6 +4,9 @@
 import { expect, test } from '@playwright/test';
 import { login } from './helpers';
 
+// LLM/эмбеддинги — только там, где они реально подняты.
+const SKIP = process.env.E2E_SKIP_PRODUCT === '1';
+
 test.describe('Дайджест (админ)', () => {
   test.use({ storageState: undefined });
   test.setTimeout(180_000); // реальный LLM
@@ -18,6 +21,7 @@ test.describe('Дайджест (админ)', () => {
   });
 
   test('сборка → preview-textarea с текстом от LLM; счётчик /4096 виден', async ({ page }) => {
+    test.skip(SKIP, 'E2E_SKIP_PRODUCT=1');
     const textarea = page.getByPlaceholder('Текст дайджеста…');
     await page.getByRole('button', { name: 'Собрать дайджест' }).click();
     // LLM отвечает 30–120 с — ждём появления textarea с непустым текстом.
@@ -27,6 +31,7 @@ test.describe('Дайджест (админ)', () => {
   });
 
   test('«Отправить в TG» → confirm; «Отмена» закрывает — БЕЗ отправки', async ({ page }) => {
+    test.skip(SKIP, 'E2E_SKIP_PRODUCT=1');
     const textarea = page.getByPlaceholder('Текст дайджеста…');
     await page.getByRole('button', { name: 'Собрать дайджест' }).click();
     await expect(textarea).toBeVisible({ timeout: 175_000 });

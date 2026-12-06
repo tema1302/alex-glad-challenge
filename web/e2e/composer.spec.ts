@@ -47,7 +47,9 @@ test.describe('TG-компоузер (админ)', () => {
     // Литеральные уголки рядом с разметкой: превью (tgVisibleText) обязано
     // сохранить «5 < 10 > 3» как видимый текст, а не вырезать «< 10 >» как тег.
     await textarea.fill('<b>e2e</b> confirm: 5 < 10 > 3');
-    await page.getByRole('button', { name: /^Опубликовать$/ }).click();
+    const publish = page.getByRole('button', { name: /^Опубликовать$/ });
+    await expect(publish).toBeEnabled();
+    await publish.click();
 
     const dialog = page.getByRole('dialog');
     await expect(dialog).toContainText('Отправить в канал?');

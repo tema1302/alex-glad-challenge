@@ -74,6 +74,8 @@ jobs:
       WEB_ADMIN_PASSWORD: ${{ secrets.E2E_ADMIN_PASSWORD || 'test-password' }}
       WEB_AUTH_SECRET: ${{ secrets.E2E_AUTH_SECRET || 'test-secret-ci' }}
       E2E_ADMIN_PASSWORD: ${{ secrets.E2E_ADMIN_PASSWORD || 'test-password' }}
+      # Ночной CI без локальной LLM/эмбеддингов: LLM-сценарии пропускаются.
+      E2E_SKIP_PRODUCT: '1'
     steps:
       - uses: actions/checkout@v4
 
