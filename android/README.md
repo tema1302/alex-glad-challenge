@@ -101,23 +101,28 @@ cd android
 ./gradlew :app:compileDebugKotlin
 ```
 
-The debug APK lands in `app/build/outputs/apk/debug/app-debug.apk` (~17 МБ). Install and run:
-
-```bash
+The debug APK lands in `app/build/outputs/apk/debug/app-debug.apk` (~17 МБ). Install and run:```bash
 adb install app/build/outputs/apk/debug/app-debug.apk
 ```
 
-`versionCode`/`versionName` вычисляются из git (`rev-list --count HEAD`), поэтому
-каждый новый коммит даёт новую версию. Debug-сборки подписываются единым
-`keystore/debug.jks` (см. `keystore/README.md`): APK с сервера и Windows
+`versionCode`/`versionName` вычисляются из git (commit-time epoch + high-water
+`.version-code`, `versionName = 1.1.<rev-list count>`), поэтому версия не
+уменьшается даже при сборке из ветки позади `main`. Debug-сборки подписываются
+единым `keystore/debug.jks` (см. `keystore/README.md`): APK с сервера и Windows
 обновляют друг друга. Если на телефоне осталась сборка со старой debug-подписью,
 её нужно один раз удалить перед установкой.
+
+Release-подпись задаётся вне репозитория: `ARTEL_RELEASE_STORE_FILE`,
+`ARTEL_RELEASE_STORE_PASSWORD`, `ARTEL_RELEASE_KEY_ALIAS`,
+`ARTEL_RELEASE_KEY_PASSWORD` (gradle properties или env). Без них
+`assembleRelease` собирается debug-ключом — такой APK нельзя доставлять
+пользователям (B8).
 
 In the app, enter the workspace server address — just as you would type a site URL in a browser — and the workspace password, then tap «Войти» (see below).
 
 ## Сервер и вход
 
-- **Адрес сервера.** Пользователь вводит адрес рабочей области прямо в приложении — так же, как вводит адрес сайта в браузере (например, `https://artel.example.com` или `http://192.168.1.50:3000`). Адрес без схемы дополняется `http://` до дефолтного. Успешно подключённый адрес запоминается на устройстве и подставляется при следующем входе; после logout или истечения сессии поле предзаполнено последним успешным адресом, и его можно изменить в любой момент. В APK ничего не зашивается — приложение универсально: подходит для любой рабочей области с этим API.
+- **Адрес сервера.** Пользователь вводит адрес рабочей области прямо в приложении — так же, как вводит адрес сайта в браузере (например, `https://artel.example.com`). Адрес без схемы дополняется `https://`; `http://` разрешён только для локального dev-сервера (`localhost`, `127.0.0.1`, `10.0.2.2`). Успешно подключённый адрес запоминается на устройстве и подставляется при следующем входе; после logout или истечения сессии поле предзаполнено последним успешным адресом, и его можно изменить в любой момент. В APK ничего не зашивается — приложение универсально: подходит для любой рабочей области с этим API.
 - **Вход по паролю.** Второе поле — пароль рабочего пространства: `POST /api/mobile/login` возвращает session-токен, приложение проверяет подключение `GET /api/mobile/bootstrap` и сохраняет токен в DataStore. Неверный пароль — «Неверный пароль»; пароль на устройстве не хранится. Токен живёт 7 дней; 401 от любого API-запроса означает «Сессия истекла. Войдите заново.» и возвращает на экран входа с предзаполненным адресом.
 - **Доступность сервера.** Телефон должен достучаться до сервера напрямую: в той же Wi-Fi/LAN-сети (адрес вида `http://192.168.x.x:3000`) или через VPN вроде Tailscale. Эмулятору доступен `http://10.0.2.2:3000` (host-машина). Cleartext-HTTP разрешён только в debug-сборках; для продакшена используйте HTTPS за reverse-proxy.
 - **«Сервер не отвечает — проверьте адрес и сеть»** (техническая форма: «Сервер недоступен: failed to connect … after 15000ms» из OkHttp; приложение переводит её через `ConnectRules.describeConnectFailure`). Ошибка TCP-подключения (`connectTimeout` в `ApiFactory`), она возникает **до** отправки HTTP-запроса — до проверки пароля дело не доходит, пароль ни при чём. Чеклист по порядку:

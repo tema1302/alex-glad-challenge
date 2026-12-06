@@ -29,6 +29,20 @@ val appVersionCode = maxOf(gitCommitEpoch?.coerceAtMost(2_100_000_000L)?.toInt()
 runCatching { versionMarkFile.writeText(appVersionCode.toString()) }
 val appVersionName = gitBuildNumber?.let { "1.1.$it" } ?: "1.1.0"
 
+// B8/B18: release-подпись — только приватный ключ вне репозитория. Debug.jks
+// остаётся для dev; без ключа release собирается debug-подписью (CI-smoke), но
+// доставлять такой APK нельзя. Ключ задаётся gradle-property или env.
+fun secret(name: String): String? =
+    (project.findProperty(name) as String?)?.takeIf { it.isNotBlank() } ?: System.getenv(name)?.takeIf { it.isNotBlank() }
+
+val releaseStoreFile = secret("ARTEL_RELEASE_STORE_FILE")
+val releaseStorePassword = secret("ARTEL_RELEASE_STORE_PASSWORD")
+val releaseKeyAlias = secret("ARTEL_RELEASE_KEY_ALIAS")
+val releaseKeyPassword = secret("ARTEL_RELEASE_KEY_PASSWORD")
+val hasReleaseSigning =
+    releaseStoreFile != null && releaseStorePassword != null &&
+        releaseKeyAlias != null && releaseKeyPassword != null
+
 android {
     namespace = "ru.memo7.artel"
     compileSdk = 36
@@ -50,6 +64,14 @@ android {
             keyAlias = "androiddebugkey"
             keyPassword = "android"
         }
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseStoreFile!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
@@ -57,8 +79,16 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
         release {
-            isMinifyEnabled = false
+            // B18: R8 + shrinkResources; при наличии ключа — приватная подпись (B8).
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                logger.warn("ARTEL_RELEASE_* не заданы: release подписан debug-ключом и НЕ годен для доставки")
+                signingConfigs.getByName("debug")
+            }
         }
     }
 
@@ -76,8 +106,8 @@ android {
     }
 
     lint {
-        checkReleaseBuilds = false
-        abortOnError = false
+        checkReleaseBuilds = true
+        abortOnError = true
     }
 }
 
@@ -102,7 +132,6 @@ dependencies {
     implementation(libs.retrofit)
     implementation(libs.retrofit.kotlinx.serialization)
     implementation(libs.okhttp)
-    implementation(libs.okhttp.logging)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
 
