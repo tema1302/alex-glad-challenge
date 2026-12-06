@@ -234,10 +234,8 @@ export type { FaqMatch, SupportTicketRow } from '@challenge/core/supportCenter';
 // Product: ИИ-помощник (контекст).
 export { renderAssistantContext, buildAssistantMessages } from '@challenge/core/assistant';
 export type { AssistantSnapshot } from '@challenge/core/assistant';
-// Product: env-конфиги (Google Calendar / мобильный токен) — наружу только значения,
-// не секреты; потребители маскируют.
-export { getGoogleCalendarConfig, getMobileApiToken } from '@challenge/core/env';
-export type { GoogleCalendarConfig } from '@challenge/core/env';
+// Product: env-конфиги больше не реэкспортируются из chokepoint (B28) —
+// потребители берут их из lib/server/env.ts.
 // Course: база знаний по лекциям курса (I2N Challenge): уроки, таймкодс-секции,
 // курированные выдержки. Импорт — CLI course-import.
 export { CourseDb } from '@challenge/core/courseDb';

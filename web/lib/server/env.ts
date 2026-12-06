@@ -16,8 +16,11 @@ import {
   getTgBotConfig,
   getTgApkDeliveryConfig,
   getTgBotRuntimeConfig,
-  getGoogleCalendarConfig,
+  getGoogleCalendarConfig as readGoogleCalendarConfig,
 } from '@challenge/core/env';
+import type { GoogleCalendarConfig } from '@challenge/core/env';
+
+export type { GoogleCalendarConfig } from '@challenge/core/env';
 
 loadEnvUpward();
 
@@ -150,9 +153,14 @@ export function isMcpAuthConfigured(): boolean {
 // (оттуда её же видит middleware — поэтому НЕ здесь). Наружу только Boolean.
 export { isAdminAuthConfigured } from '../auth';
 
+/** Google Calendar OAuth: единый chokepoint env (B28). */
+export function getGoogleCalendarConfig(): GoogleCalendarConfig | null {
+  return readGoogleCalendarConfig();
+}
+
 /** Google Calendar OAuth: наружу только configured-флаг (значения секретов никогда). */
 export function getGoogleCalendarStatus(): { configured: boolean } {
-  return { configured: getGoogleCalendarConfig() !== null };
+  return { configured: readGoogleCalendarConfig() !== null };
 }
 
 /** Планировщик автоматизации (web/instrumentation.ts, AUTOMATION_ENABLED=1):
