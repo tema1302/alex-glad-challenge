@@ -76,6 +76,7 @@ jobs:
       E2E_ADMIN_PASSWORD: ${{ secrets.E2E_ADMIN_PASSWORD || 'test-password' }}
       # Ночной CI без локальной LLM/эмбеддингов: LLM-сценарии пропускаются.
       E2E_SKIP_PRODUCT: '1'
+      E2E_PROD: '1'
     steps:
       - uses: actions/checkout@v4
 
@@ -89,6 +90,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       - run: pnpm --filter web exec playwright install --with-deps chromium
+
+      - name: web build (для production e2e-сервера)
+        run: pnpm --filter web build
 
       - name: e2e (mocked LLM/Telegram)
         run: pnpm --filter web test:e2e
