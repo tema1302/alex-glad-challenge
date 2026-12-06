@@ -7,13 +7,19 @@ import { MediumBot, buildKakbyMessages, weightedDistractors } from './bot.js';
 import { BotAutomationCommands } from './botAutomation.js';
 import type { BlogRow } from '../db.js';
 import { GamificationDb, EVENT_POINTS } from '../gamification.js';
-import { OutboxQueue, UserCommandQueue, ConcurrencyLimiter } from './botQueue.js';
+import {
+  OutboxQueue,
+  UserCommandQueue,
+  ConcurrencyLimiter,
+  CooldownLimiter,
+} from './botQueue.js';
 import type { OutboundMessage } from './botQueue.js';
 import type { TgCallbackQuery, TgUpdate } from './botApi.js';
 import type { ImprovGame } from './botImprov.js';
 import type { AuthorEntry } from './botNames.js';
 
 const CHAT = '-1001736860345';
+const CHAT2 = '-1009999999999';
 
 const DIRECTORY: AuthorEntry[] = [
   {
@@ -76,6 +82,9 @@ function makeBot(
     /** Лаг FTS: max msg_id в tg_messages и курсор индекса. */
     maxMessageId?: number;
     ftsCursor?: number;
+    /** Лимит команд/мин для не-owner (по умолчанию 1000 — тесты не упираются). */
+    cooldownMax?: number;
+    allowChats?: string[];
   } = {},
 ): BotHarness {
   const sent: OutboundMessage[] = [];
@@ -129,10 +138,11 @@ function makeBot(
     },
     queue,
     commandQueue: new UserCommandQueue(),
+    cooldown: new CooldownLimiter(opts.cooldownMax ?? 1000),
     kakbyLimiter: new ConcurrencyLimiter(3),
     directory: { get: () => opts.directory ?? DIRECTORY },
     cfg: {
-      allowChats: new Set([CHAT]),
+      allowChats: new Set(opts.allowChats ?? [CHAT]),
       ownerChatId: opts.ownerChatId ?? null,
       pollTimeoutSec: 5,
       botToken: 'токен',
@@ -388,6 +398,53 @@ test('FC-06 /off: кнопки said:/g: после выключения не р�
   await h.bot.handleUpdate(saidCallback('said:nope'));
   assert.equal(h.answered.at(-1), 'Бот выключен.');
   assert.equal(h.sent.length, 0);
+});
+
+test('FC-07: лимит 3 команды/мин, четвёртая получает честную причину', async () => {
+  const h = makeBot({ cooldownMax: 3 });
+  try {
+    for (let i = 1; i <= 3; i++) {
+      await h.bot.handleUpdate(messageUpdate(800 + i, undefined, '/уровень', 42));
+    }
+    assert.equal(h.sent.length, 3, 'первые три команды прошли');
+    await h.bot.handleUpdate(messageUpdate(804, undefined, '/уровень', 42));
+    assert.equal(h.sent.length, 4);
+    assert.match(h.sent.at(-1)!.text, /Не больше трёх команд в минуту/);
+  } finally {
+    h.bot.cancelTimers();
+  }
+});
+
+test('FC-07 /off гасит активные раунды во всех allow-list чатах', async () => {
+  const h = makeBot({ allowChats: [CHAT, CHAT2] });
+  const round = (): Record<string, unknown> => ({
+    seq: 1,
+    chatId: CHAT,
+    correctFromId: '100',
+    options: [],
+    attempts: new Set<string>(),
+    quoteText: 'цитата',
+    quoteDate: '2024-01-01T00:00:00.000Z',
+    quoteReactions: 3,
+    endsAt: Date.now() + 10_000,
+    timer: stubTimer(),
+    finished: false,
+  });
+  try {
+    (h.bot as unknown as { rounds: Map<string, unknown> }).rounds.set(CHAT, round());
+    (h.bot as unknown as { rounds: Map<string, unknown> }).rounds.set(CHAT2, round());
+    await (h.bot as unknown as { cmdSetEnabled(e: boolean, c: unknown): Promise<void> }).cmdSetEnabled(
+      false,
+      ctx(),
+    );
+    assert.equal((h.bot as unknown as { rounds: Map<string, unknown> }).rounds.size, 0);
+    assert.ok(
+      h.sent.some((m) => m.chatId === CHAT2 && m.text.includes('Раунд прерван')),
+      'соседний чат тоже получил стоп',
+    );
+  } finally {
+    h.bot.cancelTimers();
+  }
 });
 
 test('взаимоисключение: раунд «изобрази» блокирует /игра и наоборот', async () => {

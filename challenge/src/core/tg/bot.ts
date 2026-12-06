@@ -24,7 +24,14 @@ import { resolveAuthor, resolveGreedyName, collectAliasCandidates } from './botN
 import type { AuthorEntry, ResolveResult } from './botNames.js';
 import { extractInvocation, BOT_COMMAND_DESCRIPTIONS } from './botCommands.js';
 import type { ParsedCommand } from './botCommands.js';
-import { OutboxQueue, SendError, UserCommandQueue, ConcurrencyLimiter, errText } from './botQueue.js';
+import {
+  OutboxQueue,
+  SendError,
+  UserCommandQueue,
+  ConcurrencyLimiter,
+  CooldownLimiter,
+  errText,
+} from './botQueue.js';
 import type { OutboundMessage, InlineKeyboard } from './botQueue.js';
 import { ImprovGame, looksLikeReal } from './botImprov.js';
 import {
@@ -68,7 +75,7 @@ const FTS_CATCHUP_MS = 60_000;
 const RESOLVE_TTL_MS = 60_000;
 const SAID_PAGE_TTL_MS = 10 * 60_000;
 const KAKBY_SESSION_TTL_MS = 10 * 60_000;
-const SPAM_HINT = 'Слишком много команд подряд — отдохни немного.';
+const SPAM_HINT = 'Слишком много команд одновременно — подожди, я догоню.';
 const START_INTRO = [
   '🎭 О, здравствуйте! Я — Медиум, дух-память чата «Факты в чате».',
   '',
@@ -212,6 +219,7 @@ export async function runTgBot(opts: RunTgBotOpts = {}): Promise<void> {
     fts,
     queue,
     commandQueue: new UserCommandQueue(),
+    cooldown: new CooldownLimiter(3),
     kakbyLimiter: new ConcurrencyLimiter(3),
     directory: new AuthorDirectory(store),
     cfg,
@@ -304,6 +312,8 @@ interface MediumDeps {
   fts: FtsHolder;
   queue: OutboxQueue;
   commandQueue: UserCommandQueue;
+  /** Лимит 3 команды/мин для не-owner. */
+  cooldown: CooldownLimiter;
   kakbyLimiter: ConcurrencyLimiter;
   directory: AuthorDirectory;
   cfg: NonNullable<ReturnType<typeof getTgBotRuntimeConfig>>;
@@ -564,6 +574,17 @@ export class MediumBot {
     if (isOwner) {
       await run();
       return;
+    }
+    // 3 команды/мин на человека: переполнение очереди — не та причина, о
+    // которой стоит молчать или врать «спам».
+    if (cmd) {
+      const cd = this.d.cooldown.check(userId, Date.now());
+      if (!cd.allowed) {
+        if (cd.hint) {
+          await this.reply(chatId, 'Не больше трёх команд в минуту. Подожди немного.', msg.message_id);
+        }
+        return;
+      }
     }
     const accepted = this.d.commandQueue.submit(userId, run);
     if (accepted) {
@@ -1523,14 +1544,17 @@ export class MediumBot {
     this.d.session.enabled = enabled;
     this.d.store.setState('enabled', enabled ? '1' : '0');
     if (!enabled) {
-      // рубильник гасит активный раунд ЛЮБОЙ игры в этом чате (и /игра, и /изобрази)
-      const round = this.rounds.get(ctx.chatId);
-      if (round && !round.finished) {
-        clearTimeout(round.timer);
-        this.rounds.delete(ctx.chatId);
-        await this.send({ chatId: ctx.chatId, text: '🛑 Раунд прерван владельцем' });
+      // Рубильник глобальный: гасим активные раунды ЛЮБОЙ игры во всех
+      // allow-list чатах, иначе /изобрази в соседнем чате продолжает жить.
+      for (const chatId of this.d.cfg.allowChats) {
+        const round = this.rounds.get(chatId);
+        if (round && !round.finished) {
+          clearTimeout(round.timer);
+          this.rounds.delete(chatId);
+          await this.send({ chatId, text: '🛑 Раунд прерван владельцем' });
+        }
+        this.improv.cancelActive(chatId);
       }
-      this.improv.cancelActive(ctx.chatId);
       // Кнопки не переживают рубильник: иначе said:/res: продолжают отдавать
       // данные и запускать игры после /off.
       this.pending.clear();
