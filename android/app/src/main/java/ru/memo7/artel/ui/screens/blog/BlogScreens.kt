@@ -557,6 +557,17 @@ private fun BlogPostsScreen(container: AppContainer, blog: BlogDto, onBack: () -
                 items(list, key = { it.id }) { post ->
                     PostRowCard(post, onClick = { openPostId = post.id })
                 }
+                if (list.size >= DEFAULT_POSTS_LIMIT) {
+                    item {
+                        Button(
+                            onClick = { vm.showMorePosts() },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = ArtelShapes.pill,
+                        ) {
+                            Text("Показать ещё")
+                        }
+                    }
+                }
             }
         }
     }

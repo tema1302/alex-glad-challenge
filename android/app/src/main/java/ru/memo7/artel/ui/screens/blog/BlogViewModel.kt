@@ -228,7 +228,10 @@ class BlogViewModel(
         }
     }
 
+    private var postsLimit = 20
+
     fun loadPosts(limit: Int = 20) {
+        postsLimit = limit
         _posts.value = UiState.Loading
         viewModelScope.launch {
             _posts.value = when (val result = repository.blogPosts(limit, blogSlug)) {
@@ -236,6 +239,11 @@ class BlogViewModel(
                 is ApiResult.Failure -> UiState.Error(result.error.message ?: "Не удалось загрузить посты")
             }
         }
+    }
+
+    /** B35: «показать ещё» — тот же endpoint с большим limit. */
+    fun showMorePosts() {
+        loadPosts(postsLimit + 20)
     }
 
     fun loadPost(id: Long) {

@@ -160,7 +160,7 @@ private fun TgTopContent(state: TgUiState, vm: TgViewModel) {
             value = section.chatKey,
             onValueChange = vm::setTopChatKey,
             modifier = Modifier.fillMaxWidth(),
-            label = { Text("chatKey (обязательно)") },
+            label = { Text("Чат: @username, ссылка или ID") },
             singleLine = true,
         )
         Spacer(Modifier.height(8.dp))
@@ -169,7 +169,7 @@ private fun TgTopContent(state: TgUiState, vm: TgViewModel) {
                 value = section.topicId,
                 onValueChange = vm::setTopTopicId,
                 modifier = Modifier.weight(1f),
-                label = { Text("topicId (необяз.)") },
+                label = { Text("Тема (ID, необязательно)") },
                 singleLine = true,
             )
             Spacer(Modifier.weight(0.2f))
@@ -280,7 +280,7 @@ private fun TgCollectContent(state: TgUiState, vm: TgViewModel) {
             value = section.chatRef,
             onValueChange = vm::setCollectChatRef,
             modifier = Modifier.fillMaxWidth(),
-            label = { Text("chatRef (ссылка или ключ чата)") },
+            label = { Text("Чат: ссылка, @username или ID") },
             singleLine = true,
             enabled = !section.running,
         )
@@ -290,7 +290,7 @@ private fun TgCollectContent(state: TgUiState, vm: TgViewModel) {
                 value = section.topicId,
                 onValueChange = vm::setCollectTopicId,
                 modifier = Modifier.weight(1f),
-                label = { Text("topicId (необяз.)") },
+                label = { Text("Тема (ID, необязательно)") },
                 singleLine = true,
                 enabled = !section.running,
             )
@@ -299,7 +299,7 @@ private fun TgCollectContent(state: TgUiState, vm: TgViewModel) {
                 value = section.limit,
                 onValueChange = vm::setCollectLimit,
                 modifier = Modifier.weight(1f),
-                label = { Text("limit (1..5000)") },
+                label = { Text("Сколько сообщений (1–5000)") },
                 singleLine = true,
                 enabled = !section.running,
             )
@@ -421,7 +421,7 @@ private fun TgPublishContent(state: TgUiState, vm: TgViewModel) {
             FilterChip(
                 selected = section.parseMode == "HTML",
                 onClick = { vm.setPublishParseMode("HTML") },
-                label = { Text("HTML") },
+                label = { Text("С разметкой") },
             )
             FilterChip(
                 selected = section.parseMode == "none",
