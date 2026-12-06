@@ -92,10 +92,13 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
                       )}
                     </main>
                   </div>
-                  <Footer />
+                  <Footer isAdmin />
                 </>
               ) : (
-                <main id="main-content" className="min-w-0 flex-1">{children}</main>
+                <>
+                  <main id="main-content" className="min-w-0 flex-1">{children}</main>
+                  <Footer />
+                </>
               )}
             </div>
           </ToastProvider>
