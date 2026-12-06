@@ -85,10 +85,18 @@ export const branchActionSchema = z.object({
 export type BranchActionInput = z.infer<typeof branchActionSchema>;
 
 // POST /api/chat/[sessionId]/profile
+// B3: имя профиля — имя файла; режем path traversal на границе (core проверяет ещё раз).
+const profileNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(64)
+  .regex(/^[\p{L}\p{N}_-]+$/u, 'Имя профиля: только буквы, цифры, "_" и "-" (до 64 символов)');
+
 export const profileActionSchema = z.object({
   action: z.enum(['use', 'edit', 'new', 'copy', 'delete', 'reset', 'note']),
-  name: z.string().trim().min(1).max(100).optional(),
-  base: z.string().trim().min(1).max(100).optional(),
+  name: profileNameSchema.optional(),
+  base: profileNameSchema.optional(),
   instruction: z.string().trim().min(1).max(2000).optional(),
   text: z.string().trim().min(1).max(2000).optional(),
   llm: z.enum(['local', 'cloud']).optional(),
