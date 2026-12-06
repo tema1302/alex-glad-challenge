@@ -106,6 +106,11 @@ export function handleInboundEvent(
   const title = event.title.trim();
   if (!title) throw new RangeError('title must be non-empty');
   const body = event.body?.trim() ?? '';
+  // B10: домен не доверяет границе — href храним только как путь или http(s).
+  const hrefRaw = event.href?.trim() ?? '';
+  if (hrefRaw && !/^https?:\/\//i.test(hrefRaw) && !(hrefRaw.startsWith('/') && !hrefRaw.startsWith('//'))) {
+    throw new RangeError('href must be an internal path or http(s) URL');
+  }
 
   if (hook.target === 'notification') {
     if (!deps.notifications) throw new Error('notifications dependency is required');
@@ -113,7 +118,7 @@ export function handleInboundEvent(
       type: 'system',
       title: `${hook.name}: ${title}`,
       body,
-      href: event.href ?? null,
+      href: hrefRaw || null,
     });
   }
   if (hook.target === 'todo') {

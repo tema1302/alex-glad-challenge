@@ -10,6 +10,7 @@ import {
   tgPublishSchema,
   todoAddSchema,
   TWEET_HANDLE_RE,
+  inboundEventSchema,
 } from '../../lib/shared/forms';
 
 describe('tgPublishSchema', () => {
@@ -215,8 +216,20 @@ describe('chatSendSchema', () => {
   });
 });
 
-describe('styleSampleSchema', () => {
-  it('границы текста 1..4000 и blog 1..100', () => {
+describe('inboundEventSchema href (B10)', () => {
+  it('пропускает внутренний путь и http(s)', () => {
+    expect(inboundEventSchema.safeParse({ title: 'x', href: '/blog' }).success).toBe(true);
+    expect(inboundEventSchema.safeParse({ title: 'x', href: 'https://example.com/a' }).success).toBe(true);
+  });
+
+  it('отклоняет javascript:, data: и protocol-relative', () => {
+    for (const href of ['javascript:alert(1)', 'data:text/html,x', '//evil.example', 'vbscript:x']) {
+      expect(inboundEventSchema.safeParse({ title: 'x', href }).success).toBe(false);
+    }
+  });
+});
+
+describe('styleSampleSchema', () => {  it('границы текста 1..4000 и blog 1..100', () => {
     expect(styleSampleSchema.safeParse({ text: '' }).success).toBe(false);
     expect(styleSampleSchema.safeParse({ text: 'т'.repeat(4000) }).success).toBe(true);
     expect(styleSampleSchema.safeParse({ text: 'т'.repeat(4001) }).success).toBe(false);

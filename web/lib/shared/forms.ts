@@ -836,7 +836,16 @@ export type InboundHookCreateInput = z.infer<typeof inboundHookCreateSchema>;
 export const inboundEventSchema = z.object({
   title: z.string().trim().min(1, 'title обязателен').max(200),
   body: z.string().trim().max(2000).optional(),
-  href: z.string().trim().max(500).optional(),
+  // B10: в href только внутренний путь или http(s); `javascript:`/`data:` — 400.
+  href: z
+    .string()
+    .trim()
+    .max(500)
+    .refine(
+      (v) => v === '' || (/^https?:\/\//i.test(v) || (v.startsWith('/') && !v.startsWith('//'))),
+      'href должен быть внутренним путём или http(s)-ссылкой',
+    )
+    .optional(),
 });
 export type InboundEventInput = z.infer<typeof inboundEventSchema>;
 
