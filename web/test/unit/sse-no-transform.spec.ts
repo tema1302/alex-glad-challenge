@@ -10,7 +10,6 @@ import { describe, expect, it } from 'vitest';
 
 const WEB_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const APP_DIR = join(WEB_ROOT, 'app');
-const SSE_MARKER = 'text/event-stream';
 const NO_TRANSFORM = 'no-transform';
 
 /** Все route.ts под app/ — рекурсивно, без симлинков. */
@@ -24,10 +23,14 @@ function listRouteFiles(dir: string): string[] {
   return files;
 }
 
+const STATIC_SSE_MARKER = 'text/event-stream';
+const SHARED_SSE_MARKER = 'createSseStream';
 const routeFiles = listRouteFiles(APP_DIR);
-const sseRoutes = routeFiles.filter((file) =>
-  readFileSync(file, 'utf8').includes(SSE_MARKER),
-);
+const sseRoutes = routeFiles.filter((file) => {
+  const src = readFileSync(file, 'utf8');
+  return src.includes(SHARED_SSE_MARKER) || src.includes(STATIC_SSE_MARKER);
+});
+const SHARED_SSE_HELPER = join(WEB_ROOT, 'lib/server/sse.ts');
 
 describe('SSE routes: Cache-Control no-transform', () => {
   it('сканирование находит потоковые route.ts', () => {
@@ -35,8 +38,14 @@ describe('SSE routes: Cache-Control no-transform', () => {
   });
 
   it('каждый SSE-route ставит no-transform (иначе Next сожмёт и забуферизует поток)', () => {
+    const sharedNoTransform = readFileSync(SHARED_SSE_HELPER, 'utf8').includes(NO_TRANSFORM);
     const offenders = sseRoutes
-      .filter((file) => !readFileSync(file, 'utf8').includes(NO_TRANSFORM))
+      .filter((file) => {
+        const src = readFileSync(file, 'utf8');
+        // B13: route на общем helper'е наследует заголовки из lib/server/sse.ts.
+        if (src.includes(SHARED_SSE_MARKER)) return !sharedNoTransform;
+        return !src.includes(NO_TRANSFORM);
+      })
       .map((file) => relative(WEB_ROOT, file));
     expect(
       offenders,
