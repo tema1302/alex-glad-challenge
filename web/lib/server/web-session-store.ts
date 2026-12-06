@@ -451,17 +451,6 @@ export class WebSessionStore {
   }
 }
 
-// Создаёт дефолтную сессию /chat, если в store ещё ничего нет. Возвращает её id.
-// Фильтр 's-' — joker-сессии (префикс 'j-') не становятся дефолтной chat-сессией.
-export function ensureDefaultSession(): Promise<string> {
-  return withDb(() => {
-    const s = getWebSessionStore();
-    const list = s.listSessions('s-');
-    if (list.length > 0) return list[0].id;
-    return s.createSession();
-  });
-}
-
 // Single-session модель /joker: одна joker-сессия на инсталляцию (префикс 'j-'). Найти
 // последнюю актуальную — иначе создать с JOKER_SYSTEM. system передан параметром, чтобы
 // store не зависел от persona-модуля (store ← persona без циклы).

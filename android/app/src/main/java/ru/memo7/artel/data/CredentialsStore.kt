@@ -122,14 +122,6 @@ class CredentialsStore(
         }
     }
 
-    /** Истёкшая сессия: удаляем только токен, адрес сервера остаётся подставленным. */
-    suspend fun clearToken() {
-        editSafely { prefs ->
-            prefs.remove(Keys.token)
-            prefs[Keys.sessionExpired] = true
-        }
-    }
-
     /**
      * Удаляет токен, только если он всё ещё тот, с которым упал запрос.
      * Поздний 401 от старого in-flight запроса не должен стирать свежую сессию.
