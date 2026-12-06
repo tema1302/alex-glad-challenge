@@ -429,7 +429,7 @@ export class ImprovGame {
       ];
       for (const v of round.variants) {
         if (v.authorUserId === null) continue;
-        const self = v.authorUserId === round.author.fromId ? ' — изобразил сам себя' : '';
+        const self = v.authorUserId === round.author.fromId ? ' — автопародия' : '';
         // «Пародия» вместо 🎭: 🎭 — маркер выдумки духа, а не подписи человека.
         lines.push(`Пародия · вариант ${v.idx} — ${v.authorName}${self}`);
       }
@@ -533,15 +533,15 @@ function announceText(round: ImprovRound, now: number, minWindowMs: number): str
   const n = round.entries.size;
   const startingNow = n >= IMPROV_MAX_ENTRIES && now - round.collectStartsAt < minWindowMs;
   return [
-    `🎭 Изобрази ${round.author.name}${theme}`,
-    'Реплаем на это сообщение спародируй его манеру. Одна запись на человека, можно перезаписать; в дело пойдут первые 3.',
+    `🎭 Изобрази: ${round.author.name}${theme}`,
+    `Реплаем на это сообщение спародируй манеру ${round.author.name}. Одна запись на человека, можно перезаписать; в дело пойдут первые ${IMPROV_MAX_ENTRIES}.`,
     '⏱ 3 минуты — потом угадываем, где настоящая цитата.',
-    `✍️ Принято: ${n}/${IMPROV_MAX_ENTRIES}${startingNow ? ' — стартую…' : ''}`,
+    `✍️ Принято: ${n} из ${IMPROV_MAX_ENTRIES}${startingNow ? ' — стартую…' : ''}`,
   ].join('\n');
 }
 
 function variantsPostText(authorName: string, variants: ImprovVariant[]): string {
-  const header = `Изобрази ${authorName}: голосование!`;
+  const header = `Изобрази: ${authorName} — голосование!`;
   const frame = `Один из ${variants.length} вариантов — настоящая цитата ${authorName}. Голосуй, где не врём 😏`;
   // Дат в бюллетене нет ни у кого: дата у одного варианта выдала бы настоящую.
   return [

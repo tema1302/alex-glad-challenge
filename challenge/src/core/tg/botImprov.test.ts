@@ -214,11 +214,11 @@ test('старт: анонс с именем/правилами/⏱/счётчи
   const h = makeHarness();
   await startRound(h, 'парковка');
   const a = announce();
-  assert.match(a.text, /^🎭 Изобрази Sevens ABSOLute — «парковка»\n/);
-  assert.ok(a.text.includes('Реплаем на это сообщение спародируй его манеру'));
+  assert.match(a.text, /^🎭 Изобрази: Sevens ABSOLute — «парковка»\n/);
+  assert.ok(a.text.includes('Реплаем на это сообщение спародируй манеру'));
   assert.ok(a.text.includes('Одна запись на человека, можно перезаписать; в дело пойдут первые 3.'));
   assert.ok(a.text.includes('⏱ 3 минуты — потом угадываем, где настоящая цитата.'));
-  assert.ok(a.text.endsWith('✍️ Принято: 0/3'));
+  assert.ok(a.text.endsWith('✍️ Принято: 0 из 3'));
   assert.equal(a.replyTo, 5);
   assert.ok(a.text.length <= 3900, 'анонс одним куском');
   const id = h.nextMsgId - 1;
@@ -231,7 +231,7 @@ test('старт: анонс с именем/правилами/⏱/счётчи
 test('старт без темы: анонс без «— «тема»»', async () => {
   const h = makeHarness();
   await startRound(h);
-  assert.match(announce().text, /^🎭 Изобрази Sevens ABSOLute\n/);
+  assert.match(announce().text, /^🎭 Изобрази: Sevens ABSOLute\n/);
 });
 
 test('дроп анонса очередью → тихая отмена, слот свободен', async () => {
@@ -243,13 +243,13 @@ test('дроп анонса очередью → тихая отмена, сло
   assert.ok(h.logs.length > 0, 'дроп залогирован');
 });
 
-test('приём записи: deleteMessage сразу, счётчик 1/3, отказных постов нет', async () => {
+test('приём записи: deleteMessage сразу, счётчик 1 из 3, отказных постов нет', async () => {
   const h = makeHarness();
   await startRound(h);
   await h.game.handleEntry(ev(1001, 'u1', 'Юзер Один', 'Совсем другая пародия про футбол и чай'));
   assert.deepEqual(h.deleted, [1001]);
   assert.equal(h.edits.length, 1);
-  assert.ok(h.edits[0].text.includes('✍️ Принято: 1/3'));
+  assert.ok(h.edits[0].text.includes('✍️ Принято: 1 из 3'));
   assert.equal(h.edits[0].msgId, h.announceMsgId, 'правка именно анонса');
   assert.equal(h.sent.length, 1, 'без ack на первую запись');
 });
@@ -284,7 +284,7 @@ test('отказ: длиннее 300 знаков — реплай, запись
   assert.equal(h.sent[1].replyTo, h.announceMsgId, 'отказ — реплай на анонс');
   await h.game.handleEntry(ev(1002, 'u1', 'Юзер', 'Короткая нормальная пародия про чай'));
   assert.deepEqual(h.deleted, [1002], 'после отказа запись принимается');
-  assert.ok(h.edits[0].text.includes('1/3'));
+  assert.ok(h.edits[0].text.includes('1 из 3'));
 });
 
 test('отказ: копипаст настоящей (равенство/подстрока) — ДО deleteMessage', async () => {
@@ -337,7 +337,7 @@ test('отказ: дубль уже принятой записи у друго�
   await h.game.handleEntry(ev(1002, 'u2', 'Два', text.toUpperCase()));
   assert.deepEqual(h.deleted, [1001], 'принята только первая');
   assert.equal(h.sent[1].text, 'Такое уже сдают, перезапиши 🙂');
-  assert.ok(h.edits[0].text.includes('1/3'));
+  assert.ok(h.edits[0].text.includes('1 из 3'));
 });
 
 test('перезапись: замена, счётчик не растёт, ack «Перезаписал 🙂»', async () => {
@@ -347,7 +347,7 @@ test('перезапись: замена, счётчик не растёт, ack 
   await h.game.handleEntry(ev(1002, 'u1', 'Один', 'Вторая попытка, заточенная заново'));
   assert.deepEqual(h.deleted, [1001, 1002]);
   assert.equal(h.sent[1].text, 'Перезаписал 🙂');
-  assert.ok(h.edits[0].text.includes('1/3'), 'счётчик по уникальным юзерам');
+  assert.ok(h.edits[0].text.includes('1 из 3'), 'счётчик по уникальным юзерам');
   await h.game.handleEntry(ev(1003, 'u2', 'Два', 'Пародия второго участника про чай'));
   internals(h.game).closeCollect(CHAT);
   const lines = variantLines();
@@ -401,7 +401,7 @@ test('запись после закрытия набора → молча', asy
   assert.equal(h.sent.length, sentBefore, 'и не отвечает');
 });
 
-test('3/3 после минимального окна → набор закрывается сразу', async () => {
+test('3 из 3 после минимального окна → набор закрывается сразу', async () => {
   const h = makeHarness();
   await startRound(h);
   await fillEntries(h, [
@@ -419,7 +419,7 @@ test('3/3 после минимального окна → набор закры
   assert.equal(h.game.hasActiveRound(CHAT)?.endsAt, 12_000 + 30, 'голосование 90 с (в тесте 30 мс)');
 });
 
-test('3/3 раньше окна → «стартую…», четвёртая запись мимо, закрытие по таймеру окна', async () => {
+test('3 из 3 раньше окна → «стартую…», четвёртая запись мимо, закрытие по таймеру окна', async () => {
   const h = makeHarness({ minWindowMs: 60 });
   await startRound(h);
   await fillEntries(
@@ -431,7 +431,7 @@ test('3/3 раньше окна → «стартую…», четвёртая з
     ],
     0,
   );
-  assert.ok(h.edits.at(-1)?.text.includes('✍️ Принято: 3/3 — стартую…'));
+  assert.ok(h.edits.at(-1)?.text.includes('✍️ Принято: 3 из 3 — стартую…'));
   assert.equal(votePost(), undefined, 'закрытия сразу нет');
   assert.equal(h.game.isCollectAnnounce(CHAT, h.announceMsgId), true, 'фаза ещё collect');
   const deletesBefore = h.deleted.length;
@@ -676,7 +676,7 @@ test('ревил: изображаемый, пародировавший сам 
     ['u2', 'Два', 'Пародия вторая про самовар'],
   ]);
   await internals(h.game).reveal(CHAT);
-  assert.match(h.sent.at(-1)!.text, /Пародия · вариант \d+ — Севенс — изобразил сам себя/);
+  assert.match(h.sent.at(-1)!.text, /Пародия · вариант \d+ — Севенс — автопародия/);
 });
 
 test('ревил без голосов за пародии: шаржа нет, очков нет', async () => {
@@ -755,7 +755,7 @@ test('межраундовый кулдаун (включён опцией) бл
   assert.equal(h.sent.length, 3, 'анонс при кулдауне не уходит');
   h.clock.now += 61_000;
   await startRound(h);
-  assert.match(h.sent.at(-1)!.text, /^🎭 Изобрази Sevens ABSOLute/);
+  assert.match(h.sent.at(-1)!.text, /^🎭 Изобрази: Sevens ABSOLute/);
 });
 
 test('collect→vote→reveal по реальным таймерам; падающий send не даёт unhandled', async () => {

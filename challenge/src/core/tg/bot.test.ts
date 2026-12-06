@@ -523,7 +523,7 @@ test('reply-ветка: реплай на анонс «Изобрази» ста
     const announce = h.announceId();
     await h.bot.handleUpdate(messageUpdate(500, announce));
     assert.deepEqual(h.deleted, [500], 'запись принята и скрыта');
-    assert.ok(h.edits.some((e) => e.text.includes('✍️ Принято: 1/3')), 'счётчик отредактирован');
+    assert.ok(h.edits.some((e) => e.text.includes('✍️ Принято: 1 из 3')), 'счётчик отредактирован');
     await h.bot.handleUpdate(messageUpdate(501, announce + 5));
     assert.deepEqual(h.deleted, [500], 'реплай на чужую карточку бота — молча');
   } finally {
@@ -546,7 +546,7 @@ test('общий счёт: очки /игра видны в ревиле «из�
     await h.bot.handleUpdate(messageUpdate(501, announce, 'Пародия первая, но не настоящая', 43));
     await h.bot.handleUpdate(messageUpdate(502, announce, 'Пародия вторая, тоже не настоящая', 44));
     assert.ok(
-      h.edits.some((e) => e.text.includes('✍️ Принято: 3/3')),
+      h.edits.some((e) => e.text.includes('✍️ Принято: 3 из 3')),
       'все три записи приняты (минимальное окно держит набор открытым)',
     );
     // окно 45 с нарочно коротким не делаем — закрываем набор вручную (как таймер)
@@ -850,7 +850,7 @@ test('/сказал: >5 результатов → кнопка «Ещё», ко
   assert.doesNotMatch(first.text, /Цитата номер 2\b/);
   const btn = first.markup?.inline_keyboard[0]?.[0];
   assert.ok(btn, 'кнопка «Ещё» есть');
-  assert.match(btn.text, /Ещё 2 ▸ \(осталось 2\)/);
+  assert.match(btn.text, /Ещё 2 ▸/);
   const token = btn.callback_data.replace('said:', '');
 
   await h.bot.handleUpdate(saidCallback(`said:${token}`));

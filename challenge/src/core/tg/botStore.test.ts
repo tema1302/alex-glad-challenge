@@ -16,6 +16,7 @@ import {
   formatGameQuestion,
   truncate,
   formatDate,
+  daysWord,
 } from './bot.js';
 import { buildFtsQuery } from './botFtsQuery.js';
 
@@ -243,6 +244,15 @@ test('BotStore: randomAuthorGameQuote (40–400/реакции/no-http/avoid) и
   } finally {
     s.close();
   }
+});
+
+test('daysWord: 1 день / 2 дня / 5 дней', () => {
+  assert.equal(daysWord(1), 'день');
+  assert.equal(daysWord(2), 'дня');
+  assert.equal(daysWord(5), 'дней');
+  assert.equal(daysWord(11), 'дней');
+  assert.equal(daysWord(21), 'день');
+  assert.equal(daysWord(22), 'дня');
 });
 
 test('FtsStore: единый нормализатор — падежи, ё, короткие токены, счёт', () => {

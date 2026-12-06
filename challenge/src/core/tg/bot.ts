@@ -668,7 +668,7 @@ export class MediumBot {
     await this.reply(
       ctx.chatId,
       `🏆 Уровень ${s.level} · ${s.xp} XP (до уровня ${s.level + 1} — ${s.nextLevelXp} XP, прогресс ${pct}%).\n` +
-        `🔥 Серия: ${s.streak} дн. (рекорд: ${s.bestStreak} дн.)`,
+        `🔥 Серия: ${s.streak} ${daysWord(s.streak)} (рекорд: ${s.bestStreak} ${daysWord(s.bestStreak)})`,
       ctx.replyTo,
     );
   }
@@ -918,7 +918,7 @@ export class MediumBot {
       });
       markup = {
         inline_keyboard: [
-          [{ text: `Ещё ${Math.min(5, remaining)} ▸ (осталось ${remaining})`, callback_data: `said:${token}` }],
+          [{ text: `Ещё ${Math.min(5, remaining)} ▸`, callback_data: `said:${token}` }],
         ],
       };
     }
@@ -1847,6 +1847,15 @@ function stripSpiritMarker(text: string): string {
   const nl = text.indexOf('\n');
   const first = nl < 0 ? text : text.slice(0, nl);
   return first.trimStart().startsWith('🎭') ? (nl < 0 ? '' : text.slice(nl + 1).trim()) : text;
+}
+
+/** 1 день / 2 дня / 5 дней — для серии и рекорда. */
+export function daysWord(n: number): string {
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 === 1 && mod100 !== 11) return 'день';
+  if (mod10 >= 2 && mod10 <= 4 && !(mod100 >= 12 && mod100 <= 14)) return 'дня';
+  return 'дней';
 }
 
 export function truncate(s: string, max: number): string {
