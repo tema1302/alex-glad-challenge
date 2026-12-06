@@ -784,12 +784,13 @@ Project values:
   `message_id`. Креденшалы — только из `.env` или окружения; токен/chat_id не
   попадают в логи, diff и коммиты. Пропуск доставки — только по явной команде
   владельца (`TG_DELIVER_SKIP=1`).
-- **Версия APK меняется на каждом коммите.** `versionCode` и `versionName`
-  выводятся из git (`versionCode = rev-list --count HEAD`,
-  `versionName = 1.1.<count>`) в `android/app/build.gradle.kts`; не
-  фиксируйте их вручную. Debug-сборки подписываются единым
-  `android/keystore/debug.jks` (не секрет, только debug), чтобы APK с сервера
-  и Windows обновляли друг друга без `INSTALL_FAILED_UPDATE_INCOMPATIBLE`.
+- **Версия APK не уменьшается.** `versionCode` = commit-time HEAD (epoch seconds)
+  с high-water mark в `android/.version-code` (max с сохранённым значением), поэтому
+  сборка из ветки позади `main` не даёт `INSTALL_FAILED_VERSION_DOWNGRADE`;
+  `versionName = 1.1.<rev-list count>`; не фиксируйте их вручную. Debug-сборки
+  подписываются единым `android/keystore/debug.jks` (не секрет, только debug), чтобы
+  APK с сервера и Windows обновляли друг друга без
+  `INSTALL_FAILED_UPDATE_INCOMPATIBLE`.
 - Не коммитьте `.env`, `.data/`, `web/.next/`, `swarm-report/`, `.shots/`.
 - Не делайте commit/push, если пользователь явно не попросил. Вход в loop
   (`loop-run`/синоним или существующий milestone) — явная просьба о commit в

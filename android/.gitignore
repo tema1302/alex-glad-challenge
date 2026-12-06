@@ -6,3 +6,5 @@ local.properties
 .DS_Store
 captures/
 .kotlin/
+# high-water mark versionCode (B1): генерируется сборкой, не коммитится
+.version-code

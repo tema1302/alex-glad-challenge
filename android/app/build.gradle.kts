@@ -5,9 +5,10 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
-// Версия APK выводится из git: каждый новый коммит в main (и, значит, каждый
-// пуш) даёт больший versionCode и новую versionName. Без git — безопасный
-// fallback на старую версию, чтобы сборка не падала в Android Studio/offline.
+// Версия APK выводится из git и никогда не уменьшается. versionCode — commit-time
+// HEAD (epoch seconds) как база, но не ниже сохранённого high-water mark в
+// android/.version-code: сборка из ветки позади main не даёт downgrade при
+// установке поверх уже доставленного APK (B1). Без git — safe fallback.
 fun gitOutput(vararg args: String): String? = runCatching {
     val process = ProcessBuilder(listOf("git") + args)
         .directory(rootProject.projectDir)
@@ -18,7 +19,14 @@ fun gitOutput(vararg args: String): String? = runCatching {
 }.getOrNull()
 
 val gitBuildNumber = gitOutput("rev-list", "--count", "HEAD")?.toIntOrNull()
-val appVersionCode = gitBuildNumber?.coerceAtLeast(1) ?: 3
+val gitCommitEpoch = gitOutput("log", "-1", "--format=%ct")?.toLongOrNull()
+val versionMarkFile = rootProject.file(".version-code")
+val versionMark = runCatching {
+    versionMarkFile.takeIf { it.isFile }?.readText()?.trim()?.toIntOrNull()
+}.getOrNull() ?: 0
+// versionCode должен помещаться в int (Android max 2_100_000_000).
+val appVersionCode = maxOf(gitCommitEpoch?.coerceAtMost(2_100_000_000L)?.toInt() ?: 3, versionMark)
+runCatching { versionMarkFile.writeText(appVersionCode.toString()) }
 val appVersionName = gitBuildNumber?.let { "1.1.$it" } ?: "1.1.0"
 
 android {
