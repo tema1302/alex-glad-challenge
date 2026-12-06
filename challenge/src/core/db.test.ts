@@ -248,3 +248,22 @@ test('db: agent prompts — upsert, clear, count и persist', () => {
     safeRm(dir);
   }
 });
+
+test('listBlogsWithStats: агрегаты совпадают с blogStats (B20)', () => {
+  const { dir, file } = tmpDb();
+  const db = new BlogDb(file);
+  db.createBlog({ slug: 'pulse-test', name: 'Pulse' });
+  const rows = db.listBlogsWithStats();
+  assert.ok(rows.length > 0);
+  for (const row of rows) {
+    const stats = db.blogStats(row.id);
+    assert.equal(row.posts, stats.posts);
+    assert.equal(row.news, stats.news);
+    assert.equal(row.styleSamples, stats.styleSamples);
+    assert.equal(row.postsLast7Days, stats.postsLast7Days);
+    assert.equal(row.lastPostAt, stats.lastPostAt);
+    assert.equal(typeof row.agentPromptsCount, 'number');
+  }
+  db.close();
+  safeRm(dir);
+});

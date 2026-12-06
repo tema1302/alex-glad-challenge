@@ -137,6 +137,17 @@ class OutboxDb {
     return (row as unknown as OutboxRow) ?? null;
   }
 
+  /** B20: какие посты вообще имеют запись в outbox — один запрос вместо N. */
+  postedAmong(blogPostIds: readonly number[]): Set<number> {
+    const ids = [...new Set(blogPostIds)];
+    if (ids.length === 0) return new Set();
+    const placeholders = ids.map(() => '?').join(',');
+    const rows = this.db
+      .prepare(`SELECT DISTINCT blog_post_id FROM tg_outbox WHERE blog_post_id IN (${placeholders})`)
+      .all(...ids) as Array<{ blog_post_id: number }>;
+    return new Set(rows.map((r) => Number(r.blog_post_id)));
+  }
+
   private findClaim(dedupeKey: string): {
     status: 'sending' | 'ok' | 'error';
     message_id: number | null;

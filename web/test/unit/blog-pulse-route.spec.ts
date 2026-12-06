@@ -10,6 +10,7 @@ const MOBILE_TOKEN = 'test-mobile-token';
 
 const mocks = vi.hoisted(() => ({
   listBlogs: vi.fn(),
+  listBlogsWithStats: vi.fn(),
   blogStats: vi.fn(),
   agentPromptsCount: vi.fn(),
   listProfiles: vi.fn(),
@@ -18,6 +19,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../../lib/server/db', () => ({
   getBlogDb: vi.fn(() => ({
     listBlogs: mocks.listBlogs,
+    listBlogsWithStats: mocks.listBlogsWithStats,
     blogStats: mocks.blogStats,
     agentPromptsCount: mocks.agentPromptsCount,
   })),
@@ -78,6 +80,13 @@ beforeEach(() => {
     lastPostAt: id === 1 ? '2026-11-09T00:00:00Z' : null,
   }));
   mocks.agentPromptsCount.mockReset().mockReturnValue(1);
+  mocks.listBlogsWithStats.mockReset().mockImplementation(() =>
+    (mocks.listBlogs() as Array<{ id: number }>).map((blog) => ({
+      ...blog,
+      ...mocks.blogStats(blog.id),
+      agentPromptsCount: mocks.agentPromptsCount(blog.id),
+    })),
+  );
   mocks.listProfiles.mockReset().mockReturnValue(['default']);
 });
 

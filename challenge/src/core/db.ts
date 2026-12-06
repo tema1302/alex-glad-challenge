@@ -380,6 +380,47 @@ export class BlogDb {
     return rows.map((blog) => ({ ...blog, ...this.blogStats(blog.id) }));
   }
 
+  /**
+   * B20: пульс без N+1 — один SELECT с агрегатами по каждому блогу.
+   * Возвращает блог + BlogStats + число кастомных промптов.
+   */
+  listBlogsWithStats(): Array<BlogRow & BlogStats & { agentPromptsCount: number }> {
+    const rows = this.db
+      .prepare(
+        `SELECT b.*,
+           (SELECT COUNT(*) FROM posts p WHERE p.blog_id = b.id) AS stat_posts,
+           (SELECT COUNT(*) FROM news n WHERE n.blog_id = b.id) AS stat_news,
+           (SELECT COUNT(*) FROM style_samples s WHERE s.blog_id = b.id) AS stat_style,
+           (SELECT COUNT(*) FROM posts p
+             WHERE p.blog_id = b.id AND p.created_at >= datetime('now', '-7 days')) AS stat_posts_7d,
+           (SELECT MAX(p.created_at) FROM posts p WHERE p.blog_id = b.id) AS stat_last_post,
+           (SELECT COUNT(*) FROM blog_agent_prompts a
+             WHERE a.blog_id = b.id AND TRIM(a.prompt) <> '') +
+           (CASE WHEN TRIM(COALESCE(b.system_prompt, '')) <> '' THEN 1 ELSE 0 END) AS agent_prompts
+         FROM blogs b
+         ORDER BY b.id`,
+      )
+      .all() as unknown as Array<
+      BlogRow & {
+        stat_posts: number;
+        stat_news: number;
+        stat_style: number;
+        stat_posts_7d: number;
+        stat_last_post: string | null;
+        agent_prompts: number;
+      }
+    >;
+    return rows.map((r) => ({
+      ...r,
+      posts: Number(r.stat_posts),
+      news: Number(r.stat_news),
+      styleSamples: Number(r.stat_style),
+      postsLast7Days: Number(r.stat_posts_7d),
+      lastPostAt: r.stat_last_post,
+      agentPromptsCount: Number(r.agent_prompts),
+    }));
+  }
+
   // --- blog_agent_prompts ---
   listAgentPrompts(blogId: number): BlogAgentPromptRow[] {
     return this.db

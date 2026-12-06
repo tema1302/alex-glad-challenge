@@ -123,12 +123,11 @@ export async function readBlogPulse(): Promise<BlogPulseData> {
     const db = getBlogDb();
     const names = new ProfileManager(dataPath('profiles')).list();
     const blogs = db
-      .listBlogs()
+      .listBlogsWithStats()
       .filter((blog) => blog.archived_at === null)
       .map((blog) => {
         const hasProfile = Boolean(blog.profile && names.includes(blog.profile));
         const sourcesCount = blogSources(blog).length;
-        const stats = db.blogStats(blog.id);
         return {
           id: blog.id,
           slug: blog.slug,
@@ -136,9 +135,15 @@ export async function readBlogPulse(): Promise<BlogPulseData> {
           hasProfile,
           sourcesCount,
           readyForNews: hasProfile && sourcesCount > 0,
-          counts: stats,
-          lastPostAt: stats.lastPostAt,
-          agentPromptsCount: db.agentPromptsCount(blog.id),
+          counts: {
+            posts: blog.posts,
+            news: blog.news,
+            styleSamples: blog.styleSamples,
+            postsLast7Days: blog.postsLast7Days,
+            lastPostAt: blog.lastPostAt,
+          },
+          lastPostAt: blog.lastPostAt,
+          agentPromptsCount: blog.agentPromptsCount,
         };
       });
     return {
@@ -179,8 +184,10 @@ export async function readHubAttention(): Promise<HubAttentionData> {
   return withDb(() => {
     const db = getBlogDb();
     const outbox = getOutboxDb();
-    const draftsCount = db.recentPosts(50).reduce(
-      (sum, post) => sum + (outbox.latestForPost(post.id) === null ? 1 : 0),
+    const recent = db.recentPosts(50);
+    const posted = outbox.postedAmong(recent.map((post) => post.id));
+    const draftsCount = recent.reduce(
+      (sum, post) => sum + (posted.has(post.id) ? 0 : 1),
       0,
     );
     const [last] = outbox.recent(1);

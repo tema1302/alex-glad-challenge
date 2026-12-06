@@ -307,7 +307,7 @@ describe('ветки (branching)', () => {
 
   it('B19: индекс web_messages(session_id,id) существует и используется', () => {
     const { store, dir } = makeStore();
-    store.createSession({ idPrefix: 's-', strategy: 'full', system: '' });
+    store.createSession({ idPrefix: 's', strategy: 'full', system: '' });
     store.close();
     const db = new DatabaseSync(join(dir, 'test.sqlite'));
     const indexes = db

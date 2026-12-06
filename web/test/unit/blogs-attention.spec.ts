@@ -7,6 +7,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   recentPosts: vi.fn(),
+  postedAmong: vi.fn(),
   latestForPost: vi.fn(),
   recent: vi.fn(),
 }));
@@ -20,6 +21,7 @@ vi.mock('../../lib/server/db', () => ({
 
 vi.mock('../../lib/server/outbox', () => ({
   getOutboxDb: vi.fn(() => ({
+    postedAmong: mocks.postedAmong,
     latestForPost: mocks.latestForPost,
     recent: mocks.recent,
   })),
@@ -49,6 +51,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   mocks.recentPosts.mockReset();
+  mocks.postedAmong.mockReset().mockReturnValue(new Set<number>());
   mocks.latestForPost.mockReset();
   mocks.recent.mockReset();
 });
@@ -56,7 +59,7 @@ beforeEach(() => {
 describe('readHubAttention', () => {
   it('черновики: посты без записи outbox; опубликованные не считаются', async () => {
     mocks.recentPosts.mockReturnValue([{ id: 1 }, { id: 2 }, { id: 3 }]);
-    mocks.latestForPost.mockImplementation((id: number) => (id === 2 ? { id: 9, blog_post_id: 2 } : null));
+    mocks.postedAmong.mockReturnValue(new Set([2]));
     mocks.recent.mockReturnValue([]);
 
     const data = await readHubAttention();
