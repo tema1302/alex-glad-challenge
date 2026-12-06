@@ -6,6 +6,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
+import { lookup } from 'node:dns/promises';
 import path from 'node:path';
 
 export type WebhookEvent =
@@ -66,6 +67,55 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
 CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_hook ON webhook_deliveries(webhook_id);
 `;
 
+function stripBrackets(host: string): string {
+  return host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+}
+
+function parseIPv4(host: string): [number, number, number, number] | null {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return null;
+  const parts = m.slice(1).map(Number);
+  if (parts.some((p) => p > 255)) return null;
+  return parts as [number, number, number, number];
+}
+
+/** B4: loopback/private/link-local/multicast/reserved — не публичные адреса. */
+export function isPrivateIp(raw: string): boolean {
+  const ip = stripBrackets(raw).toLowerCase();
+  const v4 = parseIPv4(ip);
+  if (v4) {
+    const [a, b] = v4;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true; // link-local + cloud metadata
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    if (a >= 224) return true; // multicast / reserved / broadcast
+    return false;
+  }
+  if (ip === '::' || ip === '::1') return true;
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(ip);
+  if (mapped) return isPrivateIp(mapped[1]);
+  if (/^f[cd][0-9a-f]{2}:/.test(ip)) return true; // fc00::/7 unique-local
+  if (/^fe[89ab][0-9a-f]:/.test(ip)) return true; // fe80::/10 link-local
+  return false;
+}
+
+/** B4: hostname, который нельзя резолвить наружу. */
+export function isBlockedHost(raw: string): boolean {
+  const host = stripBrackets(raw.trim().toLowerCase()).replace(/\.$/, '');
+  if (!host) return true;
+  if (isPrivateIp(host)) return true;
+  return (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.local') ||
+    host.endsWith('.home.arpa') ||
+    host === 'metadata.google.internal'
+  );
+}
+
 export function validateWebhookUrl(raw: string): string {
   let url: URL;
   try {
@@ -77,9 +127,8 @@ export function validateWebhookUrl(raw: string): string {
     throw new RangeError('url must be http(s)');
   }
   if (url.username || url.password) throw new RangeError('url must not contain credentials');
-  const host = url.hostname;
-  if (host === '169.254.169.254' || host === '0.0.0.0' || host === '::1') {
-    throw new RangeError('url host is not allowed');
+  if (isBlockedHost(url.hostname)) {
+    throw new RangeError('url host is not allowed (private/loopback/link-local)');
   }
   return url.toString();
 }
@@ -166,6 +215,13 @@ export class WebhookDb {
 export interface WebhookDeliveryOptions {
   readonly fetchFn?: typeof fetch;
   readonly timeoutMs?: number;
+  /** B4: DNS-резолвер для повторной проверки адреса перед fetch (тесты — без сети). */
+  readonly resolveHost?: (host: string) => Promise<string[]>;
+}
+
+async function resolveAddresses(host: string): Promise<string[]> {
+  const addrs = await lookup(host, { all: true, verbatim: true });
+  return addrs.map((a) => a.address);
 }
 
 /** Доставляет событие всем включённым webhook'ам, подписанным на него. */
@@ -176,6 +232,7 @@ export async function deliverEvent(
   opts: WebhookDeliveryOptions = {},
 ): Promise<number> {
   const fetchFn = opts.fetchFn ?? fetch;
+  const resolveHost = opts.resolveHost ?? resolveAddresses;
   const timeoutMs = opts.timeoutMs ?? 5_000;
   const body = JSON.stringify({ event, payload, sentAt: new Date().toISOString() });
   let delivered = 0;
@@ -186,6 +243,16 @@ export async function deliverEvent(
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (hook.secret) headers['x-artel-signature'] = signPayload(hook.secret, body);
     try {
+      // B4: URL мог быть вставлен в БД в обход create(); проверяем схему и адрес
+      // заново, включая DNS-резолв (защита от DNS-rebinding на публичное имя).
+      const target = new URL(validateWebhookUrl(hook.url));
+      const host = stripBrackets(target.hostname);
+      if (!isPrivateIp(host)) {
+        const addresses = await resolveHost(host);
+        if (addresses.length === 0 || addresses.some(isPrivateIp)) {
+          throw new Error('webhook host resolves to a non-public address');
+        }
+      }
       const res = await fetchFn(hook.url, {
         method: 'POST',
         headers,
