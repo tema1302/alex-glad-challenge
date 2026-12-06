@@ -203,7 +203,9 @@ fun ChatScreen(
 
     LaunchedEffect(state.messages.size, state.messages.lastOrNull()?.text) {
         if (state.messages.isNotEmpty()) {
-            listState.animateScrollToItem(state.messages.lastIndex)
+            // B36: instant scroll во время стрима — анимация на каждый токен
+            // перерисовывала список и роняла FPS.
+            listState.scrollToItem(state.messages.lastIndex)
         }
     }
 

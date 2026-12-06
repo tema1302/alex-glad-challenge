@@ -1,5 +1,8 @@
 <resources>
+    <!-- B36: windowBackground совпадает с OvenBg — холодный старт без белой вспышки. -->
     <style name="Theme.Artel" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@android:color/white</item>
+        <item name="android:windowBackground">@color/artel_window_background</item>
+        <item name="android:navigationBarColor">@color/artel_window_background</item>
+        <item name="android:statusBarColor">@color/artel_window_background</item>
     </style>
 </resources>
