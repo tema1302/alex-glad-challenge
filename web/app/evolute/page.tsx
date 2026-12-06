@@ -45,7 +45,7 @@ export default function EvolutePage() {
       <SectionHead
         code="evolute · telegram"
         title="Evolute i-Space — полезное из чата"
-        description={`${data.chatTitle}: из ${data.totalCandidates} сообщений с ≥5 реакциями отобрано ${data.kept} информационных — поломки, эксплуатация, цены, советы. Хвастовство и поздравления с покупкой (${data.dropped}) отфильтрованы. Полный неотфильтрованный список — challenge/evolute-top-messages.md.`}
+        description={`${data.chatTitle}: из ${data.totalCandidates} сообщений с ≥5 реакциями отобрано ${data.kept} информационных — поломки, эксплуатация, цены, советы. Хвастовство и поздравления с покупкой (${data.dropped}) отфильтрованы.`}
       />
 
       <EvoluteAgent />
@@ -54,7 +54,7 @@ export default function EvolutePage() {
         <SectionLabel>{`информационный топ · ${data.items.length}`}</SectionLabel>
         {data.items.length === 0 ? (
           <p className="text-sm text-dim">
-            Пока пусто — прогоните challenge/classify-evolute-top.ts.
+            Пока пусто — список появится после классификации сообщений канала.
           </p>
         ) : (
           <ol className="space-y-2">

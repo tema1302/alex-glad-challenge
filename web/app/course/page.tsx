@@ -63,7 +63,11 @@ export default async function CoursePage() {
           title="Уроки ещё не импортированы"
           hint={
             <>
-              Импорт: <code className="font-mono text-xs">pnpm --filter challenge start -- course-import &lt;dir&gt;</code>
+              Уроки импортируются из транскрипций курса.
+              <details className="mt-1 text-xs">
+                <summary className="cursor-pointer text-dim">для разработчика</summary>
+                <code className="font-mono">pnpm --filter challenge start -- course-import &lt;dir&gt;</code>
+              </details>
             </>
           }
         />

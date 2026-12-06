@@ -47,12 +47,12 @@ export function MemoryPanel({ sessionId }: { sessionId: string }) {
           onChange={(e) => void post({ action: e.target.checked ? 'on' : 'off' })}
           disabled={busy}
         />
-        memory mode (3 слоя в контексте LLM)
+        Память: 3 слоя контекста LLM
       </label>
 
       {/* Long-term */}
       <section>
-        <h4 className="text-xs uppercase tracking-wide text-dim">Long-term (профиль/знания, глобально)</h4>
+        <h4 className="text-xs uppercase tracking-wide text-dim">Долговременная память (Long-term: профиль и знания)</h4>
         <ul className="mt-1 space-y-1">
           {view.longTerm.length === 0 && <li className="text-xs text-dim">пусто</li>}
           {view.longTerm.map((e) => (
@@ -67,39 +67,39 @@ export function MemoryPanel({ sessionId }: { sessionId: string }) {
         <div className="mt-1 flex gap-1">
           <input className={`flex-1 ${INPUT_CLASS}`} aria-label="ключ (long-term)" placeholder="ключ" value={ltKey} onChange={(e) => setLtKey(e.target.value)} disabled={busy} />
           <input className={`flex-1 ${INPUT_CLASS}`} aria-label="значение (long-term)" placeholder="значение" value={ltVal} onChange={(e) => setLtVal(e.target.value)} disabled={busy} />
-          <Button size="sm" disabled={busy || !ltKey.trim()} onClick={() => { void post({ action: 'remember', key: ltKey.trim(), value: ltVal }); setLtKey(''); setLtVal(''); }}>remember</Button>
+          <Button size="sm" disabled={busy || !ltKey.trim()} onClick={() => { void post({ action: 'remember', key: ltKey.trim(), value: ltVal }); setLtKey(''); setLtVal(''); }}>Запомнить</Button>
         </div>
       </section>
 
       {/* Task */}
       <section>
-        <h4 className="text-xs uppercase tracking-wide text-dim">Task (текущая задача)</h4>
+        <h4 className="text-xs uppercase tracking-wide text-dim">Текущая задача</h4>
         <p className="mt-1 text-sm">{view.task ?? <span className="text-dim">нет</span>}</p>
         <div className="mt-1 flex gap-1">
           <input className={`flex-1 ${INPUT_CLASS}`} aria-label="текущая задача" placeholder="описание задачи" value={taskDraft} onChange={(e) => setTaskDraft(e.target.value)} disabled={busy} />
-          <Button size="sm" disabled={busy || !taskDraft.trim()} onClick={() => { void post({ action: 'task', description: taskDraft.trim() }); setTaskDraft(''); }}>set</Button>
+          <Button size="sm" disabled={busy || !taskDraft.trim()} onClick={() => { void post({ action: 'task', description: taskDraft.trim() }); setTaskDraft(''); }}>Сохранить</Button>
         </div>
       </section>
 
       {/* Working facts */}
       <section>
         <div className="flex items-center justify-between">
-          <h4 className="text-xs uppercase tracking-wide text-dim">Working facts (контекст задачи)</h4>
-          <Button size="sm" variant="danger" disabled={busy || workingEntries.length === 0} onClick={() => void post({ action: 'task-clear' })}>clear all</Button>
+          <h4 className="text-xs uppercase tracking-wide text-dim">Факты текущей задачи</h4>
+          <Button size="sm" variant="danger" disabled={busy || workingEntries.length === 0} onClick={() => void post({ action: 'task-clear' })}>Очистить</Button>
         </div>
         <ul className="mt-1 space-y-1">
           {workingEntries.length === 0 && <li className="text-xs text-dim">пусто</li>}
           {workingEntries.map(([k, v]) => (
             <li key={k} className="flex items-center justify-between gap-2 text-sm">
               <span className="truncate"><span className="font-mono text-dim">{k}</span>: {v}</span>
-              <Button size="sm" variant="danger" disabled={busy} onClick={() => void post({ action: 'fact-rm', key: k })}>rm</Button>
+              <Button size="sm" variant="danger" disabled={busy} onClick={() => void post({ action: 'fact-rm', key: k })}>Удалить</Button>
             </li>
           ))}
         </ul>
         <div className="mt-1 flex gap-1">
           <input className={`flex-1 ${INPUT_CLASS}`} aria-label="ключ (рабочий факт)" placeholder="ключ" value={wfKey} onChange={(e) => setWfKey(e.target.value)} disabled={busy} />
           <input className={`flex-1 ${INPUT_CLASS}`} aria-label="значение (рабочий факт)" placeholder="значение" value={wfVal} onChange={(e) => setWfVal(e.target.value)} disabled={busy} />
-          <Button size="sm" disabled={busy || !wfKey.trim()} onClick={() => { void post({ action: 'task-add', key: wfKey.trim(), value: wfVal }); setWfKey(''); setWfVal(''); }}>add</Button>
+          <Button size="sm" disabled={busy || !wfKey.trim()} onClick={() => { void post({ action: 'task-add', key: wfKey.trim(), value: wfVal }); setWfKey(''); setWfVal(''); }}>Добавить</Button>
         </div>
       </section>
 
