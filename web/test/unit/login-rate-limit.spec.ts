@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  GLOBAL_RATE_LIMIT,
   RATE_LIMIT,
   RATE_WINDOW_MS,
   isRateLimited,
@@ -61,5 +62,27 @@ describe('loginRateLimit', () => {
 
     for (let i = 1; i < RATE_LIMIT; i += 1) registerFailure();
     expect(isRateLimited()).toBe(true);
+  });
+
+  it('перебор с одного IP не блокирует другой IP (B11)', () => {
+    for (let i = 0; i < RATE_LIMIT; i += 1) registerFailure('1.1.1.1');
+    expect(isRateLimited('1.1.1.1')).toBe(true);
+    expect(isRateLimited('2.2.2.2')).toBe(false);
+  });
+
+  it('глобальный предохранитель срабатывает только на высоком пороге', () => {
+    // Много разных IP, каждый ниже своего лимита.
+    for (let i = 0; i < GLOBAL_RATE_LIMIT; i += 1) {
+      registerFailure(`10.0.0.${i % 200}:${i}`);
+    }
+    expect(isRateLimited('3.3.3.3')).toBe(true);
+  });
+
+  it('успех сбрасывает только окно своего IP', () => {
+    for (let i = 0; i < RATE_LIMIT; i += 1) registerFailure('1.1.1.1');
+    for (let i = 0; i < RATE_LIMIT; i += 1) registerFailure('2.2.2.2');
+    reset('1.1.1.1');
+    expect(isRateLimited('1.1.1.1')).toBe(false);
+    expect(isRateLimited('2.2.2.2')).toBe(true);
   });
 });

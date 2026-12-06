@@ -1,33 +1,78 @@
-// Общий rate-limit входа (админ /api/auth/login + мобильный /api/mobile/login):
-// глобальный in-memory fixed-window, 10 неудач / 15 мин → 429 до конца окна.
-// Глобальный (не per-IP) сознательно: за прокси XFF подделываем; доступ
-// владельца loopback. Сбрасывается рестартом — допущение single-admin,
-// зафиксировано в плане day-36.
+// Rate-limit входа (админ /api/auth/login + мобильный /api/mobile/login).
+// B11: per-IP окно 10 неудач / 15 мин + глобальный предохранитель 60 / 15 мин.
+// Глобальный lockout на 10 попытках давал DoS владельцу: внешний бот закрывал вход
+// со всех адресов. Теперь перебор с одного IP блокирует только его; глобальный
+// порог высокий и нужен лишь как страховка от распределённого перебора.
+// XFF подделываем за прокси — per-IP остаётся best-effort, глобальный — последний рубеж.
 import 'server-only';
 
-export const RATE_LIMIT = 10; // неудачных попыток до блокировки
+export const RATE_LIMIT = 10; // неудач с одного IP до блокировки
+export const GLOBAL_RATE_LIMIT = 60; // суммарных неудач до глобального предохранителя
 export const RATE_WINDOW_MS = 15 * 60 * 1000; // окно 15 минут
 export const RETRY_AFTER_S = RATE_WINDOW_MS / 1000; // Retry-After у 429
 
-// Модульное состояние окна (globalThis — переживает HMR dev-сервера).
-const g = globalThis as unknown as { __loginFails?: { fails: number; resetAt: number } };
-const state = (g.__loginFails ??= { fails: 0, resetAt: 0 });
-
-export function isRateLimited(): boolean {
-  return state.fails >= RATE_LIMIT && Date.now() < state.resetAt;
+interface Window {
+  count: number;
+  resetAt: number;
 }
 
-export function registerFailure(): void {
-  const now = Date.now();
-  if (now >= state.resetAt) {
-    state.fails = 0;
-    state.resetAt = now + RATE_WINDOW_MS;
+// Модульное состояние (globalThis — переживает HMR dev-сервера).
+const g = globalThis as unknown as {
+  __loginFails?: { global: Window; ips: Map<string, Window> };
+};
+const state = (g.__loginFails ??= {
+  global: { count: 0, resetAt: 0 },
+  ips: new Map<string, Window>(),
+});
+
+const UNKNOWN_IP = 'unknown';
+const MAX_TRACKED_IPS = 10_000;
+
+function rollWindow(w: Window, now: number): void {
+  if (now >= w.resetAt) {
+    w.count = 0;
+    w.resetAt = now + RATE_WINDOW_MS;
   }
-  state.fails += 1;
 }
 
-/** Успешный вход и тесты: полный сброс окна. */
-export function reset(): void {
-  state.fails = 0;
-  state.resetAt = 0;
+function ipWindow(ip: string, now: number): Window {
+  let w = state.ips.get(ip);
+  if (!w) {
+    w = { count: 0, resetAt: now + RATE_WINDOW_MS };
+    state.ips.set(ip, w);
+    // Не даём карте расти без предела при распределённом переборе.
+    if (state.ips.size > MAX_TRACKED_IPS) {
+      for (const [key, value] of state.ips) {
+        if (now >= value.resetAt) state.ips.delete(key);
+      }
+    }
+  }
+  rollWindow(w, now);
+  return w;
+}
+
+export function isRateLimited(ip: string = UNKNOWN_IP): boolean {
+  const now = Date.now();
+  if (now >= state.global.resetAt) return false;
+  if (state.global.count >= GLOBAL_RATE_LIMIT) return true;
+  const w = state.ips.get(ip);
+  return w !== undefined && w.count >= RATE_LIMIT && now < w.resetAt;
+}
+
+export function registerFailure(ip: string = UNKNOWN_IP): void {
+  const now = Date.now();
+  rollWindow(state.global, now);
+  state.global.count += 1;
+  ipWindow(ip, now).count += 1;
+}
+
+/** Успешный вход: сбрасываем окно IP; без аргумента — всё (тесты/рестарт логики). */
+export function reset(ip?: string): void {
+  if (ip === undefined) {
+    state.global.count = 0;
+    state.global.resetAt = 0;
+    state.ips.clear();
+    return;
+  }
+  state.ips.delete(ip);
 }
