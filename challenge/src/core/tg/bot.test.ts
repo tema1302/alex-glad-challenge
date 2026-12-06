@@ -54,6 +54,17 @@ function makeBot(
     automationCommands?: BotAutomationCommands;
     /** XP за TG-игры (#59): инъекция геймификации (по умолчанию нет — как в тестах бота). */
     gamification?: GamificationDb;
+    /** /игра: цитата раунда (по умолчанию пул пуст). */
+    gameQuote?: {
+      msg_id: number;
+      text: string;
+      from_id: string;
+      from_name: string;
+      date_iso: string;
+      reaction_total: number;
+    };
+    /** Каталог авторов для дистракторов /игра. */
+    directory?: AuthorEntry[];
   } = {},
 ): BotHarness {
   const sent: OutboundMessage[] = [];
@@ -89,6 +100,7 @@ function makeBot(
       setState: () => {},
       getState: () => null,
       randomAuthorGameQuote: () => null,
+      randomGameQuote: () => opts.gameQuote ?? null,
       sampleAuthorDate: () => null,
       sampleAuthorQuotes: () => [],
       listAliases: () => new Map(),
@@ -98,7 +110,7 @@ function makeBot(
     queue,
     commandQueue: new UserCommandQueue(),
     kakbyLimiter: new ConcurrencyLimiter(3),
-    directory: { get: () => DIRECTORY },
+    directory: { get: () => opts.directory ?? DIRECTORY },
     cfg: {
       allowChats: new Set([CHAT]),
       ownerChatId: opts.ownerChatId ?? null,
@@ -210,6 +222,80 @@ test('revealRound при включённом боте работает как �
     assert.equal(h.sent.length, 1);
     assert.match(h.sent[0].text, /⏰ Время вышло!/);
     assert.match(h.sent[0].text, /Saveliy · \[01\.01\.2024\]/);
+  } finally {
+    h.bot.cancelTimers();
+  }
+});
+
+test('FC-04: неверный клик тратит попытку — перебор не даёт очко', async () => {
+  const quote = {
+    msg_id: 77,
+    text: 'Цитата про футбол и судейство',
+    from_id: '100',
+    from_name: 'Saveliy',
+    date_iso: '2024-01-01T00:00:00.000Z',
+    reaction_total: 5,
+  };
+  const directory: AuthorEntry[] = [
+    DIRECTORY[0]!,
+    { fromId: '200', name: 'Пётр', messages: 100, textMessages: 90, firstDate: '2022-01-01', lastDate: '2026-01-01' },
+    { fromId: '300', name: 'Анна', messages: 100, textMessages: 90, firstDate: '2022-01-01', lastDate: '2026-01-01' },
+    { fromId: '400', name: 'Игорь', messages: 100, textMessages: 90, firstDate: '2022-01-01', lastDate: '2026-01-01' },
+  ];
+  const h = makeBot({ gameQuote: quote, directory });
+  try {
+    await (h.bot as unknown as { cmdGame(c: unknown): Promise<void> }).cmdGame(ctx());
+    const round = (h.bot as unknown as {
+      rounds: Map<string, { seq: number; options: Array<{ fromId: string; label: string; name: string }> }>;
+    }).rounds.get(CHAT)!;
+    const correctIdx = round.options.findIndex((o) => o.fromId === '100');
+    const wrongIdx = round.options.findIndex((o) => o.fromId !== '100');
+
+    await h.bot.handleUpdate(gameCallback(`g:${round.seq}:${wrongIdx}`, 42));
+    assert.match(h.answered.at(-1) ?? '', /Не угадал/);
+    await h.bot.handleUpdate(gameCallback(`g:${round.seq}:${correctIdx}`, 42));
+    assert.match(h.answered.at(-1) ?? '', /уже ответил/);
+    assert.equal((h.bot as unknown as { rounds: Map<string, unknown> }).rounds.has(CHAT), true, 'раунд жив для других');
+
+    await h.bot.handleUpdate(gameCallback(`g:${round.seq}:${correctIdx}`, 43));
+    assert.match(h.answered.at(-1) ?? '', /Верно/);
+    assert.equal((h.bot as unknown as { rounds: Map<string, unknown> }).rounds.has(CHAT), false);
+    assert.match(h.sent.at(-1)!.text, new RegExp(`Вариант ${correctIdx + 1} — Saveliy`));
+  } finally {
+    h.bot.cancelTimers();
+  }
+});
+
+test('FC-04: подписи кнопок уникальны при общем префиксе имён', async () => {
+  const quote = {
+    msg_id: 78,
+    text: 'Цитата про футбол',
+    from_id: '100',
+    from_name: 'Saveliy',
+    date_iso: '2024-01-01T00:00:00.000Z',
+    reaction_total: 5,
+  };
+  const base = 'Александр Константинопольский';
+  const directory: AuthorEntry[] = [
+    DIRECTORY[0]!,
+    ...['', ' 2', ' 3', ' 4'].map((suffix, i) => ({
+      fromId: String(200 + i),
+      name: `${base}${suffix}`,
+      messages: 100,
+      textMessages: 90,
+      firstDate: '2022-01-01',
+      lastDate: '2026-01-01',
+    })),
+  ];
+  const h = makeBot({ gameQuote: quote, directory });
+  try {
+    await (h.bot as unknown as { cmdGame(c: unknown): Promise<void> }).cmdGame(ctx());
+    const round = (h.bot as unknown as {
+      rounds: Map<string, { options: Array<{ label: string }> }>;
+    }).rounds.get(CHAT)!;
+    const labels = round.options.map((o) => o.label);
+    assert.equal(labels.length, 5);
+    assert.equal(new Set(labels).size, labels.length, 'двух одинаковых подписей нет');
   } finally {
     h.bot.cancelTimers();
   }
@@ -557,6 +643,22 @@ function saidFixture(count: number): {
     ]),
   );
   return { hits, rows };
+}
+
+function gameCallback(data: string, userId = 42): TgUpdate {
+  return {
+    update_id: 950,
+    callback_query: {
+      id: `cb-${data}`,
+      from: { id: userId, first_name: `Юзер${userId}` },
+      message: {
+        message_id: 1,
+        chat: { id: Number(CHAT), type: 'supergroup' },
+        from: { id: userId, first_name: `Юзер${userId}`, is_bot: false },
+      },
+      data,
+    },
+  };
 }
 
 function saidCallback(data: string): TgUpdate {

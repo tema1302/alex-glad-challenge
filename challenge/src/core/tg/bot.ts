@@ -357,7 +357,9 @@ interface GameRound {
   seq: number;
   chatId: string;
   correctFromId: string;
-  options: Array<{ fromId: string; label: string }>;
+  options: Array<{ fromId: string; label: string; name: string }>;
+  /** Кто уже потратил попытку: одна попытка на игрока за раунд. */
+  attempts: Set<string>;
   quoteText: string;
   quoteDate: string;
   quoteReactions: number;
@@ -911,10 +913,32 @@ export class MediumBot {
       await this.reply(ctx.chatId, 'Мало известных авторов для вариантов — попробуй позже.', ctx.replyTo);
       return;
     }
-    const options = [
-      { fromId: quote.from_id, label: truncate(quote.from_name, 24) },
-      ...distractors.map((e) => ({ fromId: e.fromId, label: truncate(e.name, 24) })),
-    ].sort(() => Math.random() - 0.5);
+    // Подписи кнопок уникальны: после truncate разные имена могли совпасть,
+    // тогда игрок видит две одинаковые кнопки и не может выбрать.
+    const usedLabels = new Set<string>();
+    const labelFor = (name: string): string | null => {
+      for (let n = 1; n <= 9; n++) {
+        const suffix = n === 1 ? '' : ` ·${n}`;
+        const cand = `${truncate(name, Math.max(8, 24 - suffix.length))}${suffix}`;
+        if (!usedLabels.has(cand)) {
+          usedLabels.add(cand);
+          return cand;
+        }
+      }
+      return null;
+    };
+    const options: Array<{ fromId: string; label: string; name: string }> = [
+      { fromId: quote.from_id, label: labelFor(quote.from_name) ?? truncate(quote.from_name, 24), name: quote.from_name },
+    ];
+    for (const e of distractors) {
+      const label = labelFor(e.name);
+      if (label) options.push({ fromId: e.fromId, label, name: e.name });
+    }
+    if (options.length < 4) {
+      await this.reply(ctx.chatId, 'Мало разных имён для вариантов — попробуй позже.', ctx.replyTo);
+      return;
+    }
+    options.sort(() => Math.random() - 0.5);
     this.rememberQuote(ctx.chatId, quote.msg_id);
 
     const seq = ++this.roundSeq;
@@ -923,6 +947,7 @@ export class MediumBot {
       chatId: ctx.chatId,
       correctFromId: quote.from_id,
       options,
+      attempts: new Set<string>(),
       quoteText: quote.text,
       quoteDate: quote.date_iso,
       quoteReactions: quote.reaction_total,
@@ -959,11 +984,15 @@ export class MediumBot {
     round.finished = true;
     clearTimeout(round.timer);
     this.rounds.delete(chatId);
+    // Имя — из того же option, что и кнопка (не из каталога: ник мог смениться),
+    // плюс номер варианта, чтобы ответ был однозначен.
+    const correctIdx = round.options.findIndex((o) => o.fromId === round.correctFromId);
     const author = this.d.directory.get().find((e) => e.fromId === round.correctFromId);
-    const name = author?.name ?? 'неизвестный';
+    const name = round.options[correctIdx]?.name ?? author?.name ?? 'неизвестный';
+    const variant = correctIdx >= 0 ? `Вариант ${correctIdx + 1} — ${name}` : name;
     const lines = [
       timedOut ? '⏰ Время вышло!' : '🎉 Есть попадание!',
-      `✅ ${name} · [${formatDate(round.quoteDate)}] · 🔥 ${round.quoteReactions}`,
+      `${timedOut ? '👉' : '✅'} ${variant} · [${formatDate(round.quoteDate)}] · 🔥 ${round.quoteReactions}`,
       `«${truncate(round.quoteText, 400)}»`,
     ];
     const top = this.topScoresLine(chatId);
@@ -1334,17 +1363,25 @@ export class MediumBot {
       await this.safeAnswer(cb.id, 'Раунд уже завершён');
       return;
     }
+    const uid = String(cb.from.id);
+    round.attempts ??= new Set<string>();
+    if (round.attempts.has(uid)) {
+      await this.safeAnswer(cb.id, 'Ты уже ответил в этом раунде. Ждём остальных.');
+      return;
+    }
     const picked = round.options[Number(idxRaw)];
     if (!picked) {
       await this.safeAnswer(cb.id, undefined);
       return;
     }
+    // Попытка тратится на любой клик: перебор кнопок больше не даёт очко.
+    round.attempts.add(uid);
     if (picked.fromId === round.correctFromId) {
-      const entry = this.addScore(chatId, String(cb.from.id), cb.from.first_name ?? 'участник', 1);
+      const entry = this.addScore(chatId, uid, cb.from.first_name ?? 'участник', 1);
       await this.safeAnswer(cb.id, `Верно, ${entry.name}! +1`);
       await this.revealRound(chatId, false);
     } else {
-      await this.safeAnswer(cb.id, 'Мимо 🙂');
+      await this.safeAnswer(cb.id, 'Не угадал. Больше попыток в этом раунде нет.');
     }
   }
 
