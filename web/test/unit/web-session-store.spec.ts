@@ -304,4 +304,22 @@ describe('ветки (branching)', () => {
     expect(() => store.appendBranchMessage(id, 'user', 'никуда')).not.toThrow();
     store.close();
   });
+
+  it('B19: индекс web_messages(session_id,id) существует и используется', () => {
+    const { store, dir } = makeStore();
+    store.createSession({ idPrefix: 's-', strategy: 'full', system: '' });
+    store.close();
+    const db = new DatabaseSync(join(dir, 'test.sqlite'));
+    const indexes = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'web_messages'")
+      .all() as Array<{ name: string }>;
+    expect(indexes.map((i) => i.name)).toContain('idx_web_messages_session');
+    const plan = db
+      .prepare(
+        'EXPLAIN QUERY PLAN SELECT role, content, ts FROM web_messages WHERE session_id = ? ORDER BY id ASC',
+      )
+      .all('s-x') as Array<{ detail: string }>;
+    expect(plan.some((row) => row.detail.includes('idx_web_messages_session'))).toBe(true);
+    db.close();
+  });
 });

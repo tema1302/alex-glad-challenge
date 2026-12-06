@@ -105,6 +105,8 @@ export class WebSessionStore {
         value TEXT NOT NULL,
         PRIMARY KEY (session_id, key)
       );
+      -- B19: и история, и COUNT по сессии теперь идут по индексу, а не full scan.
+      CREATE INDEX IF NOT EXISTS idx_web_messages_session ON web_messages(session_id, id);
     `);
   }
 
@@ -162,18 +164,22 @@ export class WebSessionStore {
       ? this.db.prepare(
         `SELECT s.id AS id, s.strategy AS strategy, s.system_prompt AS system_prompt,
                 s.memory_enabled AS memory_enabled, s.created_at AS created_at,
-                s.updated_at AS updated_at,
-                (SELECT COUNT(*) FROM web_messages m WHERE m.session_id = s.id) AS msg_count
+                s.updated_at AS updated_at, COALESCE(c.msg_count, 0) AS msg_count
          FROM web_sessions s
+         LEFT JOIN (
+           SELECT session_id, COUNT(*) AS msg_count FROM web_messages GROUP BY session_id
+         ) c ON c.session_id = s.id
          WHERE substr(s.id, 1, 2) = ?
          ORDER BY s.updated_at DESC`,
       ).all(kindPrefix)
       : this.db.prepare(
         `SELECT s.id AS id, s.strategy AS strategy, s.system_prompt AS system_prompt,
                 s.memory_enabled AS memory_enabled, s.created_at AS created_at,
-                s.updated_at AS updated_at,
-                (SELECT COUNT(*) FROM web_messages m WHERE m.session_id = s.id) AS msg_count
+                s.updated_at AS updated_at, COALESCE(c.msg_count, 0) AS msg_count
          FROM web_sessions s
+         LEFT JOIN (
+           SELECT session_id, COUNT(*) AS msg_count FROM web_messages GROUP BY session_id
+         ) c ON c.session_id = s.id
          ORDER BY s.updated_at DESC`,
       ).all()
     ) as Array<{
