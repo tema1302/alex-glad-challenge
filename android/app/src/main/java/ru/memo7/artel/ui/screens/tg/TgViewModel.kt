@@ -1,7 +1,7 @@
 // ViewModel пяти Telegram-поверхностей (#145): топ сообщений топика, сбор топика
 // (SSE), публикация в канал, история outbox и RAG-чат «Эволюция бота» (SSE).
 // Все вызовы — через ArtelRepository; tg-методы (tgTop/tgCollect/telegramHistory/
-// telegramPublish/evoluteAgent + cancelEvoluteStream) добавляются на интеграции.
+// telegramPublish/evoluteAgent + свой StreamHandle) добавляются на интеграции.
 // Ошибки провайдера маппятся в русские строки без URL/секретов и уходят в StateFlow.
 package ru.memo7.artel.ui.screens.tg
 
@@ -16,8 +16,7 @@ import ru.memo7.artel.core.UiState
 import ru.memo7.artel.core.network.ApiError
 import ru.memo7.artel.core.network.ApiFactory
 import ru.memo7.artel.core.network.ApiResult
-import ru.memo7.artel.data.ArtelRepository
-import ru.memo7.artel.data.api.EvoluteEvent
+import ru.memo7.artel.data.ArtelRepositoryimport ru.memo7.artel.data.api.EvoluteEvent
 import ru.memo7.artel.data.api.EvoluteHistoryMessageDto
 import ru.memo7.artel.data.api.TelegramHistoryResponse
 import ru.memo7.artel.data.api.TelegramPublishError
@@ -93,6 +92,9 @@ class TgViewModel(
     val state: StateFlow<TgUiState> = _state.asStateFlow()
 
     private var nextMessageId = 1L
+
+    /** B15: свой слот отмены evolute-стрима (не общий на все экраны). */
+    private val evoluteStream = ArtelRepository.StreamHandle()
 
     /** История диалога эволюции в памяти VM — сервер хранит её в client (без DialogDb). */
     private val evoluteHistory = ArrayDeque<EvoluteHistoryMessageDto>()
@@ -300,6 +302,7 @@ class TgViewModel(
                 k = null,
                 llm = null,
                 noRag = false,
+                handle = evoluteStream,
             ) { event ->
                 when (event) {
                     is EvoluteEvent.Token -> {
@@ -331,7 +334,7 @@ class TgViewModel(
 
     /** «Остановить»: обрываем сокет; сервер глушит LLM по req.signal, partial остаётся в пузыре. */
     fun stopEvolute() {
-        repository.cancelEvoluteStream()
+        evoluteStream.cancel()
     }
 
     private fun replaceEvoluteMessage(id: Long, transform: (ChatMessage) -> ChatMessage) {

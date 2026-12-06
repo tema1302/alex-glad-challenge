@@ -371,6 +371,19 @@ class ArtelRepository(private val store: CredentialsStore) {
 
     /* ---------- Chat ---------- */
 
+    /**
+     * B15: отмена — на конкретный стрим, а не общий слот репозитория.
+     * Два параллельных стрима (чат + joker/rag) отменяются независимо, поздняя
+     * отмена старого call не задевает новый.
+     */
+    class StreamHandle {
+        @Volatile internal var call: Call? = null
+
+        fun cancel() {
+            call?.cancel()
+        }
+    }
+
     suspend fun chatSessions(): ApiResult<ChatSessionsResponse> = call { api ->
         api.chatSessions()
     }
@@ -388,28 +401,20 @@ class ArtelRepository(private val store: CredentialsStore) {
         api.patchChatSession(sessionId, ChatResetRequest(reset = true))
     }
 
-    @Volatile private var chatStreamCall: Call? = null
-
-    /** Отмена активного SSE-стрима («Остановить»): сервер обрывает LLM через req.signal. */
-    fun cancelChatStream() {
-        chatStreamCall?.cancel()
-    }
-
-    @Volatile private var sseCall: Call? = null
-
-    /** Отмена активного generic SSE-стрима (rag/tg/blog/joker/evolute). */
-    fun cancelSseStream() {
-        sseCall?.cancel()
-    }
-
     /**
      * Общий SSE-стрим для стриминговых endpoint'ов (rag/query, rag/chat/{id}, tg/collect,
      * evolute/agent, blog/news, blog/scout, joke/session): безымянные события `data: <JSON>`
      * через `\n\n`. [path] — относительный путь после base URL (напр. "api/rag/query"),
      * [bodyJson] — сериализованное тело POST, события — сырые JSON-payload'ы в [onEvent].
-     * Отмена [cancelSseStream] возвращает Success с частичным результатом (как «Остановить» в чате).
+     * Отмена через [StreamHandle.cancel] возвращает Success с частичным результатом
+     * (как «Остановить» в чате); слот отмены принадлежит вызывающему экрану.
      */
-    suspend fun sseStream(path: String, bodyJson: String, onEvent: (String) -> Unit): ApiResult<Unit> =
+    suspend fun sseStream(
+        path: String,
+        bodyJson: String,
+        handle: StreamHandle = StreamHandle(),
+        onEvent: (String) -> Unit,
+    ): ApiResult<Unit> =
         withContext(Dispatchers.IO) {
             var usedToken: String? = null
             try {
@@ -426,7 +431,7 @@ class ArtelRepository(private val store: CredentialsStore) {
                     .readTimeout(0, TimeUnit.MILLISECONDS)
                     .build()
                     .newCall(request)
-                sseCall = call
+                handle.call = call
                 call.execute().use { response ->
                     when {
                         response.code == 401 -> {
@@ -452,7 +457,7 @@ class ArtelRepository(private val store: CredentialsStore) {
                     ApiResult.Success(Unit)
                 }
             } catch (e: CancellationException) {
-                sseCall?.cancel()
+                handle.call?.cancel()
                 throw e
             } catch (e: ApiError.Unauthorized) {
                 usedToken?.let { store.clearTokenIf(it) }
@@ -460,9 +465,11 @@ class ArtelRepository(private val store: CredentialsStore) {
             } catch (e: ApiError) {
                 ApiResult.Failure(e)
             } catch (e: java.io.IOException) {
-                if (sseCall?.isCanceled() == true) ApiResult.Success(Unit) else ApiResult.Failure(ApiError.Network(e))
+                if (handle.call?.isCanceled() == true) ApiResult.Success(Unit) else ApiResult.Failure(ApiError.Network(e))
             } catch (e: Exception) {
                 ApiResult.Failure(ApiError.Network(e))
+            } finally {
+                handle.call = null
             }
         }
 
@@ -471,7 +478,12 @@ class ArtelRepository(private val store: CredentialsStore) {
      * разделитель `\n\n`, конец потока = закрытие соединения сервером.
      * Токены отдаются в [onEvent] по мере поступления; HTTP-ошибки маппятся как в [call].
      */
-    suspend fun chatStream(sessionId: String, text: String, onEvent: (ChatStreamEvent) -> Unit): ApiResult<Unit> =
+    suspend fun chatStream(
+        sessionId: String,
+        text: String,
+        handle: StreamHandle = StreamHandle(),
+        onEvent: (ChatStreamEvent) -> Unit,
+    ): ApiResult<Unit> =
         withContext(Dispatchers.IO) {
             var usedToken: String? = null
             try {
@@ -492,7 +504,7 @@ class ArtelRepository(private val store: CredentialsStore) {
                     .readTimeout(0, TimeUnit.MILLISECONDS)
                     .build()
                     .newCall(request)
-                chatStreamCall = call
+                handle.call = call
                 call.execute().use { response ->
                     when {
                         response.code == 401 -> {
@@ -518,7 +530,7 @@ class ArtelRepository(private val store: CredentialsStore) {
                     ApiResult.Success(Unit)
                 }
             } catch (e: CancellationException) {
-                chatStreamCall?.cancel()
+                handle.call?.cancel()
                 throw e
             } catch (e: ApiError.Unauthorized) {
                 usedToken?.let { store.clearTokenIf(it) }
@@ -528,9 +540,11 @@ class ArtelRepository(private val store: CredentialsStore) {
             } catch (e: java.io.IOException) {
                 // OkHttp cancel бьёт чтение сокета IOException("Canceled …") — это команда
                 // «Остановить», а не сетевой сбой: незакрытый partial остаётся в UI.
-                if (chatStreamCall?.isCanceled() == true) ApiResult.Success(Unit) else ApiResult.Failure(ApiError.Network(e))
+                if (handle.call?.isCanceled() == true) ApiResult.Success(Unit) else ApiResult.Failure(ApiError.Network(e))
             } catch (e: Exception) {
                 ApiResult.Failure(ApiError.Network(e))
+            } finally {
+                handle.call = null
             }
         }
 
@@ -606,18 +620,16 @@ class ArtelRepository(private val store: CredentialsStore) {
         k: Int?,
         llm: String?,
         noRag: Boolean,
+        handle: StreamHandle = StreamHandle(),
         onEvent: (EvoluteEvent) -> Unit,
     ): ApiResult<Unit> {
         val body = ApiFactory.json.encodeToString(
             EvoluteAgentRequest.serializer(),
             EvoluteAgentRequest(query, history, k, llm, noRag),
         )
-        return sseStream("api/evolute/agent", body) { raw -> TgSseParser.parseEvolute(raw)?.let(onEvent) }
-    }
-
-    /** «Остановить» для evolute-стрима: тот же generic SSE-cancel. */
-    fun cancelEvoluteStream() {
-        cancelSseStream()
+        return sseStream("api/evolute/agent", body, handle) { raw ->
+            TgSseParser.parseEvolute(raw)?.let(onEvent)
+        }
     }
 
     /* ---------- MCP ---------- */

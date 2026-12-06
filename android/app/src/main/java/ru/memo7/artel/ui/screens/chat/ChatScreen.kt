@@ -80,6 +80,7 @@ class ChatViewModel(
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
 
     private var nextId = 1L
+    private val stream = ArtelRepository.StreamHandle()
 
     init {
         load()
@@ -126,7 +127,7 @@ class ChatViewModel(
             var accumulated = ""
             var streamAnswer: String? = null
             var streamFailure: String? = null
-            val streamResult = repository.chatStream(sessionId, trimmed) { event ->
+            val streamResult = repository.chatStream(sessionId, trimmed, stream) { event ->
                 when (event) {
                     is ChatStreamEvent.Token -> {
                         accumulated += event.delta
@@ -154,7 +155,7 @@ class ChatViewModel(
 
     /** «Остановить»: обрываем сокет, сервер по req.signal глушит LLM; partial остаётся в пузыре. */
     fun stop() {
-        repository.cancelChatStream()
+        stream.cancel()
     }
 
     /** PATCH reset:true — сервер чистит историю и usage; локально перечитываем сессию. */
