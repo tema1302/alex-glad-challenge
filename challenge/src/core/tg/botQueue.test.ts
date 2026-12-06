@@ -71,9 +71,9 @@ test('OutboxQueue: пагинация 4096 → куски ≤3900 с нумер�
   assert.ok(long.length > 4096);
   await queue.enqueue({ chatId: '1', text: long });
   assert.ok(sent.length > 1);
-  for (const s of sent) assert.ok(s.text.length <= 3900 + 8);
-  assert.match(sent[0].text, /^1\/\d+\n/);
-  assert.match(sent[sent.length - 1].text, /^\d+\/\d+\n/);
+  for (const s of sent) assert.ok(s.text.length <= 3900 + 16);
+  assert.match(sent[0].text, /^Часть 1 из \d+\n/);
+  assert.match(sent[sent.length - 1].text, /^Часть \d+ из \d+\n/);
 });
 
 test('OutboxQueue: 429 → sleep(retry_after+1) и ретрай того же куска', async () => {

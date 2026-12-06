@@ -3,6 +3,8 @@
 // 1 ретрай, затем дроп с колбэком (не молча). Отправитель инжектится — юнит-тесты
 // гоняют очередь без сети.
 
+import { sliceGraphemes } from './tgText.js';
+
 export interface OutboundMessage {
   chatId: string;
   text: string;
@@ -47,7 +49,8 @@ export function splitText(text: string, maxLen = MAX_CHUNK): string[] {
   let rest = text;
   while (rest.length > maxLen) {
     let cut = rest.lastIndexOf('\n', maxLen);
-    if (cut < maxLen / 2) cut = maxLen;
+    // Графемная граница: не рвём surrogate pair/ZWJ-эмодзи.
+    if (cut < maxLen / 2) cut = sliceGraphemes(rest, maxLen).length;
     chunks.push(rest.slice(0, cut).trimEnd());
     rest = rest.slice(cut).trimStart();
   }
@@ -112,7 +115,8 @@ export class OutboxQueue {
     for (let i = 0; i < chunks.length; i++) {
       const part: OutboundMessage = {
         ...m,
-        text: chunks.length > 1 ? `${i + 1}/${chunks.length}\n${chunks[i]}` : chunks[i],
+        text:
+          chunks.length > 1 ? `Часть ${i + 1} из ${chunks.length}\n${chunks[i]}` : chunks[i],
       };
       let delivered = false;
       let ordinary = 0; // обычные ретраи: макс 1 (спек: ретраи ×2)

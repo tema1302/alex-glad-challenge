@@ -35,6 +35,7 @@ import {
 import type { OutboundMessage, InlineKeyboard } from './botQueue.js';
 import { ImprovGame, looksLikeReal } from './botImprov.js';
 import { shuffleInPlace } from './shuffle.js';
+import { truncateBytes, truncateGraphemes } from './tgText.js';
 import {
   guardImaginedReply,
   kakbyRefusalReason,
@@ -789,14 +790,20 @@ export class MediumBot {
         expiresAt: Date.now() + RESOLVE_TTL_MS,
       });
       const buttons = options.map((o, i) => ({
-        text: `${truncate(o.name, 20)} · ${o.textMessages} сообщений · ${o.firstDate.slice(0, 4)}–${o.lastDate.slice(0, 4)}`,
+        // ≤60 UTF-8 байт: лимит inline-кнопки считает байты, а не символы.
+        text: truncateBytes(
+          `${truncateGraphemes(o.name, 18)} · ${o.textMessages} · ${o.firstDate.slice(2, 4)}–${o.lastDate.slice(2, 4)}`,
+          60,
+        ),
         callback_data: `res:${token}:${i}`,
       }));
+      const rows: typeof buttons[] = [];
+      for (let i = 0; i < buttons.length; i += 2) rows.push(buttons.slice(i, i + 2));
       await this.send({
         chatId: ctx.chatId,
-        text: `«${query}» — уточни, кто именно:`,
+        text: `«${query}» — это несколько человек. Кто именно? Кнопки живут 60 секунд.`,
         replyTo: ctx.replyTo,
-        markup: { inline_keyboard: [buttons] },
+        markup: { inline_keyboard: rows },
       });
       return;
     }
@@ -973,7 +980,10 @@ export class MediumBot {
     const labelFor = (name: string): string | null => {
       for (let n = 1; n <= 9; n++) {
         const suffix = n === 1 ? '' : ` ·${n}`;
-        const cand = `${truncate(name, Math.max(8, 24 - suffix.length))}${suffix}`;
+        const cand = truncateBytes(
+          `${truncateGraphemes(name, Math.max(8, 24 - suffix.length))}${suffix}`,
+          60,
+        );
         if (!usedLabels.has(cand)) {
           usedLabels.add(cand);
           return cand;
@@ -1874,7 +1884,7 @@ export function daysWord(n: number): string {
 }
 
 export function truncate(s: string, max: number): string {
-  return s.length > max ? `${s.slice(0, max).trimEnd()}…` : s;
+  return truncateGraphemes(s, max);
 }
 
 /** Вопрос /игра: дата обязательна (реальная цитата), имя автора НЕ показываем. */

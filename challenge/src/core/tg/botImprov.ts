@@ -9,6 +9,7 @@ import { normalizeName } from './botNames.js';
 import type { AuthorEntry } from './botNames.js';
 import type { InlineKeyboard, OutboundMessage } from './botQueue.js';
 import { shuffleInPlace } from './shuffle.js';
+import { truncateGraphemes } from './tgText.js';
 
 const IMPROV_COLLECT_MS = 180_000;
 const IMPROV_MIN_WINDOW_MS = 45_000;
@@ -552,7 +553,7 @@ function fmtDate(dateIso: string): string {
 }
 
 function cut(s: string, max: number): string {
-  return s.length > max ? `${s.slice(0, max).trimEnd()}…` : s;
+  return truncateGraphemes(s, max);
 }
 
 function announceText(round: ImprovRound, now: number, minWindowMs: number): string {
