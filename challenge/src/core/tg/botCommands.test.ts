@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseCommand, extractInvocation, BOT_COMMANDS } from './botCommands.js';
+import {
+  parseCommand,
+  extractInvocation,
+  BOT_COMMANDS,
+  BOT_COMMAND_DESCRIPTIONS,
+} from './botCommands.js';
 
 test('parseCommand: базовые команды M1', () => {
   assert.deepEqual(parseCommand('/цитата'), { name: 'цитата', args: '' });
@@ -109,6 +114,20 @@ test('parseCommand: /start не игровая команда (обрабаты�
 test('extractInvocation: обычный текст не инвокация', () => {
   assert.equal(extractInvocation('на это сказал савелий', 'medium'), null);
   assert.equal(extractInvocation('просто сообщение @другойбот', 'medium'), null);
+});
+
+test('меню: ключи — валидные bot_command, публичных ровно 6 medium_*', () => {
+  const keys = Object.keys(BOT_COMMAND_DESCRIPTIONS);
+  for (const key of keys) assert.match(key, /^[a-z0-9_]{1,32}$/);
+  const publicKeys = keys.filter((k) => k.startsWith('medium_'));
+  assert.deepEqual(publicKeys.sort(), [
+    'medium_asif',
+    'medium_game',
+    'medium_improv',
+    'medium_level',
+    'medium_quote',
+    'medium_said',
+  ]);
 });
 
 test('BOT_COMMANDS: фиксированный набор M1 + брендированные + админские + gamification/automation', () => {

@@ -73,7 +73,7 @@ const START_INTRO = [
   'Я прочитал этот чат целиком: от первого сообщения 2021 года',
   'до последнего «ахахаха». Ничего не забыл. Ни-че-го.',
   '',
-  'Команды (теперь с префиксом medium_/м, чтобы не дублировать других ботов):',
+  'Команды (в группе — с префиксом medium_):',
   '/medium_quote — случайная жемчужина из истории чата',
   '/medium_quote Вася — жемчужина конкретного человека',
   '/medium_said Вася парковка — всё, что Вася говорил про парковку',
@@ -82,15 +82,14 @@ const START_INTRO = [
   '/medium_asif Вася — вызвать духа Васи и поговорить с ним:',
   'продолжение — реплай на его ответ или @Медиум <текст>,',
   '/medium_asif стоп — отпустить духа. Реплики духа — выдумка, помечены 🎭.',
+  '/medium_level — XP, уровень и серия.',
   '',
   'Имя пишите как привыкли: ник, имя, прозвище — разберусь.',
   'Если кандидатов несколько — предложу кнопки на выбор.',
-  'Понимаю и кириллицу: /мцитата, /мсказал, /мигра, /мизобрази, /мкакбы.',
-  'Старые имена (/quote, /цитата и т.п.) тоже работают, но в меню бота — только новые.',
   'Играем в самом чате «Факты в чате» — там я и обитаю.',
 ].join('\n');
 const START_INTRO_OWNER =
-  '\n\nТвои админские: /stat, /alias, /aliasscan, /reindex, /off, /on, /блоги, /авто, /пост (кириллицей: /стат, /алиас, /алиасскан). Никому не говори.';
+  '\n\nАдмин-команды (только owner): /stat, /alias, /aliasscan, /reindex, /off, /on, /blogs, /auto, /post.';
 
 export interface RunTgBotOpts {
   /** Собрать/доклеить FTS-индекс и выйти (без сети). */
@@ -323,6 +322,8 @@ interface PendingResolve {
   argsText: string;
   replyTo: number;
   replyText?: string;
+  /** Варианты кнопок в порядке отображения; callback несёт индекс, не from_id. */
+  options: AuthorEntry[];
   expiresAt: number;
 }
 
@@ -433,11 +434,13 @@ export class MediumBot {
     const startM = /^\/start(?:@(\S+))?(?:\s+[\s\S]*)?$/i.exec(rawText);
     const startBot = startM?.[1]?.toLowerCase();
     if (startM && (startBot === undefined || startBot === this.d.botUsername?.toLowerCase())) {
-      // Интро: в личке — каждому, в разрешённом чате — всем участникам.
-      // В чужих группах (бот сидит там не ради Медиума) молчим.
+      // Fail-closed: в личке интро получает только owner; в разрешённом чате —
+      // все участники; в чужих группах (бот сидит там не ради Медиума) молчим.
+      // Админ-блок — только owner в личке, иначе он утекал бы в группу.
       const isPrivate = msg.chat.type === 'private';
+      if (isPrivate && !isOwner) return;
       if (isPrivate || this.d.cfg.allowChats.has(chatId)) {
-        const intro = isOwner ? START_INTRO + START_INTRO_OWNER : START_INTRO;
+        const intro = isOwner && isPrivate ? START_INTRO + START_INTRO_OWNER : START_INTRO;
         await this.reply(chatId, intro, msg.message_id);
       }
       return;
@@ -680,7 +683,7 @@ export class MediumBot {
     if (words.length === 0) {
       await this.reply(
         ctx.chatId,
-        'Формат: /сказал <имя> [тема…] — или реплай на сообщение бота.',
+        'Формат: /medium_said <имя> [тема…] — или реплай на сообщение бота.',
         ctx.replyTo,
       );
       return;
@@ -693,7 +696,7 @@ export class MediumBot {
     if (!theme) {
       await this.reply(
         ctx.chatId,
-        'Про что искать? Добавь тему: /сказал <имя> <тема…> (или реплай на сообщение).',
+        'Про что искать? Добавь тему: /medium_said <имя> <тема…> (или реплай на сообщение).',
         ctx.replyTo,
       );
       return;
@@ -735,17 +738,19 @@ export class MediumBot {
     if (r.kind === 'ambiguous') {
       this.sweepPending();
       const token = Math.random().toString(36).slice(2, 10);
+      const options = r.options.slice(0, 8);
       this.pending.set(token, {
         chatId: ctx.chatId,
         cmdName,
         argsText,
         replyTo: ctx.replyTo,
         replyText: ctx.replyText,
+        options,
         expiresAt: Date.now() + RESOLVE_TTL_MS,
       });
-      const buttons = r.options.slice(0, 8).map((o) => ({
+      const buttons = options.map((o, i) => ({
         text: `${truncate(o.name, 20)} · ${o.textMessages} сообщ. · ${o.firstDate.slice(0, 4)}–${o.lastDate.slice(0, 4)}`,
-        callback_data: `res:${token}:${o.fromId}`,
+        callback_data: `res:${token}:${i}`,
       }));
       await this.send({
         chatId: ctx.chatId,
@@ -770,7 +775,7 @@ export class MediumBot {
     if (!row) {
       await this.reply(
         ctx.chatId,
-        `У ${author.name} пока нет цитат в топе. Попробуй /сказал ${author.name} <тема>.`,
+        `У ${author.name} пока нет цитат в топе. Попробуй /medium_said ${author.name} <тема>.`,
         ctx.replyTo,
       );
       return;
@@ -1124,7 +1129,7 @@ export class MediumBot {
     if (words.length === 0) {
       await this.reply(
         ctx.chatId,
-        'Формат: /какбы <имя> [тема…] — вызвать духа для разговора; /какбы стоп — отпустить.',
+        'Формат: /medium_asif <имя> [тема…] — вызвать духа для разговора; /medium_asif стоп — отпустить.',
         ctx.replyTo,
       );
       return;
@@ -1282,6 +1287,12 @@ export class MediumBot {
     const isOwner = this.isOwner(String(cb.from.id));
     const privateOwner = isOwner && msg.chat.type === 'private';
     if (!this.d.cfg.allowChats.has(chatId) && !privateOwner) return;
+    // Рубильник /off гасит и кнопки: иначе said:/vote:/res: продолжают
+    // отдавать данные и запускать игры после выключения.
+    if (!this.d.session.enabled && !isOwner) {
+      await this.safeAnswer(cb.id, 'Бот выключен.');
+      return;
+    }
 
     if (data.startsWith('vote:')) {
       const [, token, idxRaw] = data.split(':');
@@ -1304,7 +1315,7 @@ export class MediumBot {
       const page = this.saidPages.get(token);
       if (!page || page.expiresAt < Date.now() || page.chatId !== chatId) {
         this.saidPages.delete(token);
-        await this.safeAnswer(cb.id, 'Лист устарел, вызови /сказал заново');
+        await this.safeAnswer(cb.id, 'Лист устарел, вызови /medium_said заново');
         return;
       }
       await this.safeAnswer(cb.id, undefined);
@@ -1321,16 +1332,21 @@ export class MediumBot {
       await this.safeAnswer(cb.id, undefined);
       return;
     }
-    const [, token, fromId] = data.split(':');
+    const parts = data.split(':');
+    const token = parts[1] ?? '';
+    const optionIdx = Number(parts[2]);
     const p = this.pending.get(token);
     this.pending.delete(token);
     if (!p || p.expiresAt < Date.now() || p.chatId !== chatId) {
       await this.safeAnswer(cb.id, 'Выбор устарел, вызови команду заново');
       return;
     }
+    const entry = Number.isInteger(optionIdx) ? p.options[optionIdx] : undefined;
+    if (!entry) {
+      await this.safeAnswer(cb.id, 'Выбор устарел, вызови команду заново');
+      return;
+    }
     await this.safeAnswer(cb.id, 'Принято');
-    const entry = this.d.directory.get().find((e) => e.fromId === fromId);
-    if (!entry) return;
     const ctx: CommandCtx = {
       chatId: p.chatId,
       userId: String(cb.from.id),
@@ -1399,7 +1415,7 @@ export class MediumBot {
   private async cmdAlias(args: string, ctx: CommandCtx): Promise<void> {
     const parts = args.split(/\s+/).filter(Boolean);
     if (parts.length < 2) {
-      await this.reply(ctx.chatId, 'Формат: /алиас <ник> <имя-автора>', ctx.replyTo);
+      await this.reply(ctx.chatId, 'Формат: /alias <ник> <имя-автора>', ctx.replyTo);
       return;
     }
     const nick = parts[0];
@@ -1427,7 +1443,7 @@ export class MediumBot {
   private async cmdAliasScan(args: string, ctx: CommandCtx): Promise<void> {
     const words = args.split(/\s+/).filter(Boolean);
     if (words.length === 0) {
-      await this.reply(ctx.chatId, 'Формат: /алиасскан <имя-автора>', ctx.replyTo);
+      await this.reply(ctx.chatId, 'Формат: /aliasscan <имя-автора>', ctx.replyTo);
       return;
     }
     const { name: nameCandidate, themeWords, result: nameResult } = resolveGreedyName(words, (q) =>
@@ -1473,7 +1489,7 @@ export class MediumBot {
     const lines = safe.map((c) => `• ${c.word} (${c.count})`).join('\n');
     const header = `🔎 Кандидаты в прозвища для ${author.name}:\n\n`;
     const footer = safe.length
-      ? '\n\nСохранить: /алиас <слово> <имя-автора>'
+      ? '\n\nСохранить: /alias <слово> <имя-автора>'
       : '\n\nВсе найденные слова уже резолвятся в других авторов — добавлять осторожно.';
     await this.reply(ctx.chatId, header + lines + footer, ctx.replyTo);
   }
@@ -1490,6 +1506,10 @@ export class MediumBot {
         await this.send({ chatId: ctx.chatId, text: '🛑 Раунд прерван владельцем' });
       }
       this.improv.cancelActive(ctx.chatId);
+      // Кнопки не переживают рубильник: иначе said:/res: продолжают отдавать
+      // данные и запускать игры после /off.
+      this.pending.clear();
+      this.saidPages.clear();
     }
     await this.reply(
       ctx.chatId,

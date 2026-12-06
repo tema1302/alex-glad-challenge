@@ -64,12 +64,12 @@ const LATIN_TO_COMMAND: Readonly<Record<string, string>> = {
 /** Команда → человекочитаемое описание для меню Telegram.
  *  Ключи — латинские имена, которые попадут в setMyCommands. */
 export const BOT_COMMAND_DESCRIPTIONS = {
-  medium_quote: 'Жемчужина из истории чата (/мцитата)',
-  medium_said: 'Досье: /medium_said <ник> [тема] (/мсказал)',
-  medium_game: 'Угадай, кто это сказал (/мигра)',
-  medium_improv: 'Как это было сказано (/мизобрази)',
-  medium_asif: 'Диалог с духом автора (/мкакбы)',
-  medium_level: 'XP, уровень и серия (/муровень)',
+  medium_quote: 'Жемчужина из истории чата',
+  medium_said: 'Досье: /medium_said <ник> [тема]',
+  medium_game: 'Угадай, кто это сказал',
+  medium_improv: 'Спародируй автора — чат угадает',
+  medium_asif: 'Диалог с духом автора',
+  medium_level: 'XP, уровень и серия',
   reindex: 'Адм: дотянуть FTS-индекс',
   alias: 'Адм: алиасы ников (/алиас)',
   aliasscan: 'Адм: поиск прозвищ в базе (/алиасскан)',

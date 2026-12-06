@@ -65,6 +65,14 @@ function makeBot(
     };
     /** Каталог авторов для дистракторов /игра. */
     directory?: AuthorEntry[];
+    /** /цитата автора: карточка из пула. */
+    authorQuote?: {
+      msg_id: number;
+      text: string;
+      from_name: string;
+      date_iso: string;
+      reaction_total: number;
+    };
   } = {},
 ): BotHarness {
   const sent: OutboundMessage[] = [];
@@ -101,6 +109,8 @@ function makeBot(
       getState: () => null,
       randomAuthorGameQuote: () => null,
       randomGameQuote: () => opts.gameQuote ?? null,
+      randomAuthorQuote: () => opts.authorQuote ?? null,
+      randomTopQuote: () => null,
       sampleAuthorDate: () => null,
       sampleAuthorQuotes: () => [],
       listAliases: () => new Map(),
@@ -162,6 +172,18 @@ function messageUpdate(
       from: { id: userId, first_name: `Юзер${userId}`, is_bot: false },
       text,
       ...(replyTo !== undefined ? { reply_to_message: { message_id: replyTo } } : {}),
+    },
+  };
+}
+
+function privateUpdate(messageId: number, text: string, userId: number): TgUpdate {
+  return {
+    update_id: messageId,
+    message: {
+      message_id: messageId,
+      chat: { id: userId, type: 'private' },
+      from: { id: userId, first_name: `Юзер${userId}`, is_bot: false },
+      text,
     },
   };
 }
@@ -301,6 +323,63 @@ test('FC-04: подписи кнопок уникальны при общем п
   }
 });
 
+test('FC-06 /start: не-owner в личке молчит, админ-блок только owner в личке', async () => {
+  const h = makeBot({ ownerChatId: '777' });
+  try {
+    await h.bot.handleUpdate(privateUpdate(700, '/start', 42));
+    assert.equal(h.sent.length, 0, 'посторонний в личке не получает интро');
+
+    await h.bot.handleUpdate(privateUpdate(701, '/start', 777));
+    assert.equal(h.sent.length, 1);
+    assert.match(h.sent[0]!.text, /Админ-команды \(только owner\)/);
+    assert.doesNotMatch(h.sent[0]!.text, /Никому не говори/);
+
+    h.sent.length = 0;
+    await h.bot.handleUpdate(messageUpdate(702, undefined, '/start', 777));
+    assert.equal(h.sent.length, 1);
+    assert.doesNotMatch(h.sent[0]!.text, /Админ-команды/, 'owner-блок не уходит в группу');
+  } finally {
+    h.bot.cancelTimers();
+  }
+});
+
+test('FC-06: кнопка автора с from_id, содержащим «:», работает (индекс, не fromId)', async () => {
+  const h = makeBot({
+    authorQuote: {
+      msg_id: 5,
+      text: 'Цитата анонима',
+      from_name: 'Аноним',
+      date_iso: '2024-01-01T00:00:00.000Z',
+      reaction_total: 3,
+    },
+  });
+  const token = 'tok12345';
+  (h.bot as unknown as { pending: Map<string, unknown> }).pending.set(token, {
+    chatId: CHAT,
+    cmdName: 'цитата',
+    argsText: '',
+    replyTo: 5,
+    options: [{ ...DIRECTORY[0]!, fromId: 'forward:hidden', name: 'Аноним' }],
+    expiresAt: Date.now() + 60_000,
+  });
+  try {
+    await h.bot.handleUpdate(gameCallback(`res:${token}:0`, 42));
+    assert.equal(h.answered.at(-1), 'Принято');
+    assert.match(h.sent.at(-1)!.text, /Цитата анонима/);
+  } finally {
+    h.bot.cancelTimers();
+  }
+});
+
+test('FC-06 /off: кнопки said:/g: после выключения не работают', async () => {
+  const h = makeBot({ enabled: false });
+  await h.bot.handleUpdate(gameCallback('g:1:0', 42));
+  assert.equal(h.answered.at(-1), 'Бот выключен.');
+  await h.bot.handleUpdate(saidCallback('said:nope'));
+  assert.equal(h.answered.at(-1), 'Бот выключен.');
+  assert.equal(h.sent.length, 0);
+});
+
 test('взаимоисключение: раунд «изобрази» блокирует /игра и наоборот', async () => {
   const h = makeBot();
   try {
@@ -336,6 +415,7 @@ test('MAJOR-фикс: кнопка дизамбиги (res:) при активн
       cmdName: 'изобрази',
       argsText: '',
       replyTo: 5,
+      options: [DIRECTORY[0]],
       expiresAt: Date.now() + 60_000,
     });
     const cb: TgCallbackQuery = {
@@ -346,7 +426,7 @@ test('MAJOR-фикс: кнопка дизамбиги (res:) при активн
         chat: { id: Number(CHAT), type: 'supergroup' },
         from: { id: 42, first_name: 'Юзер', is_bot: false },
       },
-      data: `res:${token}:100`,
+      data: `res:${token}:0`,
     };
     await (h.bot as unknown as { handleCallback(cb: TgCallbackQuery): Promise<void> }).handleCallback(cb);
     assert.match(h.sent.at(-1)!.text, /Раунд уже идёт/, 'гард в cmdImprovStart сработал');
@@ -500,7 +580,7 @@ test('improv XP: сбой gamification.award не срывает ревил (#94
 test('/какбы без имени → подсказка формата', async () => {
   const h = makeBot();
   await (h.bot as unknown as { cmdKakby(a: string, c: unknown): Promise<void> }).cmdKakby('', ctx());
-  assert.match(h.sent.at(-1)!.text, /Формат: \/какбы/);
+  assert.match(h.sent.at(-1)!.text, /Формат: \/medium_asif/);
 });
 
 test('/какбы с грязным запросом → отказ без генерации', async () => {
