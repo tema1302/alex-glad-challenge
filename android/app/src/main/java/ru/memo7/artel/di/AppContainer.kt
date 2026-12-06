@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.preferencesDataStoreFile
 import ru.memo7.artel.data.ArtelRepository
 import ru.memo7.artel.data.CredentialsStore
+import ru.memo7.artel.data.KeystoreTokenCipher
 import ru.memo7.artel.data.SessionManager
 
 /**
@@ -12,7 +13,8 @@ import ru.memo7.artel.data.SessionManager
 class AppContainer(context: Context) {
 
     val credentialsStore: CredentialsStore = CredentialsStore(
-        context.applicationContext.preferencesDataStoreFile("artel_settings")
+        context.applicationContext.preferencesDataStoreFile("artel_settings"),
+        KeystoreTokenCipher(),
     )
 
     val session: SessionManager = SessionManager(credentialsStore)

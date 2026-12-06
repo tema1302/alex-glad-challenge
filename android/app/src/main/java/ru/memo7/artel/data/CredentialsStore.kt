@@ -41,7 +41,10 @@ data class AppSettings(
 /**
  * DataStore-backed storage for server URL, bearer token and theme choice.
  */
-class CredentialsStore(file: File) {
+class CredentialsStore(
+    file: File,
+    private val tokenCipher: TokenCipher = KeystoreTokenCipher(),
+) {
 
     private val dataStore: DataStore<Preferences> =
         PreferenceDataStoreFactory.create(produceFile = { file })
@@ -56,7 +59,7 @@ class CredentialsStore(file: File) {
 
     val settings: Flow<AppSettings> = dataStore.data.map { prefs ->
         val url = prefs[Keys.serverUrl]
-        val token = prefs[Keys.token]
+        val token = prefs[Keys.token]?.let(tokenCipher::decrypt)
         AppSettings(
             credentials = if (url.isNullOrBlank() || token.isNullOrBlank()) null else Credentials(url, token),
             theme = prefs[Keys.theme]?.let { stored ->
@@ -72,7 +75,7 @@ class CredentialsStore(file: File) {
     suspend fun saveCredentials(credentials: Credentials) {
         dataStore.edit { prefs ->
             prefs[Keys.serverUrl] = credentials.baseUrl.trim()
-            prefs[Keys.token] = credentials.token.trim()
+            prefs[Keys.token] = tokenCipher.encrypt(credentials.token.trim())
             prefs[Keys.lastServerUrl] = credentials.baseUrl.trim()
             prefs[Keys.sessionExpired] = false
         }
@@ -101,7 +104,7 @@ class CredentialsStore(file: File) {
      */
     suspend fun clearTokenIf(token: String) {
         dataStore.edit { prefs ->
-            if (prefs[Keys.token] == token) {
+            if (prefs[Keys.token]?.let(tokenCipher::decrypt) == token) {
                 prefs.remove(Keys.token)
                 prefs[Keys.sessionExpired] = true
             }
