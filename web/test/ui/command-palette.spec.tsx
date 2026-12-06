@@ -112,8 +112,8 @@ describe('CommandPalette — админ', () => {
     fireEvent.input(screen.getByRole('combobox'), { target: { value: 'дайджест' } });
     const options = screen.getAllByRole('option');
     expect(options).toHaveLength(1);
-    expect(options[0].textContent).toContain('дайджест');
-    expect(options[0].textContent).toContain('blog'); // группа в подзаголовке
+    expect(options[0].textContent).toContain('Дайджест');
+    expect(options[0].textContent).toContain('контент'); // группа в подзаголовке
   });
 
   it('стрелки двигают активный пункт, aria-activedescendant обновляется', () => {

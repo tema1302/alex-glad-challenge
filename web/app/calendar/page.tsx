@@ -2,6 +2,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { SectionHead } from '../components/ui/SectionHead';
@@ -95,7 +96,16 @@ export default function CalendarPage() {
                   <p>{e.start.slice(5, 7)}</p>
                 </div>
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm text-ink">{e.title}</p>
+                  {e.href ? (
+                    <Link
+                      href={e.href}
+                      className="block truncate text-sm text-ink transition-colors hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-dim"
+                    >
+                      {e.title}
+                    </Link>
+                  ) : (
+                    <p className="truncate text-sm text-ink">{e.title}</p>
+                  )}
                   {e.description ? <p className="truncate text-xs text-dim">{e.description}</p> : null}
                 </div>
                 <span className="text-xs uppercase text-dim">{e.source}</span>

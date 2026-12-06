@@ -49,8 +49,8 @@ export default function SupportPage() {
     try {
       const r = await fetch('/api/support/tickets');
       if (!r.ok) return;
-      const data = (await r.json()) as { tickets: Ticket[] };
-      setTickets(data.tickets);
+      const data = (await r.json()) as { tickets?: Ticket[] };
+      setTickets(Array.isArray(data.tickets) ? data.tickets : []);
     } catch {
       setTickets([]);
     }
