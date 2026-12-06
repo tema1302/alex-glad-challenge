@@ -24,7 +24,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -105,12 +107,20 @@ class TodosViewModel(private val repository: ArtelRepository) : ViewModel() {
         refresh()
     }
 
+    private val _refreshing = MutableStateFlow(false)
+    val refreshing: StateFlow<Boolean> = _refreshing.asStateFlow()
+
     fun refresh() {
+        _refreshing.value = true
         viewModelScope.launch {
-            when (val result = repository.todos()) {
-                is ApiResult.Success -> _state.value = UiState.Success(result.data)
-                is ApiResult.Failure ->
-                    if (_state.value !is UiState.Success) _state.value = UiState.Error(result.error.message ?: "Ошибка")
+            try {
+                when (val result = repository.todos()) {
+                    is ApiResult.Success -> _state.value = UiState.Success(result.data)
+                    is ApiResult.Failure ->
+                        if (_state.value !is UiState.Success) _state.value = UiState.Error(result.error.message ?: "Ошибка")
+                }
+            } finally {
+                _refreshing.value = false
             }
         }
     }
@@ -167,6 +177,7 @@ private const val MAX_INTERVAL_HOURS = 168
 
 /** Задачи: список, повтор, complete/dismiss/delete (parity /mcp/todos). */
 @OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TodosScreen(container: AppContainer, onBack: () -> Unit) {
     val vm: TodosViewModel = viewModel(
@@ -177,6 +188,7 @@ fun TodosScreen(container: AppContainer, onBack: () -> Unit) {
     val formError by vm.formError.collectAsStateWithLifecycle()
     val actionError by vm.actionError.collectAsStateWithLifecycle()
     val adding by vm.adding.collectAsStateWithLifecycle()
+    val refreshing by vm.refreshing.collectAsStateWithLifecycle()
 
     var pendingDelete by remember { mutableStateOf<TodoDto?>(null) }
     pendingDelete?.let { todo ->
@@ -247,14 +259,19 @@ fun TodosScreen(container: AppContainer, onBack: () -> Unit) {
             }
         }
 
-        StateContainer(
-            state = state,
-            onRetry = vm::refresh,
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = vm::refresh,
             modifier = Modifier.fillMaxSize(),
-            emptyCheck = { it.todos.isEmpty() },
-            emptyMessage = "Нет задач",
-            emptyHint = "Добавьте первую задачу в форме выше",
-        ) { data ->
+        ) {
+            StateContainer(
+                state = state,
+                onRetry = vm::refresh,
+                modifier = Modifier.fillMaxSize(),
+                emptyCheck = { it.todos.isEmpty() },
+                emptyMessage = "Нет задач",
+                emptyHint = "Добавьте первую задачу в форме выше",
+            ) { data ->
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
