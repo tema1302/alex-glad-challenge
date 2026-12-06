@@ -26,9 +26,22 @@ data class Credentials(
 fun normalizeBaseUrl(baseUrl: String): String {
     var url = baseUrl.trim().trimEnd('/')
     if (!url.startsWith("http://") && !url.startsWith("https://")) {
-        url = "http://$url"
+        // B9: по умолчанию только https; http — лишь для локальной разработки.
+        val host = url.substringBefore('/').substringBefore(':').lowercase()
+        val local = host == "localhost" || host == "127.0.0.1" ||
+            host == "10.0.2.2" || host == "::1" || host.endsWith(".local")
+        url = (if (local) "http://" else "https://") + url
     }
     return "$url/"
+}
+
+/** B9: http допустим только для локального dev-сервера. */
+fun isCleartextAllowedFor(baseUrl: String): Boolean {
+    val trimmed = baseUrl.trim()
+    if (!trimmed.startsWith("http://")) return true
+    val host = trimmed.removePrefix("http://").substringBefore('/').substringBefore(':').lowercase()
+    return host == "localhost" || host == "127.0.0.1" ||
+        host == "10.0.2.2" || host == "::1" || host.endsWith(".local")
 }
 
 data class AppSettings(

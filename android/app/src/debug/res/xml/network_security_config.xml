@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- Debug builds may talk to local dev servers (http://10.0.2.2:3000, LAN hosts). -->
-    <base-config cleartextTrafficPermitted="true" />
+    <!-- B9: cleartext только для локального dev-сервера (эмулятор/loopback).
+         LAN-хост по http больше не открыт; прод обязан быть https. -->
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">10.0.2.2</domain>
+    </domain-config>
 </network-security-config>
