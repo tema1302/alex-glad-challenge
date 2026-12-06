@@ -152,11 +152,13 @@ export async function POST(req: NextRequest): Promise<Response> {
   req.signal.addEventListener('abort', onClientAbort);
   try {
     const retriever = new Retriever(getRagStore(), makeEmbedder(), PUBLIC_STRATEGY);
-    // withDb сериализует обращения к DatabaseSync (store.search синхронен и тяжёл),
-    // как в /api/rag/query. 1-юзер локально: mutex на время LLM-вызова приемлем.
-    const result = await withDb(() =>
-      answerWithRag(client, retriever, question, { k: TOP_K, signal: ac.signal }),
-    );
+    // sync: mutex только на синхронный поиск. Публичный демо-эндпоинт не держит
+    // общий DB-mutex на время embedding/LLM (B2, availability-DoS).
+    const result = await answerWithRag(client, retriever, question, {
+      k: TOP_K,
+      signal: ac.signal,
+      sync: withDb,
+    });
 
     const answer = clean(result.answer, MAX_ANSWER_LEN);
     // Страховочный фильтр (defense-in-depth): партиция 'structure' tg-чанк вернуть

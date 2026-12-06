@@ -7,6 +7,7 @@
 // защищая от ре-ентрантных вызовов из параллельных Server Actions (1-юзер локально,
 // но гарантия корректности). P1+ (запись/SSE) использует её; P0 только читает.
 import 'server-only';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   BlogDb,
   RagStore,
@@ -100,10 +101,27 @@ export function getCourseDb(): CourseDb {
 
 // Serial-обёртка: fn выполняется строго после предыдущего withDb-вызова. Ошибки одного
 // вызова не рвут очередь для последующих (tail сглатывает reject).
+//
+// Реентрантность: если withDb вызван изнутри уже выполняющегося withDb (например,
+// route держит mutex, а вложенный adapter пишет через withDb), повторно вставать в
+// очередь нельзя — это вечный дедлок. AsyncLocalStorage помечает контекст владельца,
+// и вложенный вызов исполняется сразу в том же критическом сегменте.
+const holdingMutex = new AsyncLocalStorage<boolean>();
+
 let tail: Promise<unknown> = Promise.resolve();
 
 export function withDb<T>(fn: () => Promise<T> | T): Promise<T> {
-  const run = tail.then(fn, fn) as Promise<T>;
+  if (holdingMutex.getStore()) {
+    try {
+      return Promise.resolve(fn());
+    } catch (e) {
+      return Promise.reject(e);
+    }
+  }
+  const run = tail.then(
+    () => holdingMutex.run(true, fn),
+    () => holdingMutex.run(true, fn),
+  ) as Promise<T>;
   tail = run.then(
     () => undefined,
     () => undefined,

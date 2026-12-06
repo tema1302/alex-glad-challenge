@@ -69,17 +69,16 @@ export async function POST(req: NextRequest): Promise<Response> {
         }
 
         const retriever = new Retriever(getRagStore(), makeEmbedder(), strategy);
-        // withDb сериализует обращения к DatabaseSync (store.search синхронен и тяжёл).
-        // 1-юзер локально: удержание mutex на время LLM-вызова приемлемо (R4, план §6).
-        const result = await withDb(() =>
-          answerWithRag(client, retriever, query, {
-            k,
-            onProgress: (stage) =>
-              send({ type: 'stage', step: stage.step, detail: stage.detail }),
-            onToken: (delta) => send({ type: 'token', delta }),
-            signal: req.signal,
-          }),
-        );
+        // sync: withDb сериализует только синхронный store.search; embedding и LLM
+        // идут вне mutex (B2) — долгий стрим не блокирует остальные DB-роуты.
+        const result = await answerWithRag(client, retriever, query, {
+          k,
+          sync: withDb,
+          onProgress: (stage) =>
+            send({ type: 'stage', step: stage.step, detail: stage.detail }),
+          onToken: (delta) => send({ type: 'token', delta }),
+          signal: req.signal,
+        });
 
         const sources: SseSource[] = result.sources.map(toSseSource);
         const quotes: SseQuote[] | undefined = result.quotes?.map((q) => ({
