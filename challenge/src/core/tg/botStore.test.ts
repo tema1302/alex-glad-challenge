@@ -100,6 +100,9 @@ test('BotStore: state, seed-алиасы, каталог, случайные ц�
     assert.equal(s.bot.countAliases(), 2);
     s.bot.upsertAlias('севенс', '300');
     assert.equal(s.bot.getAlias('севенс'), '300', 'upsert перезаписывает');
+    assert.equal(s.bot.deleteAlias('@Севенс,'), true, 'удаление нормализует пунктуацию/@');
+    assert.equal(s.bot.getAlias('севенс'), null);
+    assert.equal(s.bot.deleteAlias('севенс'), false, 'повторное удаление — false');
 
     // каталог авторов: бот-канал и NULL-авторы не участвуют
     const entries = s.bot.getAuthorDirectory(CHAT, BOT_TOPIC_ID, BOT_CHANNEL_FROM_ID);

@@ -20,9 +20,9 @@ import { BotStore } from './botStore.js';
 import type { TgMessageRow } from './tgStore.js';
 import { FtsStore } from './ftsStore.js';
 import { buildFtsQuery, scoreQuote, themeFromReplyText, tokenizeTheme } from './botFtsQuery.js';
-import { resolveAuthor, resolveGreedyName, collectAliasCandidates } from './botNames.js';
+import { resolveAuthor, resolveGreedyName, collectAliasCandidates, normalizeName } from './botNames.js';
 import type { AuthorEntry, ResolveResult } from './botNames.js';
-import { extractInvocation, BOT_COMMAND_DESCRIPTIONS } from './botCommands.js';
+import { extractInvocation, BOT_COMMAND_DESCRIPTIONS, mentionsBot } from './botCommands.js';
 import type { ParsedCommand } from './botCommands.js';
 import {
   OutboxQueue,
@@ -62,11 +62,9 @@ const SEED_ALIASES: Readonly<Record<string, string>> = {
   'севенс': '587493810',
   'краснобелый': '1321375335',
   'краснобелий': '1321375335',
-  'тема': '514816799',
-  'тёма': '514816799',
+  // «тема»/«дед» — бытовые слова: убраны из seed (перекрывали обычные запросы).
   'темыч': '514816799',
   'темич': '514816799',
-  'дед': '5155693649',
   'уберпончик': '5155693649',
   'uberponchik': '5155693649',
 };
@@ -491,9 +489,7 @@ export class MediumBot {
           const replyToSpirit =
             msg.reply_to_message !== undefined &&
             session.botMsgIds.has(msg.reply_to_message.message_id);
-          const mention = this.d.botUsername
-            ? rawText.toLowerCase().includes(`@${this.d.botUsername.toLowerCase()}`)
-            : false;
+          const mention = mentionsBot(rawText, this.d.botUsername);
           if (replyToSpirit) {
             kakbyText = rawText;
           } else if (mention) {
@@ -508,9 +504,7 @@ export class MediumBot {
     }
 
     // Голый пинг «@бот» без команды — подсказка вместо тишины.
-    const ping = this.d.botUsername
-      ? rawText.toLowerCase().includes(`@${this.d.botUsername.toLowerCase()}`)
-      : false;
+    const ping = mentionsBot(rawText, this.d.botUsername);
     if (cmd === null && !kakbyText && ping) {
       await this.reply(
         chatId,
@@ -625,6 +619,8 @@ export class MediumBot {
         return this.cmdAlias(cmd.args, ctx);
       case 'алиасскан':
         return this.cmdAliasScan(cmd.args, ctx);
+      case 'unalias':
+        return this.cmdUnalias(cmd.args, ctx);
       case 'off':
         return this.cmdSetEnabled(false, ctx);
       case 'on':
@@ -1512,6 +1508,19 @@ export class MediumBot {
 
   /** /алиасскан <имя-автора> — найти частые слова из сообщений, где упоминается автор.
    *  Кандидаты в прозвища выводятся списком; не конфликтующие можно сохранить командой /алиас. */
+  private async cmdUnalias(args: string, ctx: CommandCtx): Promise<void> {
+    const alias = args.trim();
+    if (!alias) {
+      await this.reply(ctx.chatId, 'Формат: /unalias <алиас>', ctx.replyTo);
+      return;
+    }
+    if (!this.d.store.deleteAlias(alias)) {
+      await this.reply(ctx.chatId, `Алиас «${alias}» не найден.`, ctx.replyTo);
+      return;
+    }
+    await this.reply(ctx.chatId, `Алиас «${normalizeName(alias)}» удалён.`, ctx.replyTo);
+  }
+
   private async cmdAliasScan(args: string, ctx: CommandCtx): Promise<void> {
     const words = args.split(/\s+/).filter(Boolean);
     if (words.length === 0) {

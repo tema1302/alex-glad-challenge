@@ -77,6 +77,11 @@ export class BotStore {
     this.aliasUpsert.run(normalizeName(alias), fromId);
   }
 
+  deleteAlias(alias: string): boolean {
+    const res = this.db.prepare('DELETE FROM tg_bot_aliases WHERE alias = ?').run(normalizeName(alias));
+    return res.changes > 0;
+  }
+
   getAlias(alias: string): string | null {
     const row = this.db.prepare('SELECT from_id FROM tg_bot_aliases WHERE alias = ?').get(
       normalizeName(alias),

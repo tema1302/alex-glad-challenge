@@ -131,6 +131,7 @@ function makeBot(
       sampleAuthorDate: () => null,
       sampleAuthorQuotes: () => [],
       listAliases: () => new Map(),
+      deleteAlias: () => true,
       getMessagesByKeys: () => opts.said?.rows ?? new Map(),
       maxMessageId: () => opts.maxMessageId ?? 0,
       getCollectState: () => null,
@@ -420,6 +421,19 @@ test('FC-09: публичное интро без инженерного жар�
     assert.doesNotMatch(intro, /префикс|стилизатор|FTS|резолв|стоп-слов|msg_id/i);
     assert.match(intro, /\/medium_said/);
     assert.match(intro, /\/medium_level/);
+  } finally {
+    h.bot.cancelTimers();
+  }
+});
+
+test('FC-14 /unalias: owner удаляет алиас, не-owner молчит', async () => {
+  const h = makeBot({ ownerChatId: '777' });
+  try {
+    await h.bot.handleUpdate(messageUpdate(806, undefined, '/unalias севенс', 777));
+    assert.match(h.sent.at(-1)!.text, /Алиас «севенс» удалён/);
+    h.sent.length = 0;
+    await h.bot.handleUpdate(messageUpdate(807, undefined, '/unalias севенс', 42));
+    assert.equal(h.sent.length, 0, 'админ-команда не-owner — молчание');
   } finally {
     h.bot.cancelTimers();
   }

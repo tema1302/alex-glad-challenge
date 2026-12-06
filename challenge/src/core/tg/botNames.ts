@@ -19,9 +19,16 @@ export type ResolveResult =
   | { kind: 'none'; suggestions: AuthorEntry[] }
   | { kind: 'ambiguous'; options: AuthorEntry[] };
 
-/** trim, lower, ё→е, схлопывание пробелов. */
+/** trim, lower, ё→е, @ и пунктуация → пробел, схлопывание пробелов. */
 export function normalizeName(s: string): string {
-  return s.trim().toLowerCase().replaceAll('ё', 'е').replace(/\s+/g, ' ');
+  return s
+    .trim()
+    .toLowerCase()
+    .replaceAll('ё', 'е')
+    .replace(/^@+/, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 /** Кандидаты на подсказку при полном промахе: префиксный бонус + объём текста. */
@@ -69,16 +76,32 @@ export function resolveAuthor(
     if (author) return { kind: 'ok', author };
   }
 
-  const matches = new Map<string, AuthorEntry>();
-  for (const e of entries) {
-    if (!normalizeName(e.name).includes(q)) continue;
-    const existing = matches.get(e.fromId);
-    if (!existing) matches.set(e.fromId, e);
-    else if (e.messages > existing.messages) matches.set(e.fromId, e);
+  // Приоритет: exact → prefix → substring по границе слова. Раньше «ян»
+  // матчил «Баян/Яндекс», а точный ник уходил в ambiguous вместе с префиксами.
+  const pick = (pred: (name: string) => boolean): AuthorEntry[] => {
+    const found = new Map<string, AuthorEntry>();
+    for (const e of entries) {
+      if (!pred(normalizeName(e.name))) continue;
+      const existing = found.get(e.fromId);
+      if (!existing) found.set(e.fromId, e);
+      else if (e.messages > existing.messages) found.set(e.fromId, e);
+    }
+    return [...found.values()].sort((a, b) => b.textMessages - a.textMessages);
+  };
+  const exact = pick((n) => n === q);
+  if (exact.length === 1) return { kind: 'ok', author: exact[0] };
+  if (exact.length > 1) return { kind: 'ambiguous', options: exact };
+
+  const prefix = pick((n) => n.split(' ').some((word) => word.startsWith(q)));
+  if (prefix.length === 1) return { kind: 'ok', author: prefix[0] };
+  if (prefix.length > 1) return { kind: 'ambiguous', options: prefix };
+
+  // Короткая подстрока («ян») не должна матчить середину слова.
+  if (q.length >= 4) {
+    const sub = pick((n) => n.split(' ').some((word) => word.includes(q)));
+    if (sub.length === 1) return { kind: 'ok', author: sub[0] };
+    if (sub.length > 1) return { kind: 'ambiguous', options: sub };
   }
-  const options = [...matches.values()].sort((a, b) => b.textMessages - a.textMessages);
-  if (options.length === 1) return { kind: 'ok', author: options[0] };
-  if (options.length > 1) return { kind: 'ambiguous', options };
   return { kind: 'none', suggestions: pickSuggestions(query, entries) };
 }
 

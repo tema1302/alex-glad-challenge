@@ -5,6 +5,7 @@ import {
   extractInvocation,
   BOT_COMMANDS,
   BOT_COMMAND_DESCRIPTIONS,
+  mentionsBot,
 } from './botCommands.js';
 
 test('parseCommand: базовые команды M1', () => {
@@ -130,6 +131,13 @@ test('меню: ключи — валидные bot_command, публичных 
   ]);
 });
 
+test('mentionsBot: граница слова — @MediumBotBot не считается упоминанием', () => {
+  assert.equal(mentionsBot('@MediumBot привет', 'MediumBot'), true);
+  assert.equal(mentionsBot('привет @mediumbot', 'MediumBot'), true);
+  assert.equal(mentionsBot('@MediumBotBot привет', 'MediumBot'), false);
+  assert.equal(mentionsBot('почта @MediumBot_', 'MediumBot'), false);
+});
+
 test('BOT_COMMANDS: фиксированный набор M1 + брендированные + админские + gamification/automation', () => {
   assert.deepEqual(
     [...BOT_COMMANDS].sort(),
@@ -137,6 +145,7 @@ test('BOT_COMMANDS: фиксированный набор M1 + брендиро�
       'off',
       'on',
       'reindex',
+      'unalias',
       'авто',
       'алиас',
       'алиасскан',
