@@ -109,9 +109,9 @@ const ORBIT_LINKS: readonly OrbitLink[] = [
     pos: 'left-1/2 top-[13%] -translate-x-1/2',
     float: '',
   },
-  { label: 'MCP-серверы', href: '/mcp/tools', dot: 'bg-brand-600', pos: 'right-[1%] top-[30%]', float: 'lp-float' },
-  { label: 'TG-юзербот', href: '/tg/top', dot: 'bg-brand-600', pos: 'left-[1%] bottom-[26%]', float: 'lp-float-2 lp-float' },
-  { label: 'Память', href: '/chat', dot: 'bg-brand-mint', pos: 'right-[7%] bottom-[23%]', float: 'lp-float-3 lp-float' },
+  { label: 'MCP-серверы', href: '/mcp/tools', guestHref: '/demo', dot: 'bg-brand-600', pos: 'right-[1%] top-[30%]', float: 'lp-float' },
+  { label: 'TG-юзербот', href: '/tg/top', guestHref: '/demo', dot: 'bg-brand-600', pos: 'left-[1%] bottom-[26%]', float: 'lp-float-2 lp-float' },
+  { label: 'Память', href: '/chat', guestHref: '/demo', dot: 'bg-brand-mint', pos: 'right-[7%] bottom-[23%]', float: 'lp-float-3 lp-float' },
 ];
 
 const FOCUS =
@@ -204,7 +204,7 @@ export default async function HomePage() {
               <Link
                 key={l.label}
                 href={!isAdmin && l.guestHref ? l.guestHref : l.href}
-                title={`${l.label} — открыть раздел`}
+                title={isAdmin ? `${l.label} — открыть раздел` : `${l.label} — посмотреть в демо`}
                 className={`z-10 absolute inline-flex items-center gap-2 rounded-full border border-p-line bg-paper-2 px-4 py-2 text-sm font-semibold text-p-ink shadow-card transition-all duration-base ease-system hover:-translate-y-0.5 hover:border-brand-300 hover:text-brand-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 ${l.pos} ${l.float}`}
               >
                 <span aria-hidden="true" className={`h-2 w-2 rounded-full ${l.dot}`} />

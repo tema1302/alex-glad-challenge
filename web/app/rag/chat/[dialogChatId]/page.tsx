@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, usePathname } from 'next/navigation';
 import type { SseEvent, SseSource, SseQuote, SseDebug, RagStageStep } from '../../../../lib/shared/sse';
 import { intFieldError, NUMBER_FIELD_LIMITS } from '../../../../lib/shared/forms';
+import { CANCEL_NOTICE, classifyChatFailure } from '../../../../lib/shared/chat-feedback';
 import { useModelPrefDefault } from '../../../../lib/shared/use-model-pref';
 import { useStreamBuffer } from '../../../../lib/shared/use-stream-buffer';
 import { Button } from '../../../components/ui/Button';
@@ -200,6 +201,7 @@ export default function RagChatSessionPage() {
       if (!resp.ok || !resp.body) {
         const txt = await resp.text().catch(() => '');
         setError(`HTTP ${resp.status}: ${txt.slice(0, 200)}`);
+        setInput(raw); // ошибка не должна стирать вопрос
         resetStream(); // кадр не должен дописать текст в предыдущий баббл
         setMessages((p) => p.slice(0, -1));
         return;
@@ -241,18 +243,18 @@ export default function RagChatSessionPage() {
             setDebug(ev.debug ?? null);
           } else if (ev.type === 'error') {
             setError(ev.message);
+            setInput(raw);
             resetStream();
             setMessages((p) => p.slice(0, -1));
           }
         }
       }
     } catch (e) {
-      if (e instanceof DOMException && e.name === 'AbortError') {
-        flushStream(); // частичный текст остаётся
-        setError('Отменено');
-      } else {
-        flushStream();
-        setError(e instanceof Error ? e.message : 'request failed');
+      const failure = classifyChatFailure(e);
+      flushStream(); // частичный текст остаётся
+      setError(failure.message);
+      if (!failure.cancelled) {
+        setInput(raw); // вернуть вопрос в поле и дать «Повторить»
         setMessages((p) => p.slice(0, -1));
       }
     } finally {
@@ -452,6 +454,10 @@ export default function RagChatSessionPage() {
       {/* История — chat-bubbles (assistant bg-surface, user bg-surface-2, без side-tab) */}
       <section
         ref={scrollRef}
+        role="log"
+        aria-live="polite"
+        aria-busy={running}
+        aria-label="История чата"
         onScroll={(e) => {
           const el = e.currentTarget;
           stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
@@ -526,8 +532,15 @@ export default function RagChatSessionPage() {
       )}
 
       {error && (
-        <Card tone="danger">
-          <p className="text-sm text-err">{error}</p>
+        <Card tone={error === CANCEL_NOTICE ? 'default' : 'danger'}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className={`text-sm ${error === CANCEL_NOTICE ? 'text-dim' : 'text-err'}`}>{error}</p>
+            {error !== CANCEL_NOTICE && input.trim() && !running && (
+              <Button variant="ghost" onClick={() => void send()}>
+                Повторить
+              </Button>
+            )}
+          </div>
         </Card>
       )}
 

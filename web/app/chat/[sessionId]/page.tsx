@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, usePathname } from 'next/navigation';
 import type { SseEvent, SseUsage } from '../../../lib/shared/sse';
 import type { StrategyName } from '../../../lib/shared/forms';
+import { CANCEL_NOTICE, classifyChatFailure } from '../../../lib/shared/chat-feedback';
 import { useModelPrefDefault } from '../../../lib/shared/use-model-pref';
 import { useStreamBuffer } from '../../../lib/shared/use-stream-buffer';
 import { MemoryPanel } from './panels/MemoryPanel';
@@ -62,6 +63,8 @@ export default function ChatSessionPage() {
   const [input, setInput] = useState('');
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Текст упавшей отправки: возвращается в поле и доступен кнопкой «Повторить».
+  const [failedText, setFailedText] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   // Редактируемый system (локальный draft; сохраняется в сессию по кнопке).
@@ -134,10 +137,11 @@ export default function ChatSessionPage() {
     setSystemDraft(data.session.system);
   }, [sessionId]);
 
-  const send = useCallback(async (): Promise<void> => {
-    const text = input.trim();
+  const send = useCallback(async (override?: string): Promise<void> => {
+    const text = (override ?? input).trim();
     if (!text || running) return;
     setError(null);
+    setFailedText(null);
     setRunning(true);
     setInput('');
     // Отправка — явное намерение следовать за ответом: взводим автоскролл.
@@ -160,6 +164,8 @@ export default function ChatSessionPage() {
       if (!resp.ok || !resp.body) {
         const txt = await resp.text().catch(() => '');
         setError(`HTTP ${resp.status}: ${txt.slice(0, 200)}`);
+        setInput(text); // не терять набранное: ошибка не должна стирать вопрос
+        setFailedText(text);
         resetStream(); // кадр не должен дописать текст в предыдущий баббл
         setMessages((p) => p.slice(0, -1)); // откатить пустую assistant-реплику
         return;
@@ -201,18 +207,23 @@ export default function ChatSessionPage() {
             if (ev.usage) setUsage(ev.usage);
           } else if (ev.type === 'error') {
             setError(ev.message);
+            setInput(text);
+            setFailedText(text);
             resetStream();
             setMessages((p) => p.slice(0, -1));
           }
         }
       }
     } catch (e) {
-      if (e instanceof DOMException && e.name === 'AbortError') {
-        flushStream(); // сохранить уже полученный частичный текст
-        setError('Отменено');
+      const failure = classifyChatFailure(e);
+      flushStream(); // сохранить уже полученный частичный текст
+      setError(failure.message);
+      if (failure.cancelled) {
+        // Отмена — нормальное действие пользователя, не сбой: текст уже отправлен.
+        setFailedText(null);
       } else {
-        flushStream();
-        setError(e instanceof Error ? e.message : 'request failed');
+        setInput(text);
+        setFailedText(text);
         setMessages((p) => p.slice(0, -1));
       }
     } finally {
@@ -361,6 +372,10 @@ export default function ChatSessionPage() {
       {/* История — chat-bubbles (assistant bg-surface, user bg-surface-2, без side-tab) */}
       <section
         ref={scrollRef}
+        role="log"
+        aria-live="polite"
+        aria-busy={running}
+        aria-label="История чата"
         onScroll={(e) => {
           const el = e.currentTarget;
           stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
@@ -381,8 +396,15 @@ export default function ChatSessionPage() {
       </section>
 
       {error && (
-        <Card tone="danger">
-          <p className="text-sm text-err">{error}</p>
+        <Card tone={error === CANCEL_NOTICE ? 'default' : 'danger'}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className={`text-sm ${error === CANCEL_NOTICE ? 'text-dim' : 'text-err'}`}>{error}</p>
+            {failedText && !running && (
+              <Button variant="ghost" onClick={() => void send(failedText)}>
+                Повторить
+              </Button>
+            )}
+          </div>
         </Card>
       )}
 

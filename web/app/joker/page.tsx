@@ -6,6 +6,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SseEvent, SseUsage } from '../../lib/shared/sse';
+import { CANCEL_NOTICE, classifyChatFailure } from '../../lib/shared/chat-feedback';
 import { useStreamBuffer } from '../../lib/shared/use-stream-buffer';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
@@ -154,6 +155,7 @@ export default function JokerPage() {
         try { const j = JSON.parse(txt) as { error?: string }; if (j.error) msg = j.error; }
         catch { if (txt) msg = txt.slice(0, 200); }
         setError(msg);
+        setInput(text); // ошибка не должна стирать реплику
         resetStream(); // кадр не должен дописать текст в предыдущий баббл
         setMessages((p) => p.slice(0, -1));
         return;
@@ -192,19 +194,19 @@ export default function JokerPage() {
             if (ev.usage) setUsage(ev.usage);
           } else if (ev.type === 'error') {
             setError(ev.message);
+            setInput(text);
             resetStream();
             setMessages((p) => p.slice(0, -1));
           }
         }
       }
     } catch (e) {
-      if (e instanceof DOMException && e.name === 'AbortError') {
-        // Частичная реплика при отмене остаётся (как в /chat).
-        flushStream();
-        setError('Отменено');
-      } else {
-        flushStream();
-        setError(e instanceof Error ? e.message : 'request failed');
+      const failure = classifyChatFailure(e);
+      // Частичная реплика при отмене остаётся (как в /chat).
+      flushStream();
+      setError(failure.message);
+      if (!failure.cancelled) {
+        setInput(text);
         setMessages((p) => p.slice(0, -1));
       }
     } finally {
@@ -299,6 +301,7 @@ export default function JokerPage() {
         role="log"
         aria-live="polite"
         aria-atomic="false"
+        aria-busy={running}
         onScroll={(e) => {
           const el = e.currentTarget;
           stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
@@ -334,20 +337,27 @@ export default function JokerPage() {
       </section>
 
       {error && (
-        <Card tone="danger">
-          <p className="text-sm text-err">
-            {error}
-            {errorHint?.kind === 'refused' && (
-              <span className="mt-1 block text-dim">
-                Ollama не отвечает? Запустите <code className="font-mono text-err">ollama serve</code> на 127.0.0.1:11434 и повторите.
-              </span>
+        <Card tone={error === CANCEL_NOTICE ? 'default' : 'danger'}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className={`text-sm ${error === CANCEL_NOTICE ? 'text-dim' : 'text-err'}`}>
+              {error}
+              {errorHint?.kind === 'refused' && (
+                <span className="mt-1 block text-dim">
+                  Ollama не отвечает? Запустите <code className="font-mono text-err">ollama serve</code> на 127.0.0.1:11434 и повторите.
+                </span>
+              )}
+              {errorHint?.kind === 'timeout' && (
+                <span className="mt-1 block text-dim">
+                  Превысили время ожидания ({JOKER_TIMEOUT_SEC}с). Ollama долго отвечает — попробуйте ещё раз.
+                </span>
+              )}
+            </p>
+            {error !== CANCEL_NOTICE && input.trim() && !running && (
+              <Button variant="ghost" type="button" onClick={() => void send()}>
+                Повторить
+              </Button>
             )}
-            {errorHint?.kind === 'timeout' && (
-              <span className="mt-1 block text-dim">
-                Превысили время ожидания ({JOKER_TIMEOUT_SEC}с). Ollama долго отвечает — попробуйте ещё раз.
-              </span>
-            )}
-          </p>
+          </div>
         </Card>
       )}
 

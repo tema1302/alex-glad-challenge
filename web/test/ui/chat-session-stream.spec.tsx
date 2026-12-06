@@ -5,7 +5,7 @@
 //  - token-дельты копятся в буфере и применяются кадром (rAF), а не на каждый чанк;
 //  - done с answer — авторитетный финал: reset() выбрасывает недофлашенный хвост,
 //    иначе finally.flush() допишет его поверх ответа (регрессия «hellol»);
-//  - abort (кнопка «Отмена») сохраняет уже полученный частичный текст и пишет «Отменено»;
+//  - abort (кнопка «Отмена») сохраняет уже полученный частичный текст и пишет «Остановлено»;
 //  - done без answer — flush() отдаёт накопленное в момент события, не дожидаясь finally.
 // rAF в jsdom реальный (~16 мс/кадр) — тест не зависит от времени: кадры кладутся
 // в очередь и прогоняются вручную (runFrame), поэтому «успел ли кадр» детерминирован.
@@ -176,7 +176,7 @@ describe('ChatSessionPage: SSE-проводка стрима', () => {
     expect(screen.getByText(/Σ 2/)).toBeInTheDocument();
   });
 
-  it('token "par" → «Отмена»: частичный текст сохранён, ошибка «Отменено»', async () => {
+  it('token "par" → «Отмена»: частичный текст сохранён, статус «Остановлено»', async () => {
     installRaf();
     const holder = stubFetch();
     await renderLoaded();
@@ -188,9 +188,9 @@ describe('ChatSessionPage: SSE-проводка стрима', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Отмена' }));
 
-    // abort → catch(AbortError) → flushStream(): буфер отдан, ошибка «Отменено».
+    // abort → catch(AbortError) → flushStream(): буфер отдан, нейтральный статус отмены.
     await waitFor(() => expect(screen.getByText('par')).toBeInTheDocument());
-    expect(screen.getByText('Отменено')).toBeInTheDocument();
+    expect(screen.getByText('Остановлено')).toBeInTheDocument();
     // Стрим заново не открывался и текст не задублирован.
     expect(screen.getAllByText('par')).toHaveLength(1);
     await waitFor(() => expect(screen.getByRole('button', { name: 'Отправить' })).toBeDisabled());
