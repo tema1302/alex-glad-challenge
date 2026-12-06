@@ -43,8 +43,8 @@ diff не попали.
 `versionCode` (формула закреплена в AGENTS §14 — нужно решение владельца),
 path traversal имени профиля, SSRF webhooks, шифрование токена, E2E baseline/CI.
 Полный список — `docs/product-audit-2026-12-06-backlog.md`; research/plan/Report —
-в `swarm-report/` (каталог в `.gitignore`). APK не пересобирался и не
-отправлялся: push не запрашивался.
+в `swarm-report/` (каталог в `.gitignore`). Свежий debug-APK собран и отправлен
+в TG по правилу §14 (push в `main`).
 
 ---
 
