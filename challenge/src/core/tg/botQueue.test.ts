@@ -40,20 +40,23 @@ interface Sent {
   at: number;
 }
 
-test('OutboxQueue: порядок и гэп между сообщениями чата', async () => {
+test('OutboxQueue: порядок и запрошенный гэп между сообщениями (без реального сна)', async () => {
   const sent: Sent[] = [];
+  const sleeps: number[] = [];
   const queue = new OutboxQueue({
     sender: async (m: OutboundMessage) => {
       sent.push({ text: m.text, at: Date.now() });
       return 1;
     },
     gapMs: 25,
-    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    sleep: async (ms) => {
+      sleeps.push(ms);
+    },
   });
   await queue.enqueue({ chatId: '1', text: 'первое' });
   await queue.enqueue({ chatId: '1', text: 'второе' });
   assert.deepEqual(sent.map((s) => s.text), ['первое', 'второе']);
-  assert.ok(sent[1].at - sent[0].at >= 20, `гэп между сообщениями (в тесте укорочен): ${sent[1].at - sent[0].at} мс`);
+  assert.ok(sleeps.length >= 2 && sleeps.every((ms) => ms === 25), 'гэп запрошен для каждого куска');
   assert.equal(queue.size(), 0);
 });
 

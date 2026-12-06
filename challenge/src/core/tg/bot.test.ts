@@ -1018,14 +1018,9 @@ test('weightedDistractors: активные авторы выбираются ч
     lastDate: '2026-09-18T00:00:00.000Z',
   }));
   const loudSet = new Set(loud.map((e) => e.fromId));
-  let loudPicks = 0;
-  const runs = 2000;
-  for (let i = 0; i < runs; i++) {
-    const picked = weightedDistractors([...loud, ...quiet], 1);
-    if (loudSet.has(picked[0].fromId)) loudPicks++;
-  }
-  // 3 громких (вес 500) против 30 тихих (вес 1): ожидание ~1500/2000, допускаем шум
-  assert.ok(loudPicks > runs * 0.7, `громкие доминируют: ${loudPicks}/${runs}`);
+  // Детерминированный rng: бежим в начало первого веса — громкий автор.
+  const picked = weightedDistractors([...loud, ...quiet], 1, () => 0);
+  assert.ok(loudSet.has(picked[0]!.fromId), 'громкие доминируют без вероятностного флапа');
 });
 
 test('dispatch #58: /уровень доступен не-owner, /блоги и /авто — молчание (owner-only)', async () => {

@@ -6,6 +6,38 @@
 import { STOP_WORDS } from '../agents/telegramScan.js';
 import { normalizeFtsText } from './ftsText.js';
 
+// Дискурсивные слова не несут темы («что там по парковке» → «парковке»).
+const THEME_STOP = new Set([
+  'все',
+  'еще',
+  'вообще',
+  'там',
+  'просто',
+  'когда',
+  'если',
+  'или',
+  'уже',
+  'тоже',
+  'очень',
+  'меня',
+  'тебя',
+  'себя',
+  'было',
+  'будет',
+  'кто',
+  'чем',
+  'что',
+  'это',
+  'как',
+  'так',
+  'вот',
+  'нет',
+  'да',
+  'ли',
+  'бы',
+  'то',
+]);
+
 // Двухбуквенные предлоги/союзы не несут темы; «ИИ», «ФК», «ЧС» — несут.
 const SHORT_STOP = new Set([
   'за',
@@ -43,7 +75,7 @@ export function tokenizeTheme(text: string): string[] {
   const raw = normalizeFtsText(text).match(/[\p{L}\p{N}]{2,}/gu) ?? [];
   const seen = new Set<string>();
   for (const t of raw) {
-    if (!STOP_WORDS.has(t) && !SHORT_STOP.has(t)) seen.add(t);
+    if (!STOP_WORDS.has(t) && !SHORT_STOP.has(t) && !THEME_STOP.has(t)) seen.add(t);
   }
   return [...seen];
 }

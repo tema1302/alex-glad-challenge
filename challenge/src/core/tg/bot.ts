@@ -1915,12 +1915,16 @@ export function formatGameQuestion(quote: { text: string; date_iso: string }): s
  * вес = textMessages, активные участники попадаются чаще, «молчуны» остаются в игре,
  * но редко. Известный (правильный) автор исключён фильтром выше по потоку.
  */
-export function weightedDistractors(pool: AuthorEntry[], k: number): AuthorEntry[] {
+export function weightedDistractors(
+  pool: AuthorEntry[],
+  k: number,
+  rng: () => number = Math.random,
+): AuthorEntry[] {
   const items = pool.map((e) => ({ e, w: Math.max(1, e.textMessages) }));
   const picked: AuthorEntry[] = [];
   while (picked.length < k && items.length > 0) {
     const total = items.reduce((s, it) => s + it.w, 0);
-    let r = Math.random() * total;
+    let r = rng() * total;
     let idx = 0;
     for (; idx < items.length; idx++) {
       r -= items[idx].w;
