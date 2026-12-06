@@ -8,6 +8,7 @@
 // но гарантия корректности). P1+ (запись/SSE) использует её; P0 только читает.
 import 'server-only';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { DatabaseSync } from 'node:sqlite';
 import {
   BlogDb,
   RagStore,
@@ -35,6 +36,7 @@ let notifications: NotificationDb | null = null;
 let support: SupportCenterDb | null = null;
 let webhooks: WebhookDb | null = null;
 let inboundHooks: InboundHookDb | null = null;
+let webhookConn: DatabaseSync | null = null;
 let course: CourseDb | null = null;
 
 export function getBlogDb(): BlogDb {
@@ -84,13 +86,24 @@ export function getSupportDb(): SupportCenterDb {
   return support;
 }
 
+// B29: webhooks и inbound-хуки живут в одном файле — одно соединение на процесс,
+// а не два DatabaseSync-handle к webhooks.sqlite (риск lock/WAL-конфликтов).
+function getWebhookConn(): DatabaseSync {
+  if (!webhookConn) {
+    webhookConn = new DatabaseSync(dataPath('webhooks.sqlite'));
+    webhookConn.exec('PRAGMA journal_mode = WAL');
+    webhookConn.exec('PRAGMA busy_timeout = 5000');
+  }
+  return webhookConn;
+}
+
 export function getWebhookDb(): WebhookDb {
-  if (!webhooks) webhooks = new WebhookDb(dataPath('webhooks.sqlite'));
+  if (!webhooks) webhooks = new WebhookDb(dataPath('webhooks.sqlite'), getWebhookConn());
   return webhooks;
 }
 
 export function getInboundHookDb(): InboundHookDb {
-  if (!inboundHooks) inboundHooks = new InboundHookDb(dataPath('webhooks.sqlite'));
+  if (!inboundHooks) inboundHooks = new InboundHookDb(dataPath('webhooks.sqlite'), getWebhookConn());
   return inboundHooks;
 }
 

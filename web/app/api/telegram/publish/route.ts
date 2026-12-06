@@ -86,7 +86,10 @@ export async function POST(req: NextRequest): Promise<Response> {
       });
     });
     // Webhook-payload сознательно raw: machine-потребителям интеграций нужен полный HTML.
-    void deliverEvent(getWebhookDb(), 'post_published', { text: parsed.data.text });
+    // B29: fire-and-forget обязан иметь catch — иначе unhandled rejection роняет процесс.
+    void deliverEvent(getWebhookDb(), 'post_published', { text: parsed.data.text }).catch((e) => {
+      console.error('[webhooks] delivery failed:', e instanceof Error ? e.message : 'unknown error');
+    });
   }
   return tgPublishResponse(outcome);
 }

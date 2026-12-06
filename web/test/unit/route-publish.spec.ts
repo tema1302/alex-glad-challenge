@@ -65,7 +65,7 @@ beforeEach(() => {
   tgRateLimit.mockReset().mockReturnValue({ ok: true });
   mocks.award.mockReset();
   mocks.notifyAdd.mockReset();
-  mocks.deliverEvent.mockReset();
+  mocks.deliverEvent.mockReset().mockResolvedValue(0);
   mocks.resolveBlog.mockReset().mockReturnValue({ blog: null, error: 'Блог не найден' });
 });
 

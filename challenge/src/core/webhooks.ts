@@ -154,10 +154,15 @@ export function verifySignature(secret: string, body: string | Uint8Array, signa
 export class WebhookDb {
   private db: DatabaseSync;
 
-  constructor(dbPath: string) {
-    mkdirSync(path.dirname(dbPath), { recursive: true });
-    this.db = new DatabaseSync(dbPath);
-    this.db.exec('PRAGMA journal_mode = WAL');
+  constructor(dbPath: string, existing?: DatabaseSync) {
+    if (existing) {
+      this.db = existing;
+    } else {
+      mkdirSync(path.dirname(dbPath), { recursive: true });
+      this.db = new DatabaseSync(dbPath);
+      this.db.exec('PRAGMA journal_mode = WAL');
+    }
+    this.db.exec('PRAGMA busy_timeout = 5000');
     this.db.exec(SCHEMA);
   }
 
