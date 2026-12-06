@@ -9,6 +9,7 @@ import { NextRequest, NextResponse } from 'next/server';
 
 import { settingsSchema } from '../../../lib/shared/forms';
 import { getKeysStatus, getMcpServerUrl } from '../../../lib/server/env';
+import { isSecureCookieEnabled } from '../../../lib/auth';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -64,6 +65,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       maxAge: ONE_YEAR,
       sameSite: 'lax',
       httpOnly: true,
+      secure: isSecureCookieEnabled(),
       path: '/',
     });
   }

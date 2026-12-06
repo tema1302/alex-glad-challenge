@@ -13,6 +13,7 @@ import {
   SESSION_MAX_AGE_S,
   createSessionValue,
   isAdminAuthConfigured,
+  isSecureCookieEnabled,
   verifyAdminPassword,
 } from '../../../../lib/auth';
 import {
@@ -68,6 +69,7 @@ export async function POST(req: NextRequest): Promise<Response> {
   res.cookies.set(SESSION_COOKIE, createSessionValue(), {
     httpOnly: true,
     sameSite: 'lax',
+    secure: isSecureCookieEnabled(),
     path: '/',
     maxAge: SESSION_MAX_AGE_S,
   });

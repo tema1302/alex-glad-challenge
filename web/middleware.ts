@@ -23,7 +23,45 @@
 // без nonce — это не HTML, CSP им не нужен. Fail-closed: env не задан → сессий
 // не бывает → всё кроме публичного уводит на /login.
 import { NextRequest, NextResponse } from 'next/server';
-import { SESSION_COOKIE, isValidSession, isMobileAuthed } from './lib/auth';
+import {
+  SESSION_COOKIE,
+  SESSION_COOKIE_LEGACY,
+  isValidSession,
+  isMobileAuthed,
+} from './lib/auth';
+
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+/**
+ * B5: CSRF-защита для мутирующих /api/*. Браузер шлёт Origin (fetch/form POST)
+ * и Sec-Fetch-Site; чужой Origin или cross-site → 403. Запросы без Origin
+ * (curl, Android-клиент, серверные скрипты) не ослабляют cookie-сессию: они
+ * не могут прочитать cookie, а CSRF требует именно браузерного контекста.
+ */
+function isTrustedMutation(request: NextRequest): boolean {
+  if (request.headers.get('sec-fetch-site') === 'cross-site') return false;
+  const origin = request.headers.get('origin');
+  if (!origin) return true;
+  let originHost: string;
+  try {
+    originHost = new URL(origin).host;
+  } catch {
+    return false;
+  }
+  const envOrigin = process.env.WEB_PUBLIC_ORIGIN?.trim();
+  if (envOrigin) {
+    try {
+      return new URL(envOrigin).host === originHost;
+    } catch {
+      // некорректный env — падать в проверку по Host, а не пропускать
+    }
+  }
+  const expectedHost =
+    request.headers.get('x-forwarded-host') ??
+    request.headers.get('host') ??
+    request.nextUrl.host;
+  return originHost === expectedHost;
+}
 
 // Публичные пути: точное совпадение pathname (префиксы не открываем). /jira, /demo и их
 // API открыты одновременно — иначе гость получает 401/редирект вместо формы.
@@ -83,7 +121,22 @@ export function middleware(request: NextRequest) {
 
   // --- Admin-auth гейт (day 36) ---
   const { pathname } = request.nextUrl;
-  const cookieAuthed = isValidSession(request.cookies.get(SESSION_COOKIE)?.value);
+
+  if (
+    pathname.startsWith('/api') &&
+    MUTATING_METHODS.has(request.method) &&
+    !isTrustedMutation(request)
+  ) {
+    return NextResponse.json(
+      { error: 'cross-origin request blocked' },
+      { status: 403, headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
+
+  const cookieAuthed = isValidSession(
+    request.cookies.get(SESSION_COOKIE)?.value ??
+      request.cookies.get(SESSION_COOKIE_LEGACY)?.value,
+  );
   // Мобильный клиент: Bearer (session-токен из /api/mobile/login или статический
   // MOBILE_API_TOKEN автоматизации) даёт доступ к /api/*, но не к страницам.
   const apiMobileAuthed = pathname.startsWith('/api') && isMobileAuthed(request);

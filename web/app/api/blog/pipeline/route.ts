@@ -18,7 +18,7 @@
 import 'server-only';
 import { NextRequest, NextResponse } from 'next/server';
 
-import { SESSION_COOKIE, isValidSession } from '../../../../lib/auth';
+import { SESSION_COOKIE, SESSION_COOKIE_LEGACY, isValidSession } from '../../../../lib/auth';
 import { pipelineActionSchema } from '../../../../lib/shared/forms';
 import type { PipelineStage } from '../../../../lib/server/challenge';
 import {
@@ -66,7 +66,7 @@ function pseudoStateAt(stage: PipelineStage): ReturnType<typeof createInitialSta
 }
 
 export function GET(req: NextRequest): NextResponse {
-  if (!isValidSession(req.cookies.get(SESSION_COOKIE)?.value)) {
+  if (!isValidSession(req.cookies.get(SESSION_COOKIE)?.value ?? req.cookies.get(SESSION_COOKIE_LEGACY)?.value)) {
     // Гость: эфемерное начальное состояние, боевой файл не трогаем.
     return NextResponse.json({ ...project(createInitialState()), sandbox: true });
   }
@@ -75,7 +75,7 @@ export function GET(req: NextRequest): NextResponse {
 }
 
 export async function POST(req: NextRequest): Promise<Response> {
-  const sandbox = !isValidSession(req.cookies.get(SESSION_COOKIE)?.value);
+  const sandbox = !isValidSession(req.cookies.get(SESSION_COOKIE)?.value ?? req.cookies.get(SESSION_COOKIE_LEGACY)?.value);
   const parsed = pipelineActionSchema.safeParse(await req.json().catch(() => ({})));
   if (!parsed.success) {
     return NextResponse.json(

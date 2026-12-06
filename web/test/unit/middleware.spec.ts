@@ -262,3 +262,35 @@ describe('middleware: config.matcher — без prefetch-исключений', 
     expect(config.runtime).toBe('nodejs');
   });
 });
+
+// B5: CSRF — мутирующие /api/* с чужим Origin/Sec-Fetch-Site блокируются,
+// same-origin и non-browser (без Origin) проходят.
+describe('middleware: CSRF Origin/Sec-Fetch-Site для мутаций', () => {
+  it('POST с чужим Origin → 403', async () => {
+    const res = middleware(
+      req('/api/todos', { method: 'POST', headers: { origin: 'https://evil.example' } }),
+    );
+    expect(res.status).toBe(403);
+    await expect(res.json()).resolves.toEqual({ error: 'cross-origin request blocked' });
+  });
+
+  it('POST с Sec-Fetch-Site: cross-site → 403 даже без Origin', () => {
+    const res = middleware(
+      req('/api/todos', { method: 'POST', headers: { 'sec-fetch-site': 'cross-site' } }),
+    );
+    expect(res.status).toBe(403);
+  });
+
+  it('POST same-origin проходит auth-гейт (не 403)', () => {
+    const res = middleware(
+      req('/api/auth/login', { method: 'POST', headers: { origin: 'http://localhost:3000' } }),
+    );
+    expect(res.status).not.toBe(403);
+  });
+
+  it('GET с чужим Origin не блокируется CSRF-проверкой', () => {
+    // GET /api/todos без сессии уходит в обычный 401, а не 403.
+    const res = middleware(req('/api/todos', { headers: { origin: 'https://evil.example' } }));
+    expect(res.status).toBe(401);
+  });
+});
