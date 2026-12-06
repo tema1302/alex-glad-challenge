@@ -19,14 +19,22 @@ interface MemoryView {
 }
 
 export function MemoryPanel({ sessionId }: { sessionId: string }) {
-  const { view, error, busy, post } = usePanelView<MemoryView>(`/api/chat/${sessionId}/memory`);
+  const { view, error, busy, loading, post, refresh } = usePanelView<MemoryView>(`/api/chat/${sessionId}/memory`);
   const [ltKey, setLtKey] = useState('');
   const [ltVal, setLtVal] = useState('');
   const [taskDraft, setTaskDraft] = useState('');
   const [wfKey, setWfKey] = useState('');
   const [wfVal, setWfVal] = useState('');
 
-  if (!view) return <p className="text-xs text-dim">memory: загрузка…</p>;
+  if (!view) {
+    if (loading) return <p className="text-xs text-dim">memory: загрузка…</p>;
+    return (
+      <div className="space-y-2 text-xs">
+        <p className="text-err">Не удалось загрузить память: {error ?? 'пустой ответ'}</p>
+        <Button size="sm" variant="ghost" onClick={() => void refresh()}>Повторить</Button>
+      </div>
+    );
+  }
 
   const workingEntries = Object.entries(view.working).sort(([a], [b]) => a.localeCompare(b));
 

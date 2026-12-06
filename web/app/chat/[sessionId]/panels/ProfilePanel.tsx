@@ -15,14 +15,22 @@ interface ProfileView {
 }
 
 export function ProfilePanel({ sessionId }: { sessionId: string }) {
-  const { view, error, busy, post } = usePanelView<ProfileView>(`/api/chat/${sessionId}/profile`);
+  const { view, error, busy, loading, post, refresh } = usePanelView<ProfileView>(`/api/chat/${sessionId}/profile`);
   const [instruction, setInstruction] = useState('');
   const [summary, setSummary] = useState<string | null>(null);
   const [newName, setNewName] = useState('');
   const [note, setNote] = useState('');
   const [resetOpen, setResetOpen] = useState(false);
 
-  if (!view) return <p className="text-xs text-dim">profile: загрузка…</p>;
+  if (!view) {
+    if (loading) return <p className="text-xs text-dim">profile: загрузка…</p>;
+    return (
+      <div className="space-y-2 text-xs">
+        <p className="text-err">Не удалось загрузить профиль: {error ?? 'пустой ответ'}</p>
+        <Button size="sm" variant="ghost" onClick={() => void refresh()}>Повторить</Button>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-3">

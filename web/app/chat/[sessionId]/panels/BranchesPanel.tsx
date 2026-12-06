@@ -10,10 +10,18 @@ interface BranchItem { id: number; label: string; parentId: number | null; activ
 interface BranchView { branches: BranchItem[]; activeId: number; }
 
 export function BranchesPanel({ sessionId }: { sessionId: string }) {
-  const { view, error, busy, post } = usePanelView<BranchView>(`/api/chat/${sessionId}/branch`);
+  const { view, error, busy, loading, post, refresh } = usePanelView<BranchView>(`/api/chat/${sessionId}/branch`);
   const [label, setLabel] = useState('');
 
-  if (!view) return <p className="text-xs text-dim">branches: загрузка…</p>;
+  if (!view) {
+    if (loading) return <p className="text-xs text-dim">branches: загрузка…</p>;
+    return (
+      <div className="space-y-2 text-xs">
+        <p className="text-err">Не удалось загрузить ветки: {error ?? 'пустой ответ'}</p>
+        <Button size="sm" variant="ghost" onClick={() => void refresh()}>Повторить</Button>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-2">

@@ -128,3 +128,14 @@ describe('BranchesPanel: Field «Метка» в ряду с кнопкой', ()
     expect(screen.getByRole('button', { name: /checkpoint/ })).toBeTruthy();
   });
 });
+
+// B22: панель не должна вечно показывать «загрузка…» при сбое GET.
+describe('MemoryPanel: ошибка загрузки', () => {
+  it('показывает ошибку и «Повторить» вместо вечной загрузки', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('nope', { status: 500 })));
+    render(<MemoryPanel sessionId="s5" />);
+
+    expect(await screen.findByText(/Не удалось загрузить память/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Повторить' })).toBeTruthy();
+  });
+});
