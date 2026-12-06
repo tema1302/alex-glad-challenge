@@ -8,6 +8,8 @@
 // но гарантия корректности). P1+ (запись/SSE) использует её; P0 только читает.
 import 'server-only';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { mkdirSync } from 'node:fs';
+import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
   BlogDb,
@@ -90,7 +92,9 @@ export function getSupportDb(): SupportCenterDb {
 // а не два DatabaseSync-handle к webhooks.sqlite (риск lock/WAL-конфликтов).
 function getWebhookConn(): DatabaseSync {
   if (!webhookConn) {
-    webhookConn = new DatabaseSync(dataPath('webhooks.sqlite'));
+    const file = dataPath('webhooks.sqlite');
+    mkdirSync(path.dirname(file), { recursive: true });
+    webhookConn = new DatabaseSync(file);
     webhookConn.exec('PRAGMA journal_mode = WAL');
     webhookConn.exec('PRAGMA busy_timeout = 5000');
   }

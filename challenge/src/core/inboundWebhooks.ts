@@ -56,8 +56,10 @@ export function generateInboundSecret(): string {
 
 export class InboundHookDb {
   private db: DatabaseSync;
+  private readonly ownsDb: boolean;
 
   constructor(dbPath: string, existing?: DatabaseSync) {
+    this.ownsDb = !existing;
     if (existing) {
       this.db = existing;
     } else {
@@ -70,7 +72,7 @@ export class InboundHookDb {
   }
 
   close(): void {
-    this.db.close();
+    if (this.ownsDb) this.db.close();
   }
 
   /** Создаёт хук со сгенерированным секретом; секрет возвращается только здесь. */
@@ -113,7 +115,11 @@ export function handleInboundEvent(
   const body = event.body?.trim() ?? '';
   // B10: домен не доверяет границе — href храним только как путь или http(s).
   const hrefRaw = event.href?.trim() ?? '';
-  if (hrefRaw && !/^https?:\/\//i.test(hrefRaw) && !(hrefRaw.startsWith('/') && !hrefRaw.startsWith('//'))) {
+  if (
+    hrefRaw &&
+    (hrefRaw.includes('\\') ||
+      (!/^https?:\/\//i.test(hrefRaw) && !(hrefRaw.startsWith('/') && !hrefRaw.startsWith('//'))))
+  ) {
     throw new RangeError('href must be an internal path or http(s) URL');
   }
 

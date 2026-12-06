@@ -4,8 +4,9 @@
 export function safeNotificationHref(href: string | null | undefined): string | null {
   const value = href?.trim();
   if (!value) return null;
-  // Внутренний путь: один ведущий слэш; `//host` — протокол-относительный URL, не пускаем.
-  if (value.startsWith('/') && !value.startsWith('//')) return value;
+  // Внутренний путь: один ведущий слэш; `//host` — протокол-относительный URL,
+  // `/\host` браузер нормализует в `//host` — не пускаем.
+  if (value.startsWith('/') && !value.startsWith('//') && !value.includes('\\')) return value;
   if (/^https?:\/\//i.test(value)) return value;
   return null;
 }

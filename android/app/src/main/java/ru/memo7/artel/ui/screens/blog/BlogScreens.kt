@@ -528,6 +528,7 @@ private fun BlogMenuScreen(container: AppContainer, blog: BlogDto, onBack: () ->
 private fun BlogPostsScreen(container: AppContainer, blog: BlogDto, onBack: () -> Unit) {
     val vm = blogViewModel(container, "posts", blog.slug)
     val posts by vm.posts.collectAsStateWithLifecycle()
+    val postsHasMore by vm.postsHasMore.collectAsStateWithLifecycle()
     var openPostId by remember { mutableStateOf<Long?>(null) }
 
     LaunchedEffect(Unit) { vm.loadPosts(DEFAULT_POSTS_LIMIT) }
@@ -557,7 +558,7 @@ private fun BlogPostsScreen(container: AppContainer, blog: BlogDto, onBack: () -
                 items(list, key = { it.id }) { post ->
                     PostRowCard(post, onClick = { openPostId = post.id })
                 }
-                if (list.size >= DEFAULT_POSTS_LIMIT) {
+                if (postsHasMore) {
                     item {
                         Button(
                             onClick = { vm.showMorePosts() },

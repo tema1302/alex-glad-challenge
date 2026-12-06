@@ -79,6 +79,40 @@ function parseIPv4(host: string): [number, number, number, number] | null {
   return parts as [number, number, number, number];
 }
 
+/** Разворачивает IPv6 (включая :: и embedded IPv4) в 8 групп. */
+function ipv6Groups(raw: string): number[] | null {
+  const addr = raw.split('%')[0].toLowerCase();
+  if (!addr.includes(':')) return null;
+  const halves = addr.split('::');
+  if (halves.length > 2) return null;
+
+  const parseSide = (side: string): number[] | null => {
+    if (!side) return [];
+    const out: number[] = [];
+    for (const part of side.split(':')) {
+      if (/^\d{1,3}(\.\d{1,3}){3}$/.test(part)) {
+        const v4 = parseIPv4(part);
+        if (!v4) return null;
+        out.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]);
+      } else if (/^[0-9a-f]{1,4}$/.test(part)) {
+        out.push(parseInt(part, 16));
+      } else {
+        return null;
+      }
+    }
+    return out;
+  };
+
+  const head = parseSide(halves[0]);
+  const tail = halves.length === 2 ? parseSide(halves[1] ?? '') : [];
+  if (!head || !tail) return null;
+  if (halves.length === 1 && head.length !== 8) return null;
+  const missing = 8 - head.length - tail.length;
+  if (missing < 0) return null;
+  const groups = [...head, ...Array<number>(missing).fill(0), ...tail];
+  return groups.length === 8 ? groups : null;
+}
+
 /** B4: loopback/private/link-local/multicast/reserved — не публичные адреса. */
 export function isPrivateIp(raw: string): boolean {
   const ip = stripBrackets(raw).toLowerCase();
@@ -93,11 +127,18 @@ export function isPrivateIp(raw: string): boolean {
     if (a >= 224) return true; // multicast / reserved / broadcast
     return false;
   }
-  if (ip === '::' || ip === '::1') return true;
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(ip);
-  if (mapped) return isPrivateIp(mapped[1]);
-  if (/^f[cd][0-9a-f]{2}:/.test(ip)) return true; // fc00::/7 unique-local
-  if (/^fe[89ab][0-9a-f]:/.test(ip)) return true; // fe80::/10 link-local
+  const g = ipv6Groups(ip);
+  if (!g) return false;
+  const zeroPrefix = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0;
+  if (zeroPrefix && (g[5] === 0 || g[5] === 0xffff)) {
+    // ::, ::1, IPv4-compatible (::a.b.c.d) и IPv4-mapped (::ffff:a.b.c.d).
+    const [a, b, c, d] = [g[6] >> 8, g[6] & 0xff, g[7] >> 8, g[7] & 0xff];
+    if (a === 0 && b === 0 && c === 0 && d <= 1) return true;
+    return isPrivateIp(`${a}.${b}.${c}.${d}`);
+  }
+  if ((g[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 unique-local
+  if ((g[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((g[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
   return false;
 }
 
@@ -153,8 +194,10 @@ export function verifySignature(secret: string, body: string | Uint8Array, signa
 
 export class WebhookDb {
   private db: DatabaseSync;
+  private readonly ownsDb: boolean;
 
   constructor(dbPath: string, existing?: DatabaseSync) {
+    this.ownsDb = !existing;
     if (existing) {
       this.db = existing;
     } else {
@@ -167,7 +210,8 @@ export class WebhookDb {
   }
 
   close(): void {
-    this.db.close();
+    // B29: инжектированное общее соединение закрывает владелец (web/lib/server/db.ts).
+    if (this.ownsDb) this.db.close();
   }
 
   create(input: WebhookInput): number {
@@ -262,8 +306,13 @@ export async function deliverEvent(
         method: 'POST',
         headers,
         body,
+        // B4: redirects не следуем — 302 на metadata/private обошёл бы проверку URL.
+        redirect: 'manual',
         signal: AbortSignal.timeout(timeoutMs),
       });
+      if (res.status >= 300 && res.status < 400) {
+        throw new Error(`webhook redirect is not allowed (HTTP ${res.status})`);
+      }
       db.recordDelivery(hook.id, event, res.ok ? 'ok' : 'http-error', res.status, null);
       if (res.ok) delivered += 1;
     } catch (e) {

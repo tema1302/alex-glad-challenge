@@ -130,6 +130,9 @@ class BlogViewModel(
     private val _posts = MutableStateFlow<UiState<List<PostListItemDto>>>(UiState.Loading)
     val posts: StateFlow<UiState<List<PostListItemDto>>> = _posts.asStateFlow()
 
+    private val _postsHasMore = MutableStateFlow(false)
+    val postsHasMore: StateFlow<Boolean> = _postsHasMore.asStateFlow()
+
     private val _postDetail = MutableStateFlow<UiState<BlogPostResponse>>(UiState.Loading)
     val postDetail: StateFlow<UiState<BlogPostResponse>> = _postDetail.asStateFlow()
 
@@ -230,20 +233,34 @@ class BlogViewModel(
 
     private var postsLimit = 20
 
-    fun loadPosts(limit: Int = 20) {
+    fun loadPosts(limit: Int = 20, append: Boolean = false) {
         postsLimit = limit
-        _posts.value = UiState.Loading
+        val previous = (_posts.value as? UiState.Success)?.data.orEmpty()
+        if (!append) _posts.value = UiState.Loading
         viewModelScope.launch {
-            _posts.value = when (val result = repository.blogPosts(limit, blogSlug)) {
-                is ApiResult.Success -> UiState.Success(result.data.posts)
-                is ApiResult.Failure -> UiState.Error(result.error.message ?: "Не удалось загрузить посты")
+            val result = repository.blogPosts(limit, blogSlug)
+            _posts.value = when (result) {
+                is ApiResult.Success -> {
+                    val page = result.data.posts
+                    _postsHasMore = page.size >= limit && limit < 100
+                    UiState.Success(if (append) (previous + page).distinctBy { it.id } else page)
+                }
+                is ApiResult.Failure -> {
+                    _postsHasMore = false
+                    if (append && previous.isNotEmpty()) {
+                        // Ошибка «показать ещё» не должна стирать уже загруженное.
+                        UiState.Success(previous)
+                    } else {
+                        UiState.Error(result.error.message ?: "Не удалось загрузить посты")
+                    }
+                }
             }
         }
     }
 
-    /** B35: «показать ещё» — тот же endpoint с большим limit. */
+    /** B35: «показать ещё» — догружаем следующую страницу, список не теряем. */
     fun showMorePosts() {
-        loadPosts(postsLimit + 20)
+        loadPosts(postsLimit + 20, append = true)
     }
 
     fun loadPost(id: Long) {

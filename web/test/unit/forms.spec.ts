@@ -223,7 +223,7 @@ describe('inboundEventSchema href (B10)', () => {
   });
 
   it('отклоняет javascript:, data: и protocol-relative', () => {
-    for (const href of ['javascript:alert(1)', 'data:text/html,x', '//evil.example', 'vbscript:x']) {
+    for (const href of ['javascript:alert(1)', 'data:text/html,x', '//evil.example', 'vbscript:x', '/\\evil.example']) {
       expect(inboundEventSchema.safeParse({ title: 'x', href }).success).toBe(false);
     }
   });

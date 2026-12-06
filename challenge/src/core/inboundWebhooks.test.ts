@@ -102,6 +102,10 @@ test('inbound: handleInboundEvent отклоняет javascript: href (B10)', ()
       () => handleInboundEvent(hook, { title: 'x', href: '//evil.example' }, { notifications: service }),
       RangeError,
     );
+    assert.throws(
+      () => handleInboundEvent(hook, { title: 'x', href: '/\\evil.example' }, { notifications: service }),
+      RangeError,
+    );
     assert.equal(notifications.list().length, 0);
     hooks.close();
     notifications.close();

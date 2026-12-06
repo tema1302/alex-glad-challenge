@@ -26,10 +26,12 @@ export function createSseStream<T>(
   const encoder = new TextEncoder();
   let closed = false;
   let controllerRef: ReadableStreamDefaultController<Uint8Array> | null = null;
+  let onAbort: (() => void) | null = null;
 
   const close = (): void => {
     if (closed) return;
     closed = true;
+    if (onAbort && opts.signal) opts.signal.removeEventListener('abort', onAbort);
     try {
       controllerRef?.close();
     } catch {
@@ -56,29 +58,30 @@ export function createSseStream<T>(
       }
     },
     cancel() {
+      if (closed) return;
       closed = true;
       opts.onCancel?.();
     },
   });
 
+  let onAbortLocal: (() => void) | null = null;
   if (opts.signal) {
     if (opts.signal.aborted) {
       closed = true;
       opts.onCancel?.();
     } else {
-      opts.signal.addEventListener(
-        'abort',
-        () => {
-          closed = true;
-          opts.onCancel?.();
-          try {
-            controllerRef?.close();
-          } catch {
-            // уже закрыт
-          }
-        },
-        { once: true },
-      );
+      onAbortLocal = () => {
+        if (closed) return;
+        closed = true;
+        opts.onCancel?.();
+        try {
+          controllerRef?.close();
+        } catch {
+          // уже закрыт
+        }
+      };
+      onAbort = onAbortLocal;
+      opts.signal.addEventListener('abort', onAbortLocal, { once: true });
     }
   }
 

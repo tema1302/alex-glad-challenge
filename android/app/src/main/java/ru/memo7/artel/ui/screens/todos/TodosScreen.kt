@@ -102,13 +102,13 @@ class TodosViewModel(private val repository: ArtelRepository) : ViewModel() {
     private val _adding = MutableStateFlow(false)
     val adding: StateFlow<Boolean> = _adding.asStateFlow()
 
+    private val _refreshing = MutableStateFlow(false)
+    val refreshing: StateFlow<Boolean> = _refreshing.asStateFlow()
+
     init {
         repository.cachedTodos?.let { _state.value = UiState.Success(it) }
         refresh()
     }
-
-    private val _refreshing = MutableStateFlow(false)
-    val refreshing: StateFlow<Boolean> = _refreshing.asStateFlow()
 
     fun refresh() {
         _refreshing.value = true
@@ -176,8 +176,7 @@ private const val MAX_TEXT_LENGTH = 500
 private const val MAX_INTERVAL_HOURS = 168
 
 /** Задачи: список, повтор, complete/dismiss/delete (parity /mcp/todos). */
-@OptIn(ExperimentalLayoutApi::class)
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun TodosScreen(container: AppContainer, onBack: () -> Unit) {
     val vm: TodosViewModel = viewModel(

@@ -53,10 +53,10 @@ function ipWindow(ip: string, now: number): Window {
 
 export function isRateLimited(ip: string = UNKNOWN_IP): boolean {
   const now = Date.now();
-  if (now >= state.global.resetAt) return false;
-  if (state.global.count >= GLOBAL_RATE_LIMIT) return true;
+  // B11: per-IP проверяем независимо от окна глобального счётчика.
   const w = state.ips.get(ip);
-  return w !== undefined && w.count >= RATE_LIMIT && now < w.resetAt;
+  if (w !== undefined && w.count >= RATE_LIMIT && now < w.resetAt) return true;
+  return now < state.global.resetAt && state.global.count >= GLOBAL_RATE_LIMIT;
 }
 
 export function registerFailure(ip: string = UNKNOWN_IP): void {

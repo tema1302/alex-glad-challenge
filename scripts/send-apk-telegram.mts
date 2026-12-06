@@ -144,6 +144,15 @@ function claimDelivery(): boolean {
     // claim ещё нет — это нормально
   }
   try {
+    const owner = readTrimmed(deliveryClaim);
+    // B38: claim от другого APK (новый коммит) не должен блокировать доставку;
+    // --force переотправляет и тот же sha.
+    if (owner && owner !== sha) unlinkSync(deliveryClaim);
+    else if (owner === sha && force) unlinkSync(deliveryClaim);
+  } catch {
+    // claim исчез между stat/read — ниже попробуем захватить заново
+  }
+  try {
     writeFileSync(deliveryClaim, sha, { flag: 'wx' });
     return true;
   } catch (err) {

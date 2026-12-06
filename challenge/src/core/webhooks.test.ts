@@ -24,6 +24,9 @@ test('webhooks: validateWebhookUrl отклоняет небезопасные U
   assert.throws(() => validateWebhookUrl('http://192.168.1.5/h'), RangeError);
   assert.throws(() => validateWebhookUrl('http://172.16.0.1/h'), RangeError);
   assert.throws(() => validateWebhookUrl('http://[::1]/h'), RangeError);
+  // IPv4-mapped IPv6 (hex-форма, как её сериализует URL) — тоже private.
+  assert.throws(() => validateWebhookUrl('http://[::ffff:7f00:1]/h'), RangeError);
+  assert.throws(() => validateWebhookUrl('http://[::ffff:a9fe:a9fe]/h'), RangeError);
   assert.throws(() => validateWebhookUrl('http://metadata.google.internal/h'), RangeError);
   assert.equal(validateWebhookUrl('https://example.com/hook'), 'https://example.com/hook');
 });
@@ -110,6 +113,25 @@ test('webhooks: deliverEvent блокирует DNS-rebinding в private IP', as
     });
     assert.equal(delivered, 0);
     assert.equal(fetched, false);
+    assert.equal(db.listDeliveries()[0].status, 'error');
+    db.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test('webhooks: deliverEvent не следует redirect (B4)', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'webhook-'));
+  try {
+    const db = new WebhookDb(path.join(dir, 'w.sqlite'));
+    db.create({ name: 'a', url: 'https://hooks.example.com/a', events: ['post_published'] });
+    const fetchFn = (async () =>
+      new Response(null, { status: 302, headers: { location: 'http://169.254.169.254/' } })) as typeof fetch;
+    const delivered = await deliverEvent(db, 'post_published', {}, {
+      fetchFn,
+      resolveHost: async () => ['93.184.216.34'],
+    });
+    assert.equal(delivered, 0);
     assert.equal(db.listDeliveries()[0].status, 'error');
     db.close();
   } finally {

@@ -82,15 +82,15 @@ class ProjectsViewModel(private val repository: ArtelRepository) : ViewModel() {
     private val _createState = MutableStateFlow<CreateProjectState>(CreateProjectState.Idle)
     val createState: StateFlow<CreateProjectState> = _createState.asStateFlow()
 
+    private val _refreshing = MutableStateFlow(false)
+    val refreshing: StateFlow<Boolean> = _refreshing.asStateFlow()
+
     init {
         repository.cachedProjects?.let { cached ->
             _state.value = UiState.Success(ProjectsUiState(projects = cached.projects))
         }
         refresh()
     }
-
-    private val _refreshing = MutableStateFlow(false)
-    val refreshing: StateFlow<Boolean> = _refreshing.asStateFlow()
 
     fun refresh() {
         _refreshing.value = true

@@ -875,7 +875,10 @@ export const inboundEventSchema = z.object({
     .trim()
     .max(500)
     .refine(
-      (v) => v === '' || (/^https?:\/\//i.test(v) || (v.startsWith('/') && !v.startsWith('//'))),
+      (v) =>
+        v === '' ||
+        (!v.includes('\\') &&
+          (/^https?:\/\//i.test(v) || (v.startsWith('/') && !v.startsWith('//')))),
       'href должен быть внутренним путём или http(s)-ссылкой',
     )
     .optional(),
