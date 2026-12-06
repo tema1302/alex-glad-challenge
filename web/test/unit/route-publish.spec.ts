@@ -158,7 +158,7 @@ describe('POST /api/telegram/publish', () => {
       type: 'post_published',
       title: 'Пост опубликован',
       body: 'привет x',
-      href: '/telegram/history',
+      href: '/telegram/publish#history',
     });
     expect(mocks.award).toHaveBeenCalledWith('post_published');
     expect(mocks.deliverEvent).toHaveBeenCalledWith(
