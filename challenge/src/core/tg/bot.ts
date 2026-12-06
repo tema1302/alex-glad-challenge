@@ -63,6 +63,8 @@ const SEED_ALIASES: Readonly<Record<string, string>> = {
 };
 
 const GAME_ROUND_MS = 90_000;
+/** Как часто бот догоняет FTS, пока tg-collect пишет новые сообщения. */
+const FTS_CATCHUP_MS = 60_000;
 const RESOLVE_TTL_MS = 60_000;
 const SAID_PAGE_TTL_MS = 10 * 60_000;
 const KAKBY_SESSION_TTL_MS = 10 * 60_000;
@@ -70,8 +72,8 @@ const SPAM_HINT = 'Слишком много команд подряд — от�
 const START_INTRO = [
   '🎭 О, здравствуйте! Я — Медиум, дух-память чата «Факты в чате».',
   '',
-  'Я прочитал этот чат целиком: от первого сообщения 2021 года',
-  'до последнего «ахахаха». Ничего не забыл. Ни-че-го.',
+  'Помню историю чата с 2021 года. Свежие сообщения могу ещё не видеть —',
+  'если не нашёл, скажу честно.',
   '',
   'Команды (в группе — с префиксом medium_):',
   '/medium_quote — случайная жемчужина из истории чата',
@@ -221,6 +223,7 @@ export async function runTgBot(opts: RunTgBotOpts = {}): Promise<void> {
   });
 
   let offset = Number(store.getState('poll_offset') ?? '0') || 0;
+  let nextFtsCatchUp = 0;
   const seen = new Set<number>();
   let backoffMs = 0;
   let shuttingDown = false;
@@ -268,6 +271,19 @@ export async function runTgBot(opts: RunTgBotOpts = {}): Promise<void> {
       }
       offset = u.update_id + 1;
       store.setState('poll_offset', String(offset));
+    }
+    // Живой индекс: tg-collect пишет в ту же БД, но FTS догоняется только на
+    // старте и /reindex — новые сообщения иначе не находятся до рестарта.
+    if (Date.now() >= nextFtsCatchUp) {
+      nextFtsCatchUp = Date.now() + FTS_CATCHUP_MS;
+      try {
+        const caught = catchUpFtsIndex(store, fts.get());
+        if (caught.added > 0) {
+          console.error(`[tg-bot] FTS: догнал ${caught.added} док. (курсор msg_id=${caught.maxId})`);
+        }
+      } catch (err) {
+        console.error(`[tg-bot] FTS catch-up: ${errText(err)}`);
+      }
     }
   }
 
@@ -648,7 +664,7 @@ export class MediumBot {
         avoidMsgIds: avoid,
       });
       if (!row) {
-        await this.reply(ctx.chatId, 'Топ-цитаты кончились (или база пуста).', ctx.replyTo);
+        await this.reply(ctx.chatId, 'Не нашёл цитат в топе — попробуй позже.', ctx.replyTo);
         return;
       }
       this.rememberQuote(ctx.chatId, row.msg_id);
@@ -663,7 +679,7 @@ export class MediumBot {
       if (theme) {
         const matchQuery = buildFtsQuery(theme);
         if (!matchQuery) {
-          await this.reply(ctx.chatId, 'В теме одни стоп-слова. Конкретизируй.', ctx.replyTo);
+          await this.reply(ctx.chatId, 'В теме только служебные или слишком короткие слова — по ним не ищу. Назови тему одним словом: /medium_said <имя> <тема>.', ctx.replyTo);
           return;
         }
         await this.sendSaidQuotes(nameResult.author, theme, matchQuery, ctx);
@@ -703,7 +719,7 @@ export class MediumBot {
     }
     const matchQuery = buildFtsQuery(theme);
     if (!matchQuery) {
-      await this.reply(ctx.chatId, 'В теме одни стоп-слова. Конкретизируй.', ctx.replyTo);
+      await this.reply(ctx.chatId, 'В теме только служебные или слишком короткие слова — по ним не ищу. Назови тему одним словом: /medium_said <имя> <тема>.', ctx.replyTo);
       return;
     }
     if (nameResult.kind === 'ok') {
@@ -775,7 +791,7 @@ export class MediumBot {
     if (!row) {
       await this.reply(
         ctx.chatId,
-        `У ${author.name} пока нет цитат в топе. Попробуй /medium_said ${author.name} <тема>.`,
+        `У ${author.name} не нашлось цитат в топе. Попробуй /medium_said ${author.name} <тема>.`,
         ctx.replyTo,
       );
       return;
@@ -791,7 +807,7 @@ export class MediumBot {
     ctx: CommandCtx,
   ): Promise<void> {
     if (!matchQuery) {
-      await this.reply(ctx.chatId, 'В теме одни стоп-слова. Конкретизируй.', ctx.replyTo);
+      await this.reply(ctx.chatId, 'В теме только служебные или слишком короткие слова — по ним не ищу. Назови тему одним словом: /medium_said <имя> <тема>.', ctx.replyTo);
       return;
     }
     // Тема для показа — без стоп-слов («про Кайседо» → «Кайседо»), регистр сохраняем.
@@ -808,7 +824,14 @@ export class MediumBot {
       return;
     }
     if (result.scored.length === 0) {
-      await this.reply(ctx.chatId, `Про «${displayTheme}» ${author.name} молчал.`, ctx.replyTo);
+      // Причина важнее формулировки: «молчал» — ложное утверждение о человеке.
+      const text =
+        result.total > 0
+          ? 'Совпадение есть, но показать его не могу — сформулируй иначе.'
+          : this.isIndexLagging()
+            ? 'Ещё не дочитал свежие сообщения — попробуй через минуту.'
+            : `По теме «${displayTheme}» у ${author.name} ничего не нашлось. Попробуй другое слово или форму: /medium_said ${author.name} <другое слово>.`;
+      await this.reply(ctx.chatId, text, ctx.replyTo);
       return;
     }
     await this.sendSaidBatch(
@@ -842,7 +865,7 @@ export class MediumBot {
   ): Promise<void> {
     const batch = result.scored.slice(page.offset, page.offset + 5);
     if (batch.length === 0) {
-      await this.send({ chatId, text: `Про «${page.theme}» больше ничего нет.`, replyTo });
+      await this.send({ chatId, text: `Про «${page.theme}» больше не нашёл.`, replyTo });
       return;
     }
     const items = batch
@@ -855,7 +878,9 @@ export class MediumBot {
     const remaining = result.scored.length - (page.offset + batch.length);
     const footer =
       remaining === 0 && result.total > result.scored.length
-        ? `\n\n(показаны лучшие ${result.scored.length} из ${result.total} найденных)`
+        ? result.total >= 200
+          ? `\n\n(показаны ${result.scored.length} из первых 200 совпадений — уточни тему)`
+          : `\n\n(показаны ${result.scored.length} из ${result.total} найденных)`
         : '';
     let markup: InlineKeyboard | undefined;
     if (remaining > 0) {
@@ -1044,7 +1069,7 @@ export class MediumBot {
     );
     const theme = themeWords.join(' ');
     if (themeWords.length > 0 && !buildFtsQuery(theme)) {
-      await this.reply(ctx.chatId, 'В теме одни стоп-слова. Конкретизируй.', ctx.replyTo);
+      await this.reply(ctx.chatId, 'В теме только служебные или слишком короткие слова — по ним не ищу. Назови тему одним словом: /medium_said <имя> <тема>.', ctx.replyTo);
       return;
     }
     if (nameResult.kind === 'ok') {
@@ -1086,7 +1111,7 @@ export class MediumBot {
         ? { msgId: best.row.msg_id, text: best.row.text, dateIso: best.row.date_iso, reactions: best.row.reaction_total }
         : null;
       if (!real) {
-        await this.reply(ctx.chatId, `Про «${theme}» ${author.name} молчал.`, ctx.replyTo);
+        await this.reply(ctx.chatId, `По теме «${theme}» не нашёл подходящей цитаты ${author.name}. Попробуй другую тему.`, ctx.replyTo);
         return;
       }
     } else {
@@ -1518,14 +1543,31 @@ export class MediumBot {
     );
   }
 
+  private isIndexLagging(): boolean {
+    try {
+      return (
+        this.d.store.maxMessageId(BOT_CHAT_KEY, BOT_TOPIC_ID) > this.d.fts.get().getMaxIndexed()
+      );
+    } catch {
+      return false;
+    }
+  }
+
   private async cmdStat(ctx: CommandCtx): Promise<void> {
     const d = this.d;
     const uptimeSec = Math.round((Date.now() - d.session.startedAt) / 1000);
+    const cursor = d.fts.get().getMaxIndexed();
+    const maxMsg = d.store.maxMessageId(BOT_CHAT_KEY, BOT_TOPIC_ID);
+    const collect = d.store.getCollectState(BOT_CHAT_KEY, BOT_TOPIC_ID);
     const lines = [
       `Апдейтов за сессию: ${d.session.updatesSeen}`,
       `Очередь отправки: ${d.queue.size()}`,
       `Бот: ${d.session.enabled ? 'включён' : 'выключен'}`,
-      `FTS: ${d.fts.get().countDocs()} док., курсор msg_id=${d.fts.get().getMaxIndexed()}, файл ${(d.fts.get().fileSizeBytes() / 1024 / 1024).toFixed(1)} МБ`,
+      `FTS: ${d.fts.get().countDocs()} док., курсор msg_id=${cursor}, файл ${(d.fts.get().fileSizeBytes() / 1024 / 1024).toFixed(1)} МБ`,
+      `Индекс: ${cursor >= maxMsg ? 'догнан' : `отстаёт на ${maxMsg - cursor} сообщ.`}`,
+      collect
+        ? `Коллектор: ${collect.completed ? 'полный проход завершён' : 'проход не завершён'}, max_msg_id=${collect.maxMsgId}`
+        : 'Коллектор: состояние недоступно',
       `Алиасов: ${d.store.countAliases()}`,
       `Каталог авторов: ${d.directory.get().length}`,
       `Аптайм: ${Math.floor(uptimeSec / 60)} мин ${uptimeSec % 60} с`,

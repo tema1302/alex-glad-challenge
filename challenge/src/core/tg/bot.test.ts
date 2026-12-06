@@ -73,6 +73,9 @@ function makeBot(
       date_iso: string;
       reaction_total: number;
     };
+    /** Лаг FTS: max msg_id в tg_messages и курсор индекса. */
+    maxMessageId?: number;
+    ftsCursor?: number;
   } = {},
 ): BotHarness {
   const sent: OutboundMessage[] = [];
@@ -115,8 +118,15 @@ function makeBot(
       sampleAuthorQuotes: () => [],
       listAliases: () => new Map(),
       getMessagesByKeys: () => opts.said?.rows ?? new Map(),
+      maxMessageId: () => opts.maxMessageId ?? 0,
+      getCollectState: () => null,
     },
-    fts: { get: () => ({ search: () => opts.said?.hits ?? [] }) },
+    fts: {
+      get: () => ({
+        search: () => opts.said?.hits ?? [],
+        getMaxIndexed: () => opts.ftsCursor ?? 0,
+      }),
+    },
     queue,
     commandQueue: new UserCommandQueue(),
     kakbyLimiter: new ConcurrencyLimiter(3),
@@ -779,6 +789,30 @@ test('/сказал: >5 результатов → кнопка «Ещё», ко
   assert.match(second.text, /6\. \[01\.01\.2024\] Цитата номер 2/);
   assert.match(second.text, /7\. \[01\.01\.2024\] Цитата номер 1/);
   assert.equal(second.markup, undefined, 'кнопки больше нет — лист закончился');
+});
+
+test('FC-05 /сказал: нет совпадений, хиты без строк и лаг индекса — разные тексты', async () => {
+  const author = DIRECTORY[0]!;
+  const call = async (h: BotHarness): Promise<string> => {
+    await (h.bot as unknown as {
+      sendSaidQuotes(a: unknown, t: string, q: string, c: unknown): Promise<void>;
+    }).sendSaidQuotes(author, 'парковка', 'парковка* OR парковк*', ctx());
+    return h.sent.at(-1)!.text;
+  };
+
+  const none = await call(makeBot({ said: { hits: [], rows: new Map() } }));
+  assert.match(none, /ничего не нашлось/);
+  assert.doesNotMatch(none, /молчал/);
+
+  const orphan = await call(
+    makeBot({ said: { hits: [{ topicId: 0, msgId: 1 }], rows: new Map() } }),
+  );
+  assert.match(orphan, /Совпадение есть, но показать его не могу/);
+
+  const lag = await call(
+    makeBot({ said: { hits: [], rows: new Map() }, maxMessageId: 100, ftsCursor: 50 }),
+  );
+  assert.match(lag, /не дочитал свежие сообщения/);
 });
 
 test('/сказал: неизвестный/просроченный токен пагинации → «Лист устарел»', async () => {

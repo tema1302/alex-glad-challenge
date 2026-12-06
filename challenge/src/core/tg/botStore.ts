@@ -312,6 +312,36 @@ export class BotStore {
     return result;
   }
 
+  /** Наибольший msg_id, подлежащий индексации (для честного лага FTS). */
+  maxMessageId(chatKey: string, topicId: number): number {
+    const row = this.db
+      .prepare(
+        `SELECT MAX(msg_id) AS maxId FROM tg_messages
+         WHERE chat_id = ? AND topic_id = ? AND text <> '' AND from_id IS NOT NULL`,
+      )
+      .get(chatKey, topicId) as { maxId: number | null };
+    return row.maxId ?? 0;
+  }
+
+  /** Курсор коллектора, если таблица есть: бот и tg-collect делят tg.sqlite. */
+  getCollectState(
+    chatKey: string,
+    topicId: number,
+  ): { maxMsgId: number; completed: boolean } | null {
+    const table = this.db
+      .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tg_collect_state'`)
+      .get();
+    if (!table) return null;
+    const row = this.db
+      .prepare(
+        `SELECT max_msg_id, completed FROM tg_collect_state
+         WHERE chat_key = ? AND topic_id = ?`,
+      )
+      .get(chatKey, topicId) as { max_msg_id: number | null; completed: number } | undefined;
+    if (!row) return null;
+    return { maxMsgId: row.max_msg_id ?? 0, completed: row.completed === 1 };
+  }
+
   /** Батч текстовых сообщений с атрибуцией после курсора — для сборки FTS. */
   iterMessagesAfter(
     chatKey: string,

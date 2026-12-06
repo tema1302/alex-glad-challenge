@@ -245,6 +245,27 @@ test('BotStore: randomAuthorGameQuote (40–400/реакции/no-http/avoid) и
   }
 });
 
+test('FtsStore: единый нормализатор — падежи, ё, короткие токены, счёт', () => {
+  const s = makeStores();
+  try {
+    const base = makeRows(1)[0]!;
+    s.tg.upsertMessages([
+      { ...base, msg_id: 1, text: 'Обсуждали парковки у ТТК', from_id: '100', from_name: 'Saveliy' },
+      { ...base, msg_id: 2, text: 'Ёлка и подъезд', from_id: '100' },
+      { ...base, msg_id: 3, text: 'Счёт 3:0 в нашу пользу', from_id: '100' },
+      { ...base, msg_id: 4, text: 'Про ИИ и модели', from_id: '100' },
+    ]);
+    catchUpFtsIndex(s.bot, s.fts);
+    assert.equal(s.fts.search(CHAT, buildFtsQuery('парковка'), '100', 10).length, 1, 'падеж');
+    assert.equal(s.fts.search(CHAT, buildFtsQuery('ёлка'), '100', 10).length, 1, 'ё в запросе');
+    assert.equal(s.fts.search(CHAT, buildFtsQuery('елка'), '100', 10).length, 1, 'е вместо ё');
+    assert.equal(s.fts.search(CHAT, buildFtsQuery('3:0'), '100', 10).length, 1, 'счёт фразой');
+    assert.equal(s.fts.search(CHAT, buildFtsQuery('ИИ'), '100', 10).length, 1, 'короткий токен');
+  } finally {
+    s.close();
+  }
+});
+
 test('FtsStore + catchUpFtsIndex: сборка, инкремент, поиск по автору и морфологии', () => {
   const s = makeStores();
   try {

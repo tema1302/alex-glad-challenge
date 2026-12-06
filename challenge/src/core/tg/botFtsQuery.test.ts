@@ -7,9 +7,22 @@ test('tokenizeTheme: нормализация, стоп-слова, дедуп',
   assert.deepEqual(tokens, ['парковка', 'ттк', 'парковку']); // «про» — стоп-слово (предлог)
 });
 
-test('buildFtsQuery: префиксная морфология через OR', () => {
-  assert.equal(buildFtsQuery('судейство Челси'), 'судейство* OR челси*');
-  assert.equal(buildFtsQuery('судьи'), 'судьи*');
+test('buildFtsQuery: префикс + стем + вариант с ё', () => {
+  const q = buildFtsQuery('судейство Челси');
+  assert.ok(q.includes('судейство*'), 'оригинал');
+  assert.ok(q.includes('судейств*'), 'стем без падежного суффикса');
+  assert.ok(q.includes('челси*'), 'оригинал');
+  assert.ok(q.includes('челс*'), 'стем');
+  const yo = buildFtsQuery('ёлка');
+  assert.ok(yo.includes('елка*') && yo.includes('ёлка*'), 'обе формы ё/е');
+});
+
+test('buildFtsQuery: падежи и короткие значимые токены не теряются', () => {
+  const q = buildFtsQuery('парковки');
+  assert.ok(q.includes('парковки*'));
+  assert.ok(q.includes('парковк*'), '«парковки» находит «парковка»');
+  assert.ok(buildFtsQuery('ИИ').includes('ии*'), 'двухбуквенный токен остаётся');
+  assert.ok(buildFtsQuery('3:0').includes('"3 0"'), 'счёт — фразой');
 });
 
 test('buildFtsQuery: пусто/стоп-слова → пустая строка', () => {
@@ -17,9 +30,10 @@ test('buildFtsQuery: пусто/стоп-слова → пустая строк�
   assert.equal(buildFtsQuery('и на не что'), '');
 });
 
-test('buildFtsQuery: кап на число токенов', () => {
-  const q = buildFtsQuery('а б в г д е ж'.split('').join(' ') + ' арбуз груша слива яблоко банан апельсин');
-  assert.equal(q.split(' OR ').length, 6);
+test('buildFtsQuery: кап на число исходных токенов', () => {
+  const q = buildFtsQuery('арбуз груша слива яблоко банан апельсин манго', 3);
+  assert.ok(q.includes('арбуз*') && q.includes('груша*') && q.includes('слива*'));
+  assert.ok(!q.includes('яблоко*'), 'седьмой/четвёртый токен отрезан');
 });
 
 test('themeFromReplyText: 3–5 значимых слов реплики', () => {

@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { TgMessageRow } from './tgStore.js';
+import { normalizeFtsText } from './ftsText.js';
 
 const SCHEMA = `
 CREATE VIRTUAL TABLE IF NOT EXISTS fts_msg USING fts5(
@@ -97,7 +98,14 @@ export class FtsStore {
     this.db.exec('BEGIN');
     try {
       for (const r of rows) {
-        this.insertStmt.run(r.text, r.chat_id, r.topic_id, r.from_id, r.msg_id, r.date_iso);
+        this.insertStmt.run(
+          normalizeFtsText(r.text),
+          r.chat_id,
+          r.topic_id,
+          r.from_id,
+          r.msg_id,
+          r.date_iso,
+        );
       }
       this.db.exec('COMMIT');
     } catch (err) {
