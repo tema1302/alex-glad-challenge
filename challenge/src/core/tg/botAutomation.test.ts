@@ -217,7 +217,7 @@ test('cmdPost: пустой вызов и короткая тема — usage', 
   await h.commands.cmdPost('artemia ok', CHAT);
   assert.equal(h.postCalls.length, 0);
   assert.equal(h.sent.length, 2);
-  assert.match(h.sent[0]?.text ?? '', /Формат: \/пост <блог> \[publish\] <тема>/);
+  assert.match(h.sent[0]?.text ?? '', /Формат: \/пост <блог> <тема>/);
   assert.match(h.sent[1]?.text ?? '', /Формат: \/пост/);
 });
 
@@ -245,21 +245,11 @@ test('cmdPost: без publish создаёт черновик и показыв�
   assert.match(h.sent[1]?.text ?? '', /публикация не выполнялась/);
 });
 
-test('cmdPost: publish + комментарий через | публикует в TG', async () => {
+test('cmdPost: publish из бота выключен — публикуем из веб-хаба', async () => {
   const h = makeHarness();
   await h.commands.cmdPost('artemia publish Рождество | служба в 9:00', CHAT);
-  assert.deepEqual(h.postCalls, [
-    {
-      blogId: 2,
-      req: {
-        topic: 'Рождество',
-        comment: 'служба в 9:00',
-        variants: 1,
-        publish: true,
-      },
-    },
-  ]);
-  assert.match(h.sent[1]?.text ?? '', /✅ «Артемия Артель»: пост опубликован в TG \(#100\)/);
+  assert.deepEqual(h.postCalls, [], 'публикация из бота не запускается');
+  assert.match(h.sent[0]?.text ?? '', /Публикация из TG-бота выключена/);
 });
 
 test('cmdPost: ошибка генерации/публикации — redact без URL и токенов', async () => {
@@ -268,7 +258,7 @@ test('cmdPost: ошибка генерации/публикации — redact �
       'Telegram fetch https://api.telegram.org/bot123/sendMessage упал (Bearer tok12345)',
     ),
   });
-  await h.commands.cmdPost('artemia publish Рождество', CHAT);
+  await h.commands.cmdPost('artemia Рождество', CHAT);
   const text = h.sent.at(-1)?.text ?? '';
   assert.match(text, /⚠️ «Артемия Артель»: не удалось создать пост — /);
   assert.match(text, /<url>/);

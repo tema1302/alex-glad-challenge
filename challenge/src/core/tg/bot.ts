@@ -688,7 +688,7 @@ export class MediumBot {
         excludeFromId: BOT_CHANNEL_FROM_ID,
         avoidMsgIds: avoid,
       });
-      if (!row) {
+      if (!row || hasActiveLink(row.text)) {
         await this.reply(ctx.chatId, 'Не нашёл подходящих цитат — попробуй позже.', ctx.replyTo);
         return;
       }
@@ -819,7 +819,7 @@ export class MediumBot {
     // кап окна: пул одного автора узкий, avoid в COUNT+OFFSET вычитает дочерна
     const avoid = this.lastQuotesFor(ctx.chatId, MediumBot.QUOTE_AVOID_NARROW);
     const row = this.d.store.randomAuthorQuote(BOT_CHAT_KEY, BOT_TOPIC_ID, author.fromId, 3, avoid);
-    if (!row) {
+    if (!row || hasActiveLink(row.text)) {
       await this.reply(
         ctx.chatId,
         `У ${author.name} не нашлось подходящих цитат. Попробуй /medium_said ${author.name} <тема>.`,
@@ -882,6 +882,7 @@ export class MediumBot {
     );
     const now = Date.now();
     const scored = [...rows.values()]
+      .filter((row) => !hasActiveLink(row.text))
       .map((row) => ({ row, score: scoreQuote(row.reaction_total, row.date_iso, now) }))
       .sort((a, b) => b.score - a.score);
     return { scored, total: hits.length };
@@ -958,7 +959,7 @@ export class MediumBot {
       excludeFromId: BOT_CHANNEL_FROM_ID,
       avoidMsgIds: avoid,
     });
-    if (!quote || !quote.from_id) {
+    if (!quote || !quote.from_id || hasActiveLink(quote.text)) {
       await this.reply(ctx.chatId, 'Не нашёл цитату для раунда — попробуй позже.', ctx.replyTo);
       return;
     }
@@ -1150,7 +1151,7 @@ export class MediumBot {
       );
       const now = Date.now();
       const best = [...rows.values()]
-        .filter((r) => r.text.length >= 40 && r.text.length <= 400 && !r.text.includes('http'))
+        .filter((r) => r.text.length >= 40 && r.text.length <= 400 && !hasActiveLink(r.text))
         .map((row) => ({ row, score: scoreQuote(row.reaction_total, row.date_iso, now) }))
         .sort((a, b) => b.score - a.score)[0];
       real = best
@@ -1312,7 +1313,7 @@ export class MediumBot {
         );
         const now = Date.now();
         const best = [...rows.values()]
-          .filter((r) => r.text.length >= 40 && r.text.length <= 400 && !r.text.includes('http'))
+          .filter((r) => r.text.length >= 40 && r.text.length <= 400 && !hasActiveLink(r.text))
           .map((row) => ({ row, score: scoreQuote(row.reaction_total, row.date_iso, now) }))
           .sort((a, b) => b.score - a.score)
           .slice(0, 5);
@@ -1872,6 +1873,11 @@ function stripSpiritMarker(text: string): string {
   const nl = text.indexOf('\n');
   const first = nl < 0 ? text : text.slice(0, nl);
   return first.trimStart().startsWith('🎭') ? (nl < 0 ? '' : text.slice(nl + 1).trim()) : text;
+}
+
+/** Активная ссылка/@упоминание: Telegram авто-линкует, бот не должен это постить. */
+export function hasActiveLink(text: string): boolean {
+  return /https?:\/\/|www\.|t\.me\/|(?<![a-z0-9_])@[a-z0-9_]{3,}/i.test(text);
 }
 
 /** 1 день / 2 дня / 5 дней — для серии и рекорда. */

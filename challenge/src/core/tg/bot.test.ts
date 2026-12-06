@@ -3,7 +3,12 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { MediumBot, buildKakbyMessages, weightedDistractors } from './bot.js';
+import {
+  MediumBot,
+  buildKakbyMessages,
+  hasActiveLink,
+  weightedDistractors,
+} from './bot.js';
 import { BotAutomationCommands } from './botAutomation.js';
 import type { BlogRow } from '../db.js';
 import { GamificationDb, EVENT_POINTS } from '../gamification.js';
@@ -398,6 +403,13 @@ test('FC-06 /off: кнопки said:/g: после выключения не р�
   await h.bot.handleUpdate(saidCallback('said:nope'));
   assert.equal(h.answered.at(-1), 'Бот выключен.');
   assert.equal(h.sent.length, 0);
+});
+
+test('FC-17: цитаты со ссылкой/@упоминанием не публикуются', () => {
+  assert.equal(hasActiveLink('смотри https://evil.test'), true);
+  assert.equal(hasActiveLink('пиши @nick'), true);
+  assert.equal(hasActiveLink('t.me/channel'), true);
+  assert.equal(hasActiveLink('обычная цитата про парковку'), false);
 });
 
 test('FC-09: публичное интро без инженерного жаргона', async () => {
