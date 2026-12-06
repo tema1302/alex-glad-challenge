@@ -274,8 +274,13 @@ export default function ChatSessionPage() {
         actions={<BackButton fallbackHref="/chat" label="сессии" />}
       />
 
-      {/* Панель управления */}
+      {/* Панель управления: свёрнута, чтобы диалог был первым на экране. */}
       <Card label="Параметры">
+        <details>
+          <summary className="cursor-pointer text-sm font-medium text-dim">
+            Настройки сессии: стратегия, LLM, память, system-промпт
+          </summary>
+          <div className="mt-3">
         <div className="flex flex-wrap items-end gap-4">
           <label className="text-sm">
             <span className="block text-xs font-medium text-dim">Стратегия</span>
@@ -348,6 +353,8 @@ export default function ChatSessionPage() {
             {savingSystem ? 'сохраняю…' : 'сохранить system'}
           </Button>
         </div>
+          </div>
+        </details>
       </Card>
 
       {/* Панели P2b: memory / branches / profile / constraints. Опциональные, не блокируют чат. */}
@@ -380,7 +387,7 @@ export default function ChatSessionPage() {
           const el = e.currentTarget;
           stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
         }}
-        className="h-[40vh] space-y-3 overflow-y-auto rounded-md border border-line bg-bg p-4"
+        className="h-[52vh] space-y-3 overflow-y-auto rounded-md border border-line bg-bg p-4"
       >
         {messages.length === 0 && (
           <p className="text-sm text-dim">История пуста. Отправьте сообщение ниже.</p>
@@ -409,7 +416,7 @@ export default function ChatSessionPage() {
       )}
 
       {/* Ввод */}
-      <section className="flex flex-col gap-2 sm:flex-row">
+      <section className="sticky bottom-0 z-10 -mx-2 flex flex-col gap-2 rounded-md bg-bg/95 p-2 backdrop-blur sm:flex-row">
         <textarea
           className={`w-full flex-1 resize-none ${INPUT_CLASS}`}
           rows={2}

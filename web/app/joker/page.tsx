@@ -306,7 +306,7 @@ export default function JokerPage() {
           const el = e.currentTarget;
           stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
         }}
-        className="h-[50vh] space-y-3 overflow-y-auto rounded-md border border-line bg-bg p-4"
+        className="h-[55vh] space-y-3 overflow-y-auto rounded-md border border-line bg-bg p-4"
       >
         {messages.length === 0 && (
           <p className="text-sm text-dim">
@@ -363,7 +363,7 @@ export default function JokerPage() {
 
       {/* Ввод */}
       <form
-        className="flex flex-col gap-2 sm:flex-row"
+        className="sticky bottom-0 z-10 -mx-2 flex flex-col gap-2 rounded-md bg-bg/95 p-2 backdrop-blur sm:flex-row"
         onSubmit={(e) => { e.preventDefault(); void send(); }}
       >
         <textarea
