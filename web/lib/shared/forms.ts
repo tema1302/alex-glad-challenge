@@ -43,6 +43,39 @@ export const chatSendSchema = z.object({
 });
 export type ChatSendInput = z.infer<typeof chatSendSchema>;
 
+// POST /api/joke/session — шутник (llm жёстко local на сервере, поле не принимается).
+export const jokeSendSchema = z.object({
+  text: z.string().trim().min(1, 'Введите сообщение').max(8000, 'Слишком длинное сообщение'),
+  temperature: z.coerce.number().min(0.3, 'temp: 0.3..1.2').max(1.2, 'temp: 0.3..1.2').optional(),
+});
+export type JokeSendInput = z.infer<typeof jokeSendSchema>;
+
+// PATCH /api/joke/session — сброс истории.
+export const jokeResetSchema = z.object({
+  reset: z.boolean().optional(),
+});
+export type JokeResetInput = z.infer<typeof jokeResetSchema>;
+
+// POST /api/todos/[id] — действие над задачей.
+export const todoActionSchema = z.object({
+  action: z.enum(['complete', 'dismiss', 'delete']),
+});
+export type TodoActionInput = z.infer<typeof todoActionSchema>;
+
+// POST /api/evolute/agent — RAG-ответ по чату Evolute (SSE).
+const evoluteHistoryItemSchema = z.object({
+  role: z.enum(['user', 'assistant']),
+  content: z.string().max(8000, 'Слишком длинная реплика в истории'),
+});
+export const evoluteAgentSchema = z.object({
+  query: z.string().trim().min(1, 'Введите вопрос').max(2000, 'Слишком длинный запрос'),
+  history: z.array(evoluteHistoryItemSchema).max(20, 'Слишком длинная история').optional(),
+  k: z.coerce.number().int().min(1).max(8).optional(),
+  llm: z.enum(['local', 'cloud']).optional(),
+  noRag: z.boolean().optional(),
+});
+export type EvoluteAgentInput = z.infer<typeof evoluteAgentSchema>;
+
 // POST /api/chat — создать сессию.
 export const chatSessionCreateSchema = z.object({
   strategy: strategyNameSchema.optional(),

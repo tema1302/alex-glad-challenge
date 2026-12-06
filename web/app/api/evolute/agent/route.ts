@@ -3,13 +3,13 @@
 // /api/rag/query (Retriever + answerWithRag + pickLlmClient через chokepoint),
 // отличие: ChatSourceFilter жёстко зафиксирован на chatKey Evolute — агент ищет
 // только по этому чату, история диалога приходит от клиента (без DialogDb).
-// Схема запроса локальная (не в lib/shared/forms): forms.ts сознательно не
-// трогаем. SSE-контракт — web/lib/shared/sse.ts (stage/token/done/error).
+// Схема запроса — в lib/shared/forms.ts (B30).
+// SSE-контракт — web/lib/shared/sse.ts (stage/token/done/error).
 import 'server-only';
 import { NextRequest } from 'next/server';
-import { z } from 'zod';
 
 import type { SseEvent, SseSource, SseQuote, SseDebug } from '../../../../lib/shared/sse';
+import { evoluteAgentSchema } from '../../../../lib/shared/forms';
 import { pickLlmClient } from '../../../../lib/server/llm';
 import { getRagStore, withDb } from '../../../../lib/server/db';
 import {
@@ -27,19 +27,6 @@ export const dynamic = 'force-dynamic';
 
 // «Evolute Club | Эволют Чат», топик i-Space 2025 (наполняется challenge/update-evolute.ts).
 const EVOLUTE_CHAT_KEY = '-1001508192874';
-
-const historyItemSchema = z.object({
-  role: z.enum(['user', 'assistant']),
-  content: z.string().max(8000, 'Слишком длинная реплика в истории'),
-});
-
-export const evoluteAgentSchema = z.object({
-  query: z.string().trim().min(1, 'Введите вопрос').max(2000, 'Слишком длинный запрос'),
-  history: z.array(historyItemSchema).max(20, 'Слишком длинная история').optional(),
-  k: z.coerce.number().int().min(1).max(8).optional(),
-  llm: z.enum(['local', 'cloud']).optional(),
-  noRag: z.boolean().optional(),
-});
 
 function toSseSource(s: ScoredChunk): SseSource {
   const m = s.chunk.metadata;
