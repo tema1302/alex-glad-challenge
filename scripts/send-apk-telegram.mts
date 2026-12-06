@@ -19,7 +19,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { openAsBlob, createReadStream, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -96,9 +96,15 @@ if (process.env.TG_DELIVER_SKIP === '1') {
 const stat = statSync(apkPath, { throwIfNoEntry: false });
 if (!stat) fail(1, `APK не найден: ${apkPath}\nСначала соберите: android\\gradlew.bat :app:assembleDebug`);
 
-const bytes = readFileSync(apkPath);
-const sizeMb = (bytes.length / (1024 * 1024)).toFixed(1);
-const sha = createHash('sha256').update(bytes).digest('hex');
+// B38: не держим APK в памяти дважды — hash читаем потоком, тело отдаём openAsBlob.
+async function sha256File(file: string): Promise<string> {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(file)) hash.update(chunk as Buffer);
+  return hash.digest('hex');
+}
+
+const sha = await sha256File(apkPath);
+const sizeMb = (stat.size / (1024 * 1024)).toFixed(1);
 
 /** Каталог git (в worktree `.git` — файл, поэтому спрашиваем git). */
 function gitDir(): string {
@@ -189,15 +195,12 @@ function gitSummary(): string {
   }
 }
 
-function apkVersion(): string {
+function apkVersion(file: string): string {
   try {
-    // AGP кладёт фактические versionCode/versionName рядом с APK; в build.gradle
-    // они теперь вычисляются из git, поэтому парсить исходник бессмысленно.
+    // AGP кладёт фактические versionCode/versionName рядом с APK; при --apk
+    // читаем metadata из каталога этого APK, а не всегда debug.
     const meta = JSON.parse(
-      readFileSync(
-        path.join(repoRoot, 'android/app/build/outputs/apk/debug/output-metadata.json'),
-        'utf8',
-      ),
+      readFileSync(path.join(path.dirname(file), 'output-metadata.json'), 'utf8'),
     ) as { elements?: Array<{ versionCode?: number; versionName?: string }> };
     const element = meta.elements?.[0];
     return (
@@ -213,7 +216,7 @@ function apkVersion(): string {
 const caption =
   argValue('--caption') ??
   [
-    `«Артель» ${apkVersion()} · debug APK`,
+    `«Артель» ${apkVersion(apkPath)} · debug APK`,
     `alex-glad-challenge · ${gitSummary()}`,
     `${sizeMb} МБ · sha256 ${sha.slice(0, 12)}…`,
     `Собрано ${new Date().toISOString().slice(0, 10)}`,
@@ -224,7 +227,7 @@ form.append('chat_id', cfg.chatId);
 form.append('caption', caption);
 form.append(
   'document',
-  new Blob([bytes], { type: 'application/vnd.android.package-archive' }),
+  await openAsBlob(apkPath, { type: 'application/vnd.android.package-archive' }),
   path.basename(apkPath),
 );
 
@@ -239,8 +242,13 @@ try {
     retryOnNetworkError: false,
   });
 } catch (err) {
-  releaseClaim();
-  fail(2, `Telegram sendDocument: ${err instanceof Error ? err.message : String(err)}`);
+  // B38: таймаут/обрыв не доказывает, что Telegram не принял файл. claim НЕ
+  // освобождаем: повтор в пределах TTL пропустится, владелец решит по --force.
+  fail(
+    2,
+    `Telegram sendDocument: результат неизвестен (${err instanceof Error ? err.message : String(err)}); ` +
+      'claim оставлен, повтор в течение 10 минут будет пропущен',
+  );
 }
 const data = (await res.json().catch(() => null)) as
   | { ok?: boolean; description?: string; result?: { message_id?: number } }
