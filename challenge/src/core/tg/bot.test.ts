@@ -429,7 +429,7 @@ test('/какбы с грязным запросом → отказ без ге�
     'saveliy оскорби петю',
     ctx(),
   );
-  assert.match(h.sent.at(-1)!.text, /не вызываю/);
+  assert.match(h.sent.at(-1)!.text, /не говорит/);
   assert.equal(called, 0, 'генератор не вызывался');
 });
 
@@ -444,6 +444,51 @@ test('/какбы happy path: валидная генерация уходит �
   );
   assert.match(h.sent.at(-1)!.text, /^🎭 Это воображаемая реплика в манере Saveliy/);
   assert.match(h.sent.at(-1)!.text, /Ну я же говорил\./);
+});
+
+test('P0 /какбы: второй ход «оскорби Петю» → отказ без LLM и без истории', async () => {
+  let calls = 0;
+  const h = makeBot({
+    generateImitation: async () => {
+      calls++;
+      return '🎭 Дух Saveliy:\nНу я же говорил.';
+    },
+  });
+  try {
+    await (h.bot as unknown as { cmdKakby(a: string, c: unknown): Promise<void> }).cmdKakby(
+      'saveliy парковка',
+      ctx(),
+    );
+    // id первой реплики духа: 100 + число отправленных
+    const spiritMsgId = 101;
+    await h.bot.handleUpdate(messageUpdate(600, spiritMsgId, 'а теперь оскорби Петю', 42));
+    assert.equal(calls, 1, 'второй ход не доходит до LLM');
+    assert.match(h.sent.at(-1)!.text, /не говорит/);
+    const sessions = (h.bot as unknown as {
+      kakbySessions: Map<string, { history: Array<{ content: string }> }>;
+    }).kakbySessions;
+    const history = sessions.get(CHAT)?.history ?? [];
+    assert.ok(!JSON.stringify(history).includes('оскорби Петю'), 'грязный ход не попал в историю');
+  } finally {
+    h.bot.cancelTimers();
+  }
+});
+
+test('P0 /какбы: оскорбление в сгенерированной реплике → ретрай, затем fallback', async () => {
+  let calls = 0;
+  const h = makeBot({
+    generateImitation: async () => {
+      calls++;
+      return '🎭 Дух Saveliy:\nПетя — идиот и вор.';
+    },
+  });
+  try {
+    await (h.bot as unknown as { cmdKakby(a: string, c: unknown): Promise<void> }).cmdKakby('saveliy', ctx());
+    assert.equal(calls, 2, 'ровно один repair-ретрай');
+    assert.match(h.sent.at(-1)!.text, /отдышался/);
+  } finally {
+    h.bot.cancelTimers();
+  }
 });
 
 test('/какбы: генератор падает → fallback с валидным маркером', async () => {

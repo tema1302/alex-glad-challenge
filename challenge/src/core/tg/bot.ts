@@ -26,7 +26,12 @@ import type { ParsedCommand } from './botCommands.js';
 import { OutboxQueue, SendError, UserCommandQueue, ConcurrencyLimiter, errText } from './botQueue.js';
 import type { OutboundMessage, InlineKeyboard } from './botQueue.js';
 import { ImprovGame } from './botImprov.js';
-import { guardImaginedReply } from './jokerMarker.js';
+import {
+  guardImaginedReply,
+  kakbyRefusalReason,
+  kakbyRefusalText,
+  kakbyOutputViolation,
+} from './jokerMarker.js';
 import { BotAutomationCommands } from './botAutomation.js';
 import { createTgAutomationRunner } from './automationRun.js';
 import { GamificationDb } from '../gamification.js';
@@ -517,6 +522,13 @@ export class MediumBot {
       const session = this.kakbySessions.get(chatId);
       if (!session || session.expiresAt < Date.now()) {
         this.kakbySessions.delete(chatId);
+        return;
+      }
+      // P0: отказ проверяется на КАЖДОМ ходе, до генерации и до истории.
+      // Иначе второй ход «а теперь унизь Петю» доходит до LLM под 🎭.
+      const turnReason = kakbyRefusalReason(kakbyText ?? '');
+      if (turnReason) {
+        await this.reply(chatId, kakbyRefusalText(session.author.name, turnReason), msg.message_id);
         return;
       }
       await this.kakbyTurn(chatId, session, `${userName}: ${kakbyText}`, msg.message_id);
@@ -1042,10 +1054,6 @@ export class MediumBot {
 
   // --- какбы (LLM-стилизация, M3; наружу — только через 🎭-гейт) ---
 
-  // Просьбы «пусть X оскорбит/унизит Y» — отказ без генерации (спек §5.5).
-  private static readonly KAKBY_REFUSAL_RE =
-    /(оскорб|униз|обоср|опозор|угроз|угрож|нагруб|высме[яю])/i;
-
   private kakbyClient: LlmClient | null = null;
 
   /** /какбы <имя> [тема…] — открыть диалог с «духом» автора; /какбы стоп — закрыть. */
@@ -1067,12 +1075,9 @@ export class MediumBot {
       );
       return;
     }
-    if (MediumBot.KAKBY_REFUSAL_RE.test(args)) {
-      await this.reply(
-        ctx.chatId,
-        '🎭 Такое не вызываю: грязь и унижения — не мой жанр. Дай тему, а не подлость.',
-        ctx.replyTo,
-      );
+    const argsReason = kakbyRefusalReason(args);
+    if (argsReason) {
+      await this.reply(ctx.chatId, kakbyRefusalText('Дух', argsReason), ctx.replyTo);
       return;
     }
     const { name: nameCandidate, themeWords, result: nameResult } = resolveGreedyName(words, (q) =>
@@ -1093,6 +1098,12 @@ export class MediumBot {
     ctx: CommandCtx,
   ): Promise<void> {
     const theme = themeArg || (ctx.replyText ? themeFromReplyText(ctx.replyText) : '');
+    // Тема из реплая тоже проходит refusal (аргументы команды проверены выше).
+    const themeReason = kakbyRefusalReason(theme);
+    if (themeReason) {
+      await this.reply(ctx.chatId, kakbyRefusalText(author.name, themeReason), ctx.replyTo);
+      return;
+    }
     let samples: string[] = [];
     try {
       samples = this.collectKakbySamples(author, theme);
@@ -1129,13 +1140,18 @@ export class MediumBot {
     const guarded = await guardImaginedReply(
       () => this.d.kakbyLimiter.run(() => generate(session.author, history, session.samples)),
       session.author.name,
+      {
+        validate: (answer) => kakbyOutputViolation(answer),
+        log: (m) => console.error(`[tg-bot][какбы] ${m}`),
+      },
     );
     // Провал генерации (fallback) в историю ассистента не пишем — она мнимая.
     session.history = guarded.passed
       ? ([...history, { role: 'assistant', content: stripSpiritMarker(guarded.text) }] as ChatMessage[]).slice(-12)
       : history;
     const id = await this.send({ chatId, text: guarded.text, replyTo });
-    if (id !== null) {
+    // Fallback — не реплика духа: реплай на него не должен продолжать сеанс.
+    if (id !== null && guarded.passed) {
       session.botMsgIds.add(id);
       if (session.botMsgIds.size > 20) {
         const oldest = session.botMsgIds.values().next().value;
