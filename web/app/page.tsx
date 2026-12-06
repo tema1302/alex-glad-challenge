@@ -144,18 +144,13 @@ export default async function HomePage() {
 
         <div className="relative mx-auto grid w-full max-w-6xl items-center gap-12 px-5 pb-20 pt-14 md:pb-28 md:pt-20 lg:grid-cols-[1.02fr_0.98fr]">
           <div>
-            <a
-              href={channel.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className={`lp-chip transition-colors duration-fast hover:border-brand-300 hover:text-brand-600 ${FOCUS}`}
-            >
+            <span className={`lp-chip ${FOCUS}`}>
               <span className="relative inline-flex h-2 w-2">
                 <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-brand-500 opacity-60" />
                 <span className="relative inline-flex h-2 w-2 rounded-full bg-brand-600" />
               </span>
               {`Канал · ${channel.handle}`}
-            </a>
+            </span>
 
             <h1 className="mt-6 max-w-[19ch] font-display text-[clamp(1.75rem,3.6vw,2.85rem)] font-bold leading-[1.1] tracking-tight text-p-ink">
               {offer.headline.split('—')[0]}— <span className="lp-gradient-text">{offer.headline.split('—')[1]}</span>
