@@ -87,6 +87,15 @@ export class FtsStore {
       .run(String(msgId));
   }
 
+  /** Удалить из индекса сообщения указанных авторов (свои реплики бота). */
+  deleteByFromIds(fromIds: readonly string[]): number {
+    if (fromIds.length === 0) return 0;
+    const stmt = this.db.prepare('DELETE FROM fts_msg WHERE from_id = ?');
+    let removed = 0;
+    for (const id of fromIds) removed += Number(stmt.run(id).changes);
+    return removed;
+  }
+
   countDocs(): number {
     const row = this.db.prepare('SELECT COUNT(*) AS n FROM fts_msg').get() as { n: number };
     return row.n;

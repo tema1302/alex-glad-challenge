@@ -213,6 +213,11 @@ export async function runTgBot(opts: RunTgBotOpts = {}): Promise<void> {
   });
 
   const session = { startedAt: Date.now(), updatesSeen: 0, enabled: store.getState('enabled') !== '0' };
+  // Свои реплики бота — не «реальные цитаты»: убираем их из индекса после getMe
+  // (стартовый catch-up идёт до getMe и ещё не знает bot_id).
+  const removedBotDocs = fts.get().deleteByFromIds([String(me.id), BOT_CHANNEL_FROM_ID]);
+  if (removedBotDocs > 0) console.error(`[tg-bot] FTS: убрано сообщений бота: ${removedBotDocs}`);
+
   const bot = new MediumBot({
     api,
     store,
@@ -221,7 +226,7 @@ export async function runTgBot(opts: RunTgBotOpts = {}): Promise<void> {
     commandQueue: new UserCommandQueue(),
     cooldown: new CooldownLimiter(3),
     kakbyLimiter: new ConcurrencyLimiter(3),
-    directory: new AuthorDirectory(store),
+    directory: new AuthorDirectory(store, [BOT_CHANNEL_FROM_ID, String(me.id)]),
     cfg,
     session,
     botId: String(me.id),
@@ -292,7 +297,7 @@ export async function runTgBot(opts: RunTgBotOpts = {}): Promise<void> {
     if (Date.now() >= nextFtsCatchUp) {
       nextFtsCatchUp = Date.now() + FTS_CATCHUP_MS;
       try {
-        const caught = catchUpFtsIndex(store, fts.get());
+        const caught = catchUpFtsIndex(store, fts.get(), [String(me.id), BOT_CHANNEL_FROM_ID]);
         if (caught.added > 0) {
           console.error(`[tg-bot] FTS: догнал ${caught.added} док. (курсор msg_id=${caught.maxId})`);
         }
@@ -691,7 +696,7 @@ export class MediumBot {
         excludeFromId: BOT_CHANNEL_FROM_ID,
         avoidMsgIds: avoid,
       });
-      if (!row || hasActiveLink(row.text)) {
+      if (!row || hasActiveLink(row.text) || row.from_id === this.d.botId) {
         await this.reply(ctx.chatId, 'Не нашёл подходящих цитат — попробуй позже.', ctx.replyTo);
         return;
       }
@@ -962,7 +967,7 @@ export class MediumBot {
       excludeFromId: BOT_CHANNEL_FROM_ID,
       avoidMsgIds: avoid,
     });
-    if (!quote || !quote.from_id || hasActiveLink(quote.text)) {
+    if (!quote || !quote.from_id || hasActiveLink(quote.text) || quote.from_id === this.d.botId) {
       await this.reply(ctx.chatId, 'Не нашёл цитату для раунда — попробуй позже.', ctx.replyTo);
       return;
     }
@@ -1719,12 +1724,15 @@ class AuthorDirectory {
   private builtAt = 0;
   private static readonly TTL_MS = 15 * 60_000;
 
-  constructor(private readonly store: BotStore) {}
+  constructor(
+    private readonly store: BotStore,
+    private readonly excludeFromIds: readonly string[] = [BOT_CHANNEL_FROM_ID],
+  ) {}
 
   get(): AuthorEntry[] {
     if (!this.entries || Date.now() - this.builtAt > AuthorDirectory.TTL_MS) {
       const t0 = Date.now();
-      this.entries = this.store.getAuthorDirectory(BOT_CHAT_KEY, BOT_TOPIC_ID, BOT_CHANNEL_FROM_ID);
+      this.entries = this.store.getAuthorDirectory(BOT_CHAT_KEY, BOT_TOPIC_ID, this.excludeFromIds);
       this.builtAt = Date.now();
       console.error(`[tg-bot] каталог авторов: ${this.entries.length} записей за ${Date.now() - t0} мс`);
     }
@@ -1798,7 +1806,11 @@ function rebuildFtsFull(store: BotStore, fts: FtsHolder): {
 // --- FTS-догон (батчи по 50k: коммит/курсор реже — полная сборка ~2× быстрее;
 // курсор переживает рестарт, незакоммиченный хвост пересобирается) ---
 
-export function catchUpFtsIndex(store: BotStore, fts: FtsStore): {
+export function catchUpFtsIndex(
+  store: BotStore,
+  fts: FtsStore,
+  excludeFromIds: readonly string[] = [],
+): {
   added: number;
   ms: number;
   maxId: number;
@@ -1814,7 +1826,11 @@ export function catchUpFtsIndex(store: BotStore, fts: FtsStore): {
     const rows = ahead;
     maxId = rows[rows.length - 1].msg_id;
     ahead = store.iterMessagesAfter(BOT_CHAT_KEY, BOT_TOPIC_ID, maxId, BATCH);
-    fts.indexRows(rows);
+    const indexable =
+      excludeFromIds.length > 0
+        ? rows.filter((r) => r.from_id === null || !excludeFromIds.includes(r.from_id))
+        : rows;
+    fts.indexRows(indexable);
     fts.setMaxIndexed(maxId);
     added += rows.length;
   }
@@ -1826,7 +1842,7 @@ export function catchUpFtsIndex(store: BotStore, fts: FtsStore): {
 export function formatDate(dateIso: string): string {
   const d = dateIso.slice(0, 10);
   const [y, m, day] = d.split('-');
-  if (!y || !m || !day) return dateIso;
+  if (!y || !m || !day) return 'дата неизвестна';
   return `${day}.${m}.${y}`;
 }
 

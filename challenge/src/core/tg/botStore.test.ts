@@ -279,6 +279,31 @@ test('FtsStore: единый нормализатор — падежи, ё, ко
   }
 });
 
+test('пул: сообщения бота исключаются из FTS и каталога авторов', () => {
+  const s = makeStores();
+  try {
+    const base = makeRows(15);
+    s.tg.upsertMessages([
+      ...base,
+      {
+        ...base[0]!,
+        msg_id: 999,
+        from_id: '999',
+        from_name: 'Медиум',
+        text: '🎭 Это воображаемая реплика в манере Saveliy, не настоящая',
+      },
+    ]);
+    catchUpFtsIndex(s.bot, s.fts, ['999']);
+    assert.equal(s.fts.countDocs(), 10, 'реплика бота не проиндексирована');
+    assert.equal(s.fts.search(CHAT, 'воображаемая*', '999', 10).length, 0);
+
+    const dir = s.bot.getAuthorDirectory(CHAT, BOT_TOPIC_ID, [BOT_CHANNEL_FROM_ID, '999']);
+    assert.ok(!dir.some((e) => e.fromId === '999'), 'бота нет в каталоге');
+  } finally {
+    s.close();
+  }
+});
+
 test('FtsStore + catchUpFtsIndex: сборка, инкремент, поиск по автору и морфологии', () => {
   const s = makeStores();
   try {
@@ -343,7 +368,7 @@ test('формат цитаты: дата ВСЕГДА в выводе (guardrai
   assert.equal(truncate('abcdef', 4), 'abcd…');
   assert.equal(truncate('abc', 4), 'abc');
   assert.equal(formatDate('2026-09-24T05:00:00Z'), '24.09.2026');
-  assert.equal(formatDate('мусор'), 'мусор');
+  assert.equal(formatDate('мусор'), 'дата неизвестна', 'битая дата не даёт пустые скобки');
 });
 
 test('вопрос /игра: дата есть, автора нет (guardrail G2 + не спойлерим)', () => {

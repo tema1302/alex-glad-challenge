@@ -116,16 +116,22 @@ export class BotStore {
 
   // --- каталог авторов (один GROUP BY по чату; вызывается редко, кэш снаружи) ---
 
-  getAuthorDirectory(chatKey: string, topicId: number, excludeFromId: string): AuthorEntry[] {
+  getAuthorDirectory(
+    chatKey: string,
+    topicId: number,
+    excludeFromIds: string | readonly string[],
+  ): AuthorEntry[] {
+    const excluded = typeof excludeFromIds === 'string' ? [excludeFromIds] : [...excludeFromIds];
     const rows = this.db
       .prepare(
         `SELECT from_id, from_name, COUNT(*) AS messages, SUM(text <> '') AS text_messages,
                 MIN(date_iso) AS first_date, MAX(date_iso) AS last_date
          FROM tg_messages
-         WHERE chat_id = ? AND topic_id = ? AND from_id IS NOT NULL AND from_id <> ?
+         WHERE chat_id = ? AND topic_id = ? AND from_id IS NOT NULL
+           AND from_id NOT IN (${placeholders(excluded.length)})
          GROUP BY from_id, from_name`,
       )
-      .all(chatKey, topicId, excludeFromId) as unknown as Array<{
+      .all(chatKey, topicId, ...excluded) as unknown as Array<{
       from_id: string;
       from_name: string;
       messages: number;
