@@ -49,19 +49,22 @@ function isTrustedMutation(request: NextRequest): boolean {
   } catch {
     return false;
   }
-  const envOrigin = getConfiguredPublicOrigin();
-  if (envOrigin) {
-    try {
-      return new URL(envOrigin).host === originHost;
-    } catch {
-      // некорректный env — падать в проверку по Host, а не пропускать
-    }
-  }
   const expectedHost =
     request.headers.get('x-forwarded-host') ??
     request.headers.get('host') ??
     request.nextUrl.host;
-  return originHost === expectedHost;
+  // Same-origin по фактическому Host — основной случай (локально/за прокси).
+  if (originHost === expectedHost) return true;
+  const envOrigin = getConfiguredPublicOrigin();
+  if (envOrigin) {
+    try {
+      // Публичный origin нужен, когда Host внутри прокси не совпадает с браузерным.
+      return new URL(envOrigin).host === originHost;
+    } catch {
+      // некорректный env — остаёмся на проверке по Host
+    }
+  }
+  return false;
 }
 
 // Публичные пути: точное совпадение pathname (префиксы не открываем). /jira, /demo и их

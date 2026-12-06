@@ -10,7 +10,6 @@ const PUBLIC_LINKS = [
   { href: '/jira', label: 'Jira-задачи' },
   { href: '/style', label: 'Стиль' },
   { href: '/blog/pipeline', label: 'Pipeline' },
-  { href: '/login', label: 'Войти' },
 ];
 
 const linkClass = 'transition-colors duration-150 hover:text-ink';
