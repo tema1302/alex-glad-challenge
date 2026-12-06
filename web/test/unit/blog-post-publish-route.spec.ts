@@ -12,6 +12,9 @@ const mocks = vi.hoisted(() => ({
   publishToTelegram: vi.fn(),
   tgPublishResponse: vi.fn(),
   tgRateLimit: vi.fn(),
+  award: vi.fn(),
+  addNotification: vi.fn(),
+  deliverEvent: vi.fn(),
 }));
 
 vi.mock('../../lib/server/tg-publish', () => ({
@@ -22,11 +25,15 @@ vi.mock('../../lib/server/tg-publish', () => ({
 
 vi.mock('../../lib/server/db', () => ({
   getBlogDb: vi.fn(() => ({ getPost: mocks.getPost, getBlog: mocks.getBlog })),
+  getGamificationDb: vi.fn(() => ({ award: mocks.award })),
+  getNotificationDb: vi.fn(() => ({ add: mocks.addNotification })),
+  getWebhookDb: vi.fn(() => ({})),
   withDb: vi.fn((fn: () => unknown) => fn()),
 }));
 
 vi.mock('../../lib/server/challenge', () => ({
   assertPublishableBlog: vi.fn(),
+  deliverEvent: mocks.deliverEvent,
 }));
 
 vi.mock('../../lib/server/blogs', () => ({
@@ -57,6 +64,9 @@ beforeEach(() => {
       Response.json(outcome, { status: outcome.ok ? 200 : 502 }),
     );
   mocks.tgRateLimit.mockReset().mockReturnValue({ ok: true });
+  mocks.award.mockReset();
+  mocks.addNotification.mockReset();
+  mocks.deliverEvent.mockReset().mockResolvedValue({ delivered: 0 });
 });
 
 function req(body: unknown, auth = true): NextRequest {
@@ -99,6 +109,20 @@ describe('POST /api/blog/posts/[id]/publish', () => {
       '-100123',
       undefined,
       false,
+    );
+  });
+
+  it('успех → уведомление, XP и событие интеграций', async () => {
+    const res = await POST(req({}), ctx());
+    expect(res.status).toBe(200);
+    expect(mocks.award).toHaveBeenCalledWith('post_published');
+    expect(mocks.addNotification).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'post_published', href: '/blog/posts' }),
+    );
+    expect(mocks.deliverEvent).toHaveBeenCalledWith(
+      expect.anything(),
+      'post_published',
+      expect.objectContaining({ postId: 42 }),
     );
   });
 

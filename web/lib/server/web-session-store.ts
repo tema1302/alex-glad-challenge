@@ -51,6 +51,10 @@ export interface SessionListItem {
   messageCount: number;
   createdAt: string;
   updatedAt: string;
+  /** Первое сообщение пользователя — человеческий заголовок сессии. */
+  title: string;
+  /** Последнее сообщение — превью списка. */
+  preview: string;
 }
 
 const EMPTY_USAGE: Usage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
@@ -164,7 +168,13 @@ export class WebSessionStore {
       ? this.db.prepare(
         `SELECT s.id AS id, s.strategy AS strategy, s.system_prompt AS system_prompt,
                 s.memory_enabled AS memory_enabled, s.created_at AS created_at,
-                s.updated_at AS updated_at, COALESCE(c.msg_count, 0) AS msg_count
+                s.updated_at AS updated_at, COALESCE(c.msg_count, 0) AS msg_count,
+                COALESCE((SELECT m.content FROM web_messages m
+                          WHERE m.session_id = s.id AND m.role = 'user'
+                          ORDER BY m.id ASC LIMIT 1), '') AS first_user,
+                COALESCE((SELECT m.content FROM web_messages m
+                          WHERE m.session_id = s.id
+                          ORDER BY m.id DESC LIMIT 1), '') AS last_message
          FROM web_sessions s
          LEFT JOIN (
            SELECT session_id, COUNT(*) AS msg_count FROM web_messages GROUP BY session_id
@@ -175,7 +185,13 @@ export class WebSessionStore {
       : this.db.prepare(
         `SELECT s.id AS id, s.strategy AS strategy, s.system_prompt AS system_prompt,
                 s.memory_enabled AS memory_enabled, s.created_at AS created_at,
-                s.updated_at AS updated_at, COALESCE(c.msg_count, 0) AS msg_count
+                s.updated_at AS updated_at, COALESCE(c.msg_count, 0) AS msg_count,
+                COALESCE((SELECT m.content FROM web_messages m
+                          WHERE m.session_id = s.id AND m.role = 'user'
+                          ORDER BY m.id ASC LIMIT 1), '') AS first_user,
+                COALESCE((SELECT m.content FROM web_messages m
+                          WHERE m.session_id = s.id
+                          ORDER BY m.id DESC LIMIT 1), '') AS last_message
          FROM web_sessions s
          LEFT JOIN (
            SELECT session_id, COUNT(*) AS msg_count FROM web_messages GROUP BY session_id
@@ -185,6 +201,7 @@ export class WebSessionStore {
     ) as Array<{
       id: string; strategy: StrategyName; system_prompt: string;
       memory_enabled: number; created_at: string; updated_at: string; msg_count: number;
+      first_user: string; last_message: string;
     }>;
     return rows.map((r) => ({
       id: r.id,
@@ -194,6 +211,8 @@ export class WebSessionStore {
       messageCount: r.msg_count,
       createdAt: r.created_at,
       updatedAt: r.updated_at,
+      title: r.first_user,
+      preview: r.last_message,
     }));
   }
 

@@ -31,9 +31,22 @@ interface SessionItem {
   messageCount: number;
   createdAt: string;
   updatedAt: string;
+  title: string;
+  preview: string;
+}
+
+/** Детерминированная метка времени (без локали — SSR и клиент совпадают). */
+function formatStamp(iso: string): string {
+  return iso.slice(0, 16).replace('T', ' ');
 }
 
 const STRATEGY_OPTIONS: StrategyName[] = ['full', 'sliding', 'sticky', 'branching'];
+const STRATEGY_OPTIONS_LABEL: Record<StrategyName, string> = {
+  full: 'вся история',
+  sliding: 'последние сообщения',
+  sticky: 'факты + последние',
+  branching: 'ветки',
+};
 
 // Ключ снапшота/якоря этой страницы (S2 «Back&scroll»): карточка сессии
 // инвалидирует именно его при будущих мутациях.
@@ -127,39 +140,48 @@ export default function ChatPickerPage() {
         description="Диалог с LLM: стратегии контекста, system-промпт, memory-режим."
       />
 
-      {/* Создание */}
-      <Card label="new session">
-        <div className="flex flex-wrap items-end gap-4">
-          <label className="text-sm">
-            <span className="block text-xs font-medium text-dim">Стратегия</span>
-            <select
-              className={`${INPUT_CLASS} mt-1`}
-              value={strategy}
-              onChange={(e) => setStrategy(e.target.value as StrategyName)}
-              disabled={creating}
-            >
-              {STRATEGY_OPTIONS.map((s) => <option key={s} value={s}>{s}</option>)}
-            </select>
-          </label>
-          <label className="flex items-center gap-2 text-sm text-ink">
-            <input type="checkbox" checked={memoryEnabled} onChange={(e) => setMemoryEnabled(e.target.checked)} disabled={creating} />
-            memory mode
-          </label>
-          <Button variant="primary" className="ml-auto" onClick={() => void create()} disabled={creating}>
-            {creating ? 'создаю…' : 'Создать и открыть'}
+      {/* Создание: один клик по умолчанию, параметры — по требованию. */}
+      <Card label="new chat">
+        <div className="flex flex-wrap items-center gap-3">
+          <Button variant="primary" onClick={() => void create()} disabled={creating}>
+            {creating ? 'создаю…' : 'Новый чат'}
           </Button>
+          <span className="text-xs text-dim">обычная история диалога, без дополнительных настроек</span>
         </div>
-        <label className="mt-3 block text-sm">
-          <span className="block text-xs font-medium text-dim">System-промпт (опц.)</span>
-          <textarea
-            className={`${INPUT_CLASS} mt-1 w-full resize-y p-2`}
-            rows={2}
-            placeholder="Например: Ты — ревьюер кода."
-            value={system}
-            onChange={(e) => setSystem(e.target.value)}
-            disabled={creating}
-          />
-        </label>
+        <details className="mt-3">
+          <summary className="cursor-pointer text-xs font-medium text-dim">Настроить заранее</summary>
+          <div className="mt-3 flex flex-wrap items-end gap-4">
+            <label className="text-sm">
+              <span className="block text-xs font-medium text-dim">Стратегия контекста</span>
+              <select
+                className={`${INPUT_CLASS} mt-1`}
+                value={strategy}
+                onChange={(e) => setStrategy(e.target.value as StrategyName)}
+                disabled={creating}
+              >
+                {STRATEGY_OPTIONS.map((s) => <option key={s} value={s}>{STRATEGY_OPTIONS_LABEL[s]}</option>)}
+              </select>
+            </label>
+            <label className="flex items-center gap-2 text-sm text-ink">
+              <input type="checkbox" checked={memoryEnabled} onChange={(e) => setMemoryEnabled(e.target.checked)} disabled={creating} />
+              долговременная память
+            </label>
+            <Button className="ml-auto" onClick={() => void create()} disabled={creating}>
+              Создать с параметрами
+            </Button>
+          </div>
+          <label className="mt-3 block text-sm">
+            <span className="block text-xs font-medium text-dim">System-промпт (опц.)</span>
+            <textarea
+              className={`${INPUT_CLASS} mt-1 w-full resize-y p-2`}
+              rows={2}
+              placeholder="Например: Ты — ревьюер кода."
+              value={system}
+              onChange={(e) => setSystem(e.target.value)}
+              disabled={creating}
+            />
+          </label>
+        </details>
       </Card>
 
       {error && (
@@ -176,42 +198,31 @@ export default function ChatPickerPage() {
         ) : sessions.length === 0 ? (
           <EmptyState title="Нет сессий." hint="Создайте первую выше." />
         ) : (
-          <div className="overflow-x-auto rounded-md border border-line">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-line text-left">
-                  <th className="px-3 py-2 text-xs font-medium text-dim">id</th>
-                  <th className="px-3 py-2 text-xs font-medium text-dim">strategy</th>
-                  <th className="px-3 py-2 text-xs font-medium text-dim">memory</th>
-                  <th className="px-3 py-2 text-xs font-medium text-dim">msg</th>
-                  <th className="px-3 py-2 text-xs font-medium text-dim">system</th>
-                </tr>
-              </thead>
-              <tbody>
-                {sessions.map((s) => (
-                  <tr key={s.id} className="border-b border-line transition-colors duration-150 hover:bg-surface-2">
-                    <td className="px-3 py-2 font-mono text-xs text-dim">
-                      <Link href={`/chat/${s.id}`} className="focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent">{s.id}</Link>
-                    </td>
-                    <td className="px-3 py-2">
-                      <span className="rounded border border-line px-2 py-0.5 font-mono text-xs text-ink">{s.strategy}</span>
-                    </td>
-                    <td className="px-3 py-2">
-                      {s.memoryEnabled ? (
-                        <span className="rounded bg-warn/15 px-2 py-0.5 font-mono text-[11px] text-warn">memory</span>
-                      ) : (
-                        <span className="text-dim">—</span>
-                      )}
-                    </td>
-                    <td className="px-3 py-2 font-mono text-xs text-dim">{s.messageCount}</td>
-                    <td className="max-w-md truncate px-3 py-2 text-xs text-dim">
-                      {s.system || '(system по умолчанию)'}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <ul className="grid gap-2 sm:grid-cols-2">
+            {sessions.map((s) => (
+              <li key={s.id}>
+                <Link
+                  href={`/chat/${s.id}`}
+                  className="group block rounded-lg border border-line bg-surface p-3 transition-colors duration-150 hover:border-accent-dim hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-dim"
+                >
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="truncate text-sm font-medium text-ink">
+                      {s.title.trim() || 'Новая сессия'}
+                    </span>
+                    <span className="shrink-0 font-mono text-[11px] text-dim">{formatStamp(s.updatedAt)}</span>
+                  </div>
+                  <p className="mt-1 line-clamp-2 text-xs text-dim">
+                    {s.preview.trim() || 'Сообщений пока нет'}
+                  </p>
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-dim">
+                    <span className="rounded border border-line px-1.5 py-0.5">{STRATEGY_OPTIONS_LABEL[s.strategy]}</span>
+                    {s.memoryEnabled && <span className="rounded bg-warn/15 px-1.5 py-0.5 text-warn">память</span>}
+                    <span>{s.messageCount} сообщ.</span>
+                  </div>
+                </Link>
+              </li>
+            ))}
+          </ul>
         )}
       </section>
     </div>

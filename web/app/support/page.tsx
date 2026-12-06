@@ -1,7 +1,7 @@
 // /support — FAQ-поиск + обращение в поддержку (тикет).
 'use client';
 
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { SectionHead } from '../components/ui/SectionHead';
@@ -17,6 +17,20 @@ interface FaqResult {
   score: number;
 }
 
+interface Ticket {
+  id: number;
+  subject: string;
+  body: string;
+  contact: string | null;
+  status: string;
+  createdAt: string;
+}
+
+const TICKET_STATUS: Record<string, string> = {
+  open: 'в работе',
+  closed: 'закрыто',
+};
+
 // role: alert — ошибки валидации и ошибки API; status — успех отправки.
 type TicketStatus = { text: string; role: 'alert' | 'status' };
 
@@ -29,6 +43,20 @@ export default function SupportPage() {
   const [status, setStatus] = useState<TicketStatus | null>(null);
   // In-flight guard от двойной отправки (канон — LoginForm: loading + disable).
   const [submitting, setSubmitting] = useState(false);
+  const [tickets, setTickets] = useState<Ticket[] | null>(null);
+
+  const loadTickets = useCallback(async (): Promise<void> => {
+    try {
+      const r = await fetch('/api/support/tickets');
+      if (!r.ok) return;
+      const data = (await r.json()) as { tickets: Ticket[] };
+      setTickets(data.tickets);
+    } catch {
+      setTickets([]);
+    }
+  }, []);
+
+  useEffect(() => { void loadTickets(); }, [loadTickets]);
 
   const search = useCallback(async () => {
     if (!q.trim()) return setResults([]);
@@ -59,6 +87,7 @@ export default function SupportPage() {
         setSubject('');
         setBody('');
         setContact('');
+        void loadTickets();
       }
     } finally {
       setSubmitting(false);
@@ -90,6 +119,8 @@ export default function SupportPage() {
               </div>
             ))}
           </div>
+        ) : q.trim() && results.length === 0 ? (
+          <p className="mt-3 text-sm text-dim">Ничего не нашли. Переформулируйте вопрос или создайте обращение ниже.</p>
         ) : null}
       </Card>
 
@@ -115,6 +146,31 @@ export default function SupportPage() {
           <Button variant="primary" type="submit" loading={submitting}>Отправить</Button>
           {status ? <p role={status.role} className="text-sm text-dim">{status.text}</p> : null}
         </form>
+      </Card>
+
+      <Card label="Мои обращения">
+        {tickets === null ? (
+          <p className="text-sm text-dim">Загрузка…</p>
+        ) : tickets.length === 0 ? (
+          <p className="text-sm text-dim">Обращений пока нет. Если что-то не работает — напишите выше, ответ появится здесь.</p>
+        ) : (
+          <ul className="space-y-2">
+            {tickets.map((t) => (
+              <li key={t.id} className="rounded-lg border border-line bg-surface p-3">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <span className="text-sm font-medium text-ink">{t.subject}</span>
+                  <span className="font-mono text-[11px] text-dim">{t.createdAt.slice(0, 16).replace('T', ' ')}</span>
+                </div>
+                <p className="mt-1 whitespace-pre-wrap text-sm text-dim">{t.body}</p>
+                <span className={`mt-2 inline-block rounded px-1.5 py-0.5 text-[11px] ${
+                  t.status === 'closed' ? 'bg-surface-2 text-dim' : 'bg-accent/15 text-accent'
+                }`}>
+                  {TICKET_STATUS[t.status] ?? t.status}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
       </Card>
     </div>
   );

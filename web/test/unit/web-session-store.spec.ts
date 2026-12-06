@@ -109,6 +109,19 @@ describe('сессии — создание и список', () => {
     store.close();
   });
 
+  it('listSessions: title = первое сообщение пользователя, preview = последнее', () => {
+    const { store } = makeStore();
+    const a = store.createSession();
+    store.appendMessage(a, 'user', 'Объясни RAG');
+    store.appendMessage(a, 'assistant', 'RAG — это...');
+    store.appendMessage(a, 'user', 'А подробнее?');
+
+    const item = store.listSessions('s-')[0];
+    expect(item.title).toBe('Объясни RAG');
+    expect(item.preview).toBe('А подробнее?');
+    store.close();
+  });
+
   it('load неизвестной сессии → null', () => {
     const { store } = makeStore();
     expect(store.load('s-нет-такой')).toBeNull();

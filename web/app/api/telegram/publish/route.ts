@@ -82,7 +82,7 @@ export async function POST(req: NextRequest): Promise<Response> {
         // composer присылает TG-HTML (литеральные уголки не вырезаются),
         // при parseMode 'none' текст уже литеральный (кап 160).
         body: tgVisibleText(parsed.data.text, parsed.data.parseMode ?? 'HTML').slice(0, 160),
-        href: '/telegram/history',
+        href: '/telegram/publish#history',
       });
     });
     // Webhook-payload сознательно raw: machine-потребителям интеграций нужен полный HTML.

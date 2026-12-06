@@ -6,10 +6,11 @@ import 'server-only';
 import { createHash } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 
-import { getBlogDb, withDb } from '../../../../../../lib/server/db';
+import { getBlogDb, getGamificationDb, getNotificationDb, getWebhookDb, withDb } from '../../../../../../lib/server/db';
 import { requireApiAuth, validatedAuthKey } from '../../../../../../lib/auth';
-import { assertPublishableBlog } from '../../../../../../lib/server/challenge';
+import { assertPublishableBlog, deliverEvent } from '../../../../../../lib/server/challenge';
 import { blogArchivedError } from '../../../../../../lib/server/blogs';
+import { tgVisibleText } from '../../../../../../lib/shared/tg-html';
 import {
   publishToTelegram,
   tgPublishResponse,
@@ -90,5 +91,23 @@ export async function POST(
     undefined,
     force,
   );
+  if (outcome.ok) {
+    // Обратная связь после публикации: уведомление в хабе внимания, XP и событие
+    // интеграций — иначе успешная отправка исчезает без следа (W5).
+    await withDb(() => {
+      getGamificationDb().award('post_published');
+      getNotificationDb().add({
+        type: 'post_published',
+        title: 'Пост блога опубликован',
+        body: tgVisibleText(post.content, 'HTML').slice(0, 160),
+        href: '/blog/posts',
+      });
+    });
+    void deliverEvent(getWebhookDb(), 'post_published', { text: post.content, postId: id }).catch(
+      (e) => {
+        console.error('[webhooks] delivery failed:', e instanceof Error ? e.message : 'unknown error');
+      },
+    );
+  }
   return tgPublishResponse(outcome);
 }
