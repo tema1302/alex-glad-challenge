@@ -110,10 +110,16 @@ loop.
   общий OkHttpClient для SSE (B37); потоковая отправка APK + claim при
   неизвестном исходе (B38); удалён мёртвый код и `okhttp-logging` (B39–B40).
 
-**Проверки:** challenge typecheck ✓, challenge **779/779** ✓; web typecheck ✓,
-web Vitest **964/964** (136 файлов) ✓, web build ✓. Android в этой среде без
-JDK/SDK — `:app:testDebugUnitTest`/`assembleDebug` = n/a (код и тесты добавлены,
-прогон на Windows/CI).
+**Проверки:** web typecheck ✓, web Vitest **967/967** (136 файлов) ✓, web build ✓;
+e2e production-режим **52 passed, 10 skipped (LLM/эмбеддинги не подняты),
+1 flaky (прошёл на retry), exit 0**. Challenge: focused-тесты изменённых модулей
+(webhooks/inbound/profile/db) **25/25** ✓, весь non-TG набор **620/620** ✓.
+Полный `challenge test` на момент записи красный из-за незакоммиченной
+параллельной работы по TG (`challenge/src/core/tg/*` правится другим процессом,
+2 падения в botImprov/maximBot) — к B1–B40 отношения не имеет; прогон
+повторяется после её коммита. Android в этой среде без JDK/SDK —
+`:app:testDebugUnitTest`/`assembleDebug` = n/a (код и тесты добавлены, прогон
+на Windows/CI).
 
 **Риски и хвосты:** B8 — приватный release-ключ не передан, release собирается
 debug-подписью до `ARTEL_RELEASE_*`; B18 — `material-icons-extended` оставлен
