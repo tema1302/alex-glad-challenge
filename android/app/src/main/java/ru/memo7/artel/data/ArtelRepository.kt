@@ -163,6 +163,12 @@ class ArtelRepository(private val store: CredentialsStore) {
 
     @Volatile private var apiHolder: Pair<Credentials, ArtelApi>? = null
 
+    // B37: один OkHttpClient на все SSE-стримы (readTimeout=0), а не новый на каждый вызов.
+    private val streamClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .build()
+
     /** Last successful payloads, keyed by endpoint. Invalidated on writes. */
     @Volatile var cachedBootstrap: BootstrapResponse? = null
         private set
@@ -444,11 +450,7 @@ class ArtelRepository(private val store: CredentialsStore) {
                     .post(bodyJson.toRequestBody("application/json".toMediaType()))
                     .build()
                 // readTimeout = 0: паузы генерации не обрываем (холодный LLM, длинные пайплайны).
-                val call = OkHttpClient.Builder()
-                    .connectTimeout(15, TimeUnit.SECONDS)
-                    .readTimeout(0, TimeUnit.MILLISECONDS)
-                    .build()
-                    .newCall(request)
+                val call = streamClient.newCall(request)
                 handle.call = call
                 call.execute().use { response ->
                     when {
@@ -517,12 +519,8 @@ class ArtelRepository(private val store: CredentialsStore) {
                             .toRequestBody("application/json".toMediaType()),
                     )
                     .build()
-                // Стрим: connect как у обычных запросов, readTimeout = 0 — паузы генерации не обрываем.
-                val call = OkHttpClient.Builder()
-                    .connectTimeout(15, TimeUnit.SECONDS)
-                    .readTimeout(0, TimeUnit.MILLISECONDS)
-                    .build()
-                    .newCall(request)
+                // Стрим: общий streamClient, readTimeout = 0 — паузы генерации не обрываем.
+                val call = streamClient.newCall(request)
                 handle.call = call
                 call.execute().use { response ->
                     when {
