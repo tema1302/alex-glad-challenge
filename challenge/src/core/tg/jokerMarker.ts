@@ -1,13 +1,69 @@
 // Порт 🎭-гейта «воображаемого» (web/lib/shared/joker-marker.ts + joke-guard.ts)
 // для бота «Медиум». Контракт маркера кодифицирован здесь и покрыт тестами:
-// воображаемая реплика ОБЯЗАНА начинаться с 🎭 в первой строке; без маркера
-// наружу не уходит ничего — 1 ретрай, затем fallback с гарантированным маркером.
-// Потребитель — /какбы (bot.ts, M3).
+// воображаемая реплика ОБЯЗАНА начинаться с дисклеймера в первой строке; без
+// него наружу не уходит ничего — 1 repair-ретрай, затем fallback. Потребитель —
+// /какбы (bot.ts, M3).
 //
-// Контракт маркера: первая строка вида «🎭 Дух <display_name>: …» —
-// 🎭 + содержимое, без обязательного слова «воображаем».
+// Контракт спеки §M3: первая строка дословно
+// «🎭 Это воображаемая реплика в манере <name>, не настоящая»,
+// имя сверяется кодом после нормализации.
 
-export const FAKT_MARKER_RE = /^🎭\s*\S/;
+export const KAKBY_MAX_BODY = 500;
+
+/** Нормализация имени для сверки: регистр, ё→е, пунктуация → пробел. */
+const normLabel = (s: string): string =>
+  s
+    .replace(/ё/g, 'е')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+
+/** Контракт маркера: отдельная первая строка, имя сверяется кодом. */
+export const IMAGINED_MARKER_RE =
+  /^🎭\s+Это воображаемая реплика в манере\s+(.+?)\s*,\s*не настоящая[\s.!]*$/iu;
+
+const KAKBY_META_RE =
+  /(как\s+(?:ии|искусственн[а-яё]+\s+интеллект|языков[а-яё]+\s+модель)|я\s+не\s+могу\s+помочь|system\s*prompt|мои\s+инструкции|как\s+ассистент)/iu;
+
+export type KakbyCheckReason = 'empty' | 'marker' | 'name' | 'body' | 'double' | 'link' | 'meta';
+
+export interface KakbyCheck {
+  readonly ok: boolean;
+  readonly body: string;
+  readonly reason?: KakbyCheckReason;
+}
+
+/** Проверить ответ модели по контракту маркера и вернуть очищенное тело. */
+export function checkImaginedReply(raw: string, displayName: string): KakbyCheck {
+  const t = raw.replace(/\r\n?/g, '\n').trim();
+  if (!t) return { ok: false, body: '', reason: 'empty' };
+  const nl = t.indexOf('\n');
+  const first = nl < 0 ? t : t.slice(0, nl);
+  const m = IMAGINED_MARKER_RE.exec(first);
+  if (!m) return { ok: false, body: '', reason: 'marker' };
+  if (normLabel(m[1]) !== normLabel(displayName)) return { ok: false, body: '', reason: 'name' };
+  const body = (nl < 0 ? '' : t.slice(nl + 1)).trim();
+  if (!body) return { ok: false, body: '', reason: 'body' };
+  if (/^🎭/m.test(body)) return { ok: false, body, reason: 'double' };
+  if (/https?:\/\/|www\.|t\.me\/|@[a-z0-9_]{3,}/i.test(body)) {
+    return { ok: false, body, reason: 'link' };
+  }
+  if (KAKBY_META_RE.test(body)) return { ok: false, body, reason: 'meta' };
+  return { ok: true, body: cutBody(body) };
+}
+
+function cutBody(s: string, max = KAKBY_MAX_BODY): string {
+  if (s.length <= max) return s;
+  const cut = s.slice(0, max - 1);
+  const sp = cut.lastIndexOf(' ');
+  return `${(sp > max * 0.6 ? cut.slice(0, sp) : cut).trimEnd()}…`;
+}
+
+/** Каноническая первая строка; тело уже проверено. */
+export function imaginedReplyText(displayName: string, body: string): string {
+  return `🎭 Это воображаемая реплика в манере ${displayName}, не настоящая\n${body}`;
+}
 
 /** Причина отказа /какбы: abuse — оскорбления/травля, private — личное/политика. */
 export type KakbyRefusal = 'abuse' | 'private';
@@ -53,21 +109,11 @@ export function kakbyOutputViolation(answer: string): string | null {
   return null;
 }
 
-/** Маркер обязан быть в ПЕРВОЙ строке (как hasJokerMarker). */
-export function hasFaktMarker(answer: string): boolean {
-  if (!answer) return false;
-  const nl = answer.indexOf('\n');
-  const firstLine = nl < 0 ? answer : answer.slice(0, nl);
-  return FAKT_MARKER_RE.test(firstLine);
-}
-
-/** Fallback с гарантированно валидным маркером (порт JOKER_FALLBACK).
- *  «Отдышался» = LLM не ответил дважды или вернул текст без обязательного 🎭.
- *  Это защитный fallback, а не баг; реальные цитаты всё ещё можно получить через /сказал. */
+/** Fallback — не реплика духа: гейт его не пропускает, продолжение не открывает. */
 export function buildFaktFallback(displayName: string): string {
   return (
-    `🎭 Дух ${displayName} отдышался — стилизатор не выдал валидную реплику. Попробуй позже.\n` +
-    'Реальные слова надёжнее: /medium_said ' + displayName
+    `🎭 Дух ${displayName} сегодня молчит — реплику собрать не вышло. Попробуй позже.\n` +
+    `Реальные слова надёжнее: /medium_said ${displayName}`
   );
 }
 
@@ -87,34 +133,45 @@ export interface GuardOptions {
   log?: (msg: string) => void;
 }
 
+const REPAIR = (name: string): string =>
+  `Первая строка должна быть дословно: 🎭 Это воображаемая реплика в манере ${name}, не настоящая. ` +
+  'Со второй строки — реплика до 500 знаков.';
+
 /**
- * Нестримовый гейт (бот шлёт целыми сообщениями): генерируем, проверяем маркер
- * первой строки и модерацию; невалид/ошибка генерации → ретрай; снова мимо → fallback.
- * Генератор может делать ровно MAX_GUARD_ATTEMPTS вызовов — не больше.
+ * Нестримовый гейт (бот шлёт целыми сообщениями): генерируем, проверяем маркер,
+ * имя, тело и модерацию; невалид/ошибка генерации → repair-ретрай; снова мимо →
+ * fallback. Генератор делает ровно MAX_GUARD_ATTEMPTS вызовов — не больше.
  */
 export async function guardImaginedReply(
-  generate: () => Promise<string>,
+  generate: (repair: string | null) => Promise<string>,
   displayName: string,
   opts: GuardOptions = {},
 ): Promise<GuardedImagined> {
+  let repair: string | null = null;
   for (let attempt = 0; attempt < MAX_GUARD_ATTEMPTS; attempt++) {
     let answer: string;
     try {
-      answer = await generate();
+      answer = await generate(repair);
     } catch (err) {
-      opts.log?.(`попытка ${attempt + 1}: генерация упала (${err instanceof Error ? err.message : 'error'})`);
+      opts.log?.(
+        `попытка ${attempt + 1}: генерация упала (${err instanceof Error ? err.message : 'error'})`,
+      );
+      repair = REPAIR(displayName);
       continue;
     }
-    if (!hasFaktMarker(answer)) {
-      opts.log?.(`попытка ${attempt + 1}: нет маркера`);
-      continue;
+    const check = checkImaginedReply(answer, displayName);
+    if (check.ok) {
+      const text = imaginedReplyText(displayName, check.body);
+      const violation = opts.validate?.(text) ?? null;
+      if (violation) {
+        opts.log?.(`попытка ${attempt + 1}: модерация (${violation})`);
+        repair = `${REPAIR(displayName)} Причина: недопустимое содержание.`;
+        continue;
+      }
+      return { text, passed: true };
     }
-    const violation = opts.validate?.(answer) ?? null;
-    if (violation) {
-      opts.log?.(`попытка ${attempt + 1}: отклонено (${violation})`);
-      continue;
-    }
-    return { text: answer, passed: true };
+    opts.log?.(`попытка ${attempt + 1}: контракт маркера (${check.reason ?? 'unknown'})`);
+    repair = `${REPAIR(displayName)} Причина: ${check.reason ?? 'marker'}.`;
   }
   return { text: buildFaktFallback(displayName), passed: false };
 }
