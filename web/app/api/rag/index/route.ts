@@ -15,6 +15,7 @@ import type { SseRagIndexEvent, SseRagIndexStrategyStat } from '../../../../lib/
 import { getRagStore, withDb } from '../../../../lib/server/db';
 import { runIndexing, DATA_DIR } from '../../../../lib/server/challenge';
 import { safeMessage } from '../../../../lib/server/safe-message';
+import { createSseStream } from '../../../../lib/server/sse';
 import { requireApiAuth } from '../../../../lib/auth';
 
 export const runtime = 'nodejs';
@@ -39,12 +40,8 @@ export async function POST(req: NextRequest): Promise<Response> {
   // стратегии убран: пустое тело больше не триггерит полный reindex (В2, memory-инвариант).
   const strategies = parsed.data.strategies;
 
-  const encoder = new TextEncoder();
-  const body = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      const send = (ev: SseRagIndexEvent): void => {
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify(ev)}\n\n`));
-      };
+  return createSseStream<SseRagIndexEvent>(
+    async (send) => {
       try {
         send({ type: 'stage', step: 'start', detail: { docsDir: RAG_DOCS_DIR, strategies } });
 
@@ -60,17 +57,8 @@ export async function POST(req: NextRequest): Promise<Response> {
       } catch (e) {
         const message = e instanceof Error ? safeMessage(e.message) : 'internal error';
         send({ type: 'error', message });
-      } finally {
-        controller.close();
       }
     },
-  });
-
-  return new Response(body, {
-    headers: {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive',
-    },
-  });
+    { signal: req.signal },
+  );
 }

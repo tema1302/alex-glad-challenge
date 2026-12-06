@@ -18,6 +18,7 @@ import { executeGuardedJoker } from '../../../../lib/server/joke-guard';
 import { getWebSessionStore, ensureJokerSession } from '../../../../lib/server/web-session-store';
 import { withDb } from '../../../../lib/server/db';
 import { safeMessage } from '../../../../lib/server/safe-message';
+import { createSseStream } from '../../../../lib/server/sse';
 import { JOKER_SYSTEM, JOKER_FEWSHOT, JOKER_KNOBS } from '../../../../lib/server/joke-persona';
 
 export const runtime = 'nodejs';
@@ -27,14 +28,6 @@ export const dynamic = 'force-dynamic';
 // покрывает cold-load локальной модели (~9.3с на стенде) + prompt-eval numCtx 4096 + few-shot +
 // multi-turn историю с ~20x запасом; даёт шанс до стрима при холодной/занятой Ollama.
 const TIMEOUT_MS = 300_000;
-
-const SSE_HEADERS: Record<string, string> = {
-  'Content-Type': 'text/event-stream; charset=utf-8',
-  'Cache-Control': 'no-cache, no-transform',
-  Connection: 'keep-alive',
-  // Анти-буферизация для nginx/reverse-proxy в проде: SSE должен flush'ить по чанку.
-  'X-Accel-Buffering': 'no',
-};
 
 // Локальная схема (forms.ts от joke-схем очищен). llm НЕ принимается — жёстко 'local'.
 const jokeSendSchema = z.object({
@@ -75,12 +68,8 @@ export async function POST(req: NextRequest): Promise<Response> {
   if (req.signal.aborted) ac.abort();
   else req.signal.addEventListener('abort', () => ac.abort(), { once: true });
 
-  const encoder = new TextEncoder();
-  const body = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      const send = (ev: SseEvent): void => {
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify(ev)}\n\n`));
-      };
+  return createSseStream<SseEvent>(
+    async (send) => {
       try {
         for await (const ev of executeGuardedJoker(sessionId, text, {
           llm: 'local',
@@ -98,12 +87,16 @@ export async function POST(req: NextRequest): Promise<Response> {
         send({ type: 'error', message });
       } finally {
         clearTimeout(timer);
-        controller.close();
       }
     },
-  });
-
-  return new Response(body, { headers: SSE_HEADERS });
+    {
+      signal: ac.signal,
+      onCancel: () => {
+        clearTimeout(timer);
+        ac.abort();
+      },
+    },
+  );
 }
 
 export async function PATCH(req: NextRequest): Promise<Response> {

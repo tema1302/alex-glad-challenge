@@ -9,6 +9,7 @@ import { executeChat } from '../../../../lib/server/chat-adapter';
 import { getWebSessionStore } from '../../../../lib/server/web-session-store';
 import { withDb } from '../../../../lib/server/db';
 import { safeMessage } from '../../../../lib/server/safe-message';
+import { createSseStream } from '../../../../lib/server/sse';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -32,32 +33,22 @@ export async function POST(req: NextRequest, ctx: Ctx): Promise<Response> {
     );
   }
 
-  const encoder = new TextEncoder();
-  const body = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      const send = (ev: SseEvent): void => {
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify(ev)}\n\n`));
-      };
+  return createSseStream<SseEvent>(
+    async (send) => {
       try {
-        for await (const ev of executeChat(sessionId, parsed.data.text, { llm: parsed.data.llm, signal: req.signal })) {
+        for await (const ev of executeChat(sessionId, parsed.data.text, {
+          llm: parsed.data.llm,
+          signal: req.signal,
+        })) {
           send(ev);
         }
       } catch (e) {
         const message = e instanceof Error ? safeMessage(e.message) : 'internal error';
         send({ type: 'error', message });
-      } finally {
-        controller.close();
       }
     },
-  });
-
-  return new Response(body, {
-    headers: {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive',
-    },
-  });
+    { signal: req.signal },
+  );
 }
 
 export async function PATCH(req: NextRequest, ctx: Ctx): Promise<Response> {

@@ -14,6 +14,7 @@ import { executeRagChat, renderTaskStateForUi } from '../../../../../lib/server/
 import type { SerializedTaskState } from '../../../../../lib/server/challenge';
 import { getDialogDb, withDb } from '../../../../../lib/server/db';
 import { safeMessage } from '../../../../../lib/server/safe-message';
+import { createSseStream } from '../../../../../lib/server/sse';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -56,12 +57,8 @@ export async function POST(req: NextRequest, ctx: Ctx): Promise<Response> {
   }
   const { text, strategy, k, llm, chatKey, topicId, noRag } = parsed.data;
 
-  const encoder = new TextEncoder();
-  const body = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      const send = (ev: SseEvent): void => {
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify(ev)}\n\n`));
-      };
+  return createSseStream<SseEvent>(
+    async (send) => {
       try {
         await executeRagChat(send, dialogChatId, text, {
           strategy,
@@ -75,19 +72,10 @@ export async function POST(req: NextRequest, ctx: Ctx): Promise<Response> {
       } catch (e) {
         const message = e instanceof Error ? safeMessage(e.message) : 'internal error';
         send({ type: 'error', message });
-      } finally {
-        controller.close();
       }
     },
-  });
-
-  return new Response(body, {
-    headers: {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive',
-    },
-  });
+    { signal: req.signal },
+  );
 }
 
 export async function PATCH(req: NextRequest, ctx: Ctx): Promise<Response> {

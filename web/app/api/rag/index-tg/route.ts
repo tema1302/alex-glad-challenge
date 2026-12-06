@@ -9,6 +9,7 @@ import { ragIndexTgSchema } from '../../../../lib/shared/forms';
 import type { SseRagIndexTgEvent } from '../../../../lib/shared/sse';
 import { executeRagIndexTg } from '../../../../lib/server/rag-index-tg-adapter';
 import { safeMessage } from '../../../../lib/server/safe-message';
+import { createSseStream } from '../../../../lib/server/sse';
 import { requireApiAuth } from '../../../../lib/auth';
 
 export const runtime = 'nodejs';
@@ -28,28 +29,15 @@ export async function POST(req: NextRequest): Promise<Response> {
   }
   const { chatRef, topicId, reset, limit, top } = parsed.data;
 
-  const encoder = new TextEncoder();
-  const body = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      const send = (ev: SseRagIndexTgEvent): void => {
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify(ev)}\n\n`));
-      };
+  return createSseStream<SseRagIndexTgEvent>(
+    async (send) => {
       try {
         await executeRagIndexTg(send, chatRef, topicId, { reset, limit, top });
       } catch (e) {
         const message = e instanceof Error ? safeMessage(e.message) : 'internal error';
         send({ type: 'error', message });
-      } finally {
-        controller.close();
       }
     },
-  });
-
-  return new Response(body, {
-    headers: {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive',
-    },
-  });
+    { signal: req.signal },
+  );
 }
