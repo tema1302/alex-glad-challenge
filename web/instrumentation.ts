@@ -10,9 +10,11 @@
 
 export async function register(): Promise<void> {
   if (process.env.NEXT_RUNTIME !== 'nodejs') return;
-  if (process.env.AUTOMATION_ENABLED !== '1') return;
 
   try {
+    // B27: флаг читается accessor'ом границы, не process.env в instrumentation.
+    const { isAutomationSchedulerEnabled } = await import('./lib/server/env');
+    if (!isAutomationSchedulerEnabled()) return;
     const [
       { AutomationScheduler },
       { getAutomation },

@@ -2,9 +2,10 @@
 // маршруты, согласованы с PUBLIC_PATHS в middleware.ts (без /login и API).
 // Origin — тот же fallback, что metadataBase в layout.tsx.
 import type { MetadataRoute } from 'next';
+import { getPublicOrigin } from '../lib/public-origin';
 
 export default function sitemap(): MetadataRoute.Sitemap {
-  const base = process.env.WEB_PUBLIC_ORIGIN?.trim() || 'http://127.0.0.1:3000';
+  const base = getPublicOrigin();
   return [
     { url: `${base}/`, lastModified: new Date(), changeFrequency: 'weekly', priority: 1 },
     { url: `${base}/demo`, lastModified: new Date(), changeFrequency: 'monthly', priority: 0.8 },

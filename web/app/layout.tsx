@@ -4,7 +4,7 @@
 // скриптом до первого кадра).
 // Editorial-каркас: Header (Nav) сверху, main flex-1, Footer снизу (flex-col min-h-screen).
 // Admin-auth (день 36): гость — урезанный хром (Nav без core-ссылок/статуса модели,
-// БЕЗ Sidebar/Footer — те светят все защищённые маршруты); админ — полный каркас.
+// короткий публичный Footer); админ — полный каркас.
 // Гостевая ветка main — БЕЗ контейнера (landing-v2): лендинг сам владеет секциями.
 // Layout уже динамический (await headers() для nonce) — cookie-чтение кэш не ломает.
 import type { Metadata, Viewport } from 'next';
@@ -18,6 +18,7 @@ import { CommandPalette } from './components/palette/CommandPalette';
 import Nav from './components/Nav';
 import { Sidebar } from './components/Sidebar';
 import Footer from './components/Footer';
+import { getPublicOrigin } from '../lib/public-origin';
 import { isAdminAuthed } from '../lib/server/session';
 import './globals.css';
 
@@ -43,7 +44,7 @@ const unbounded = Unbounded({
 });
 
 export const metadata: Metadata = {
-  metadataBase: new URL(process.env.WEB_PUBLIC_ORIGIN?.trim() || 'http://127.0.0.1:3000'),
+  metadataBase: new URL(getPublicOrigin()),
   title: 'Артемия Артель — AI-инженер',
   description:
     'AI-инженер: локальные LLM-агенты, RAG, MCP-серверы, TG-автоматизация — системы, собранные и доведённые до работающего состояния.',

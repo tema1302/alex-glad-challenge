@@ -160,3 +160,11 @@ export function getGoogleCalendarStatus(): { configured: boolean } {
 export function isAutomationSchedulerEnabled(): boolean {
   return process.env.AUTOMATION_ENABLED === '1';
 }
+
+/** Имена локальных моделей без доступа к process.env из бизнес-кода (B27). */
+export function getLocalModelNames(): { base: string | null; tuned: string | null } {
+  const base = process.env.LOCAL_LLM_MODEL?.trim() || null;
+  const tunedRaw = process.env.LOCAL_LLM_TUNED_MODEL?.trim() || null;
+  const tuned = tunedRaw && tunedRaw !== base ? tunedRaw : null;
+  return { base, tuned };
+}

@@ -29,6 +29,7 @@ import {
   isValidSession,
   isMobileAuthed,
 } from './lib/auth';
+import { getConfiguredPublicOrigin } from './lib/public-origin';
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
@@ -48,7 +49,7 @@ function isTrustedMutation(request: NextRequest): boolean {
   } catch {
     return false;
   }
-  const envOrigin = process.env.WEB_PUBLIC_ORIGIN?.trim();
+  const envOrigin = getConfiguredPublicOrigin();
   if (envOrigin) {
     try {
       return new URL(envOrigin).host === originHost;
@@ -163,8 +164,7 @@ export function middleware(request: NextRequest) {
     const proto =
       request.headers.get('x-forwarded-proto') ??
       (rawHost && (rawHost.startsWith('localhost:') || rawHost.startsWith('127.')) ? 'http' : 'https');
-    const envOrigin = process.env.WEB_PUBLIC_ORIGIN?.trim();
-    const base = envOrigin || (rawHost ? `${proto}://${rawHost}` : request.url);
+    const envOrigin = getConfiguredPublicOrigin();    const base = envOrigin || (rawHost ? `${proto}://${rawHost}` : request.url);
     return NextResponse.redirect(
       new URL(`/login?next=${encodeURIComponent(pathname)}`, base),
       302,
