@@ -181,10 +181,27 @@ class ArtelRepository(private val store: CredentialsStore) {
     @Volatile var cachedCourseLessons: CourseLessonsResponse? = null
         private set
 
+    /**
+     * B17: кэш не должен переживать logout/смену сервера — иначе экраны показывают
+     * данные прошлой учётки. Вызывается при смене credentials и ручном logout.
+     */
+    fun invalidateAll() {
+        cachedBootstrap = null
+        cachedProjects = null
+        cachedNotifications = null
+        cachedAutomation = null
+        cachedCalendar = null
+        cachedGamification = null
+        cachedTodos = null
+        cachedCourseLessons = null
+    }
+
     private suspend fun api(): Pair<Credentials, ArtelApi> {
         val credentials = store.settings.first().credentials
             ?: throw ApiError.BadResponse("Нет сохранённого подключения к серверу")
         apiHolder?.let { (known, api) -> if (known == credentials) return known to api }
+        // Другой сервер/токен — старый кэш уже невалиден.
+        invalidateAll()
         val fresh = ApiFactory.create(credentials)
         apiHolder = credentials to fresh
         return credentials to fresh
@@ -204,6 +221,7 @@ class ArtelRepository(private val store: CredentialsStore) {
                 // Только если сессия всё ещё та, которой шёл запрос: поздний 401
                 // от старого запроса не должен разлогинить после повторного входа.
                 if (e.code() == 401) usedToken?.let { store.clearTokenIf(it) }
+                invalidateAll()
                 ApiResult.Failure(e.toApiError())
             } catch (e: ApiError.Unauthorized) {
                 // requireSuccess тоже бросает Unauthorized, но внутри block — до call не «доходит мимо».
@@ -461,6 +479,7 @@ class ArtelRepository(private val store: CredentialsStore) {
                 throw e
             } catch (e: ApiError.Unauthorized) {
                 usedToken?.let { store.clearTokenIf(it) }
+                invalidateAll()
                 ApiResult.Failure(e)
             } catch (e: ApiError) {
                 ApiResult.Failure(e)
@@ -534,6 +553,7 @@ class ArtelRepository(private val store: CredentialsStore) {
                 throw e
             } catch (e: ApiError.Unauthorized) {
                 usedToken?.let { store.clearTokenIf(it) }
+                invalidateAll()
                 ApiResult.Failure(e)
             } catch (e: ApiError) {
                 ApiResult.Failure(e)

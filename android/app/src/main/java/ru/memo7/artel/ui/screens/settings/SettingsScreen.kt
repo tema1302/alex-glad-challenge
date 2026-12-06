@@ -42,13 +42,17 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import ru.memo7.artel.data.AppSettings
+import ru.memo7.artel.data.ArtelRepository
 import ru.memo7.artel.data.CredentialsStore
 import ru.memo7.artel.data.ThemeMode
 import ru.memo7.artel.di.AppContainer
 import ru.memo7.artel.ui.components.SectionTitle
 import ru.memo7.artel.ui.theme.ArtelShapes
 
-class SettingsViewModel(private val store: CredentialsStore) : ViewModel() {
+class SettingsViewModel(
+    private val store: CredentialsStore,
+    private val repository: ArtelRepository,
+) : ViewModel() {
 
     val settings: StateFlow<AppSettings?> = store.settings
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
@@ -60,6 +64,8 @@ class SettingsViewModel(private val store: CredentialsStore) : ViewModel() {
     fun logout(onDone: () -> Unit) {
         viewModelScope.launch {
             store.clearCredentials()
+            // B17: в памяти не должно остаться данных прошлого пользователя/сервера.
+            repository.invalidateAll()
             onDone()
         }
     }
@@ -69,7 +75,9 @@ class SettingsViewModel(private val store: CredentialsStore) : ViewModel() {
 @Composable
 fun SettingsScreen(container: AppContainer, onBack: () -> Unit) {
     val vm: SettingsViewModel = viewModel(
-        factory = viewModelFactory { initializer { SettingsViewModel(container.credentialsStore) } }
+        factory = viewModelFactory {
+            initializer { SettingsViewModel(container.credentialsStore, container.repository) }
+        }
     )
     val settings by vm.settings.collectAsStateWithLifecycle()
 
