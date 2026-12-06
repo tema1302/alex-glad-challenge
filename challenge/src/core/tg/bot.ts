@@ -34,6 +34,7 @@ import {
 } from './botQueue.js';
 import type { OutboundMessage, InlineKeyboard } from './botQueue.js';
 import { ImprovGame, looksLikeReal } from './botImprov.js';
+import { shuffleInPlace } from './shuffle.js';
 import {
   guardImaginedReply,
   kakbyRefusalReason,
@@ -77,7 +78,7 @@ const SAID_PAGE_TTL_MS = 10 * 60_000;
 const KAKBY_SESSION_TTL_MS = 10 * 60_000;
 const SPAM_HINT = 'Слишком много команд одновременно — подожди, я догоню.';
 const START_INTRO = [
-  '🎭 О, здравствуйте! Я — Медиум, дух-память чата «Факты в чате».',
+  '🎭 О, привет! Я — Медиум, дух-память чата «Факты в чате».',
   '',
   'Помню историю чата с 2021 года. Свежие сообщения могу ещё не видеть —',
   'если не нашёл, скажу честно.',
@@ -93,7 +94,7 @@ const START_INTRO = [
   '/medium_asif стоп — отпустить духа. Реплики духа — выдумка, помечены 🎭.',
   '/medium_level — XP, уровень и серия.',
   '',
-  'Имя пишите как привыкли: ник, имя, прозвище — разберусь.',
+  'Имя пиши как привык: ник, имя, прозвище — разберусь.',
   'Если кандидатов несколько — предложу кнопки на выбор.',
   'Играем в самом чате «Факты в чате» — там я и обитаю.',
 ].join('\n');
@@ -387,6 +388,8 @@ interface GameRound {
   options: Array<{ fromId: string; label: string; name: string }>;
   /** Кто уже потратил попытку: одна попытка на игрока за раунд. */
   attempts: Set<string>;
+  /** id сообщения с вопросом — чтобы снять клавиатуру после ревила. */
+  questionMsgId?: number | null;
   quoteText: string;
   quoteDate: string;
   quoteReactions: number;
@@ -989,7 +992,7 @@ export class MediumBot {
       await this.reply(ctx.chatId, 'Мало разных имён для вариантов — попробуй позже.', ctx.replyTo);
       return;
     }
-    options.sort(() => Math.random() - 0.5);
+    shuffleInPlace(options);
     this.rememberQuote(ctx.chatId, quote.msg_id);
 
     const seq = ++this.roundSeq;
@@ -1012,12 +1015,13 @@ export class MediumBot {
     this.rounds.set(ctx.chatId, round);
 
     const buttons = options.map((o, i) => ({ text: o.label, callback_data: `g:${seq}:${i}` }));
-    await this.send({
+    const questionId = await this.send({
       chatId: ctx.chatId,
       text: formatGameQuestion(quote),
       replyTo: ctx.replyTo,
       markup: { inline_keyboard: [buttons] },
     });
+    if (questionId !== null) round.questionMsgId = questionId;
   }
 
   private async revealRound(chatId: string, timedOut: boolean): Promise<void> {
@@ -1043,12 +1047,23 @@ export class MediumBot {
     const variant = correctIdx >= 0 ? `Вариант ${correctIdx + 1} — ${name}` : name;
     const lines = [
       timedOut ? '⏰ Время вышло!' : '🎉 Есть попадание!',
-      `${timedOut ? '👉' : '✅'} ${variant} · [${formatDate(round.quoteDate)}] · 🔥 ${round.quoteReactions}`,
+      `${timedOut ? '👉' : '✅'} ${variant} · [${formatDate(round.quoteDate)}] · реакций: ${round.quoteReactions}`,
       `«${truncate(round.quoteText, 400)}»`,
     ];
     const top = this.topScoresLine(chatId);
     if (top) lines.push(`🏆 Счёт: ${top}`);
     await this.send({ chatId, text: lines.join('\n') });
+    // Снять клавиатуру вопроса: после ревила кнопки — мёртвые.
+    if (round.questionMsgId != null) {
+      try {
+        await this.d.api.editMessageText(chatId, round.questionMsgId, 'Раунд завершён — ответ выше.', {
+          markup: { inline_keyboard: [] },
+        });
+      } catch (err) {
+        // Снятие клавиатуры — косметика; ревил уже доставлен.
+        console.error(`[tg-bot][игра] клавиатура не снята: ${errText(err)}`);
+      }
+    }
   }
 
   // --- изобрази ---
@@ -1864,7 +1879,10 @@ export function truncate(s: string, max: number): string {
 
 /** Вопрос /игра: дата обязательна (реальная цитата), имя автора НЕ показываем. */
 export function formatGameQuestion(quote: { text: string; date_iso: string }): string {
-  return `🎯 Кто это сказал?\n\n[${formatDate(quote.date_iso)}] «${truncate(quote.text, 400)}»\n\n⏱ 90 секунд`;
+  return (
+    `🎯 Игра: кто это сказал?\n\n[${formatDate(quote.date_iso)}] «${truncate(quote.text, 400)}»\n\n` +
+    `⏱ На ответ ${Math.round(GAME_ROUND_MS / 1000)} секунд. Одна попытка на игрока.`
+  );
 }
 
 /**

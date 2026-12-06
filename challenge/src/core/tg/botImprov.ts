@@ -8,6 +8,7 @@
 import { normalizeName } from './botNames.js';
 import type { AuthorEntry } from './botNames.js';
 import type { InlineKeyboard, OutboundMessage } from './botQueue.js';
+import { shuffleInPlace } from './shuffle.js';
 
 const IMPROV_COLLECT_MS = 180_000;
 const IMPROV_MIN_WINDOW_MS = 45_000;
@@ -84,6 +85,7 @@ interface ImprovRound {
   author: AuthorEntry;
   theme: string;
   announceMsgId: number | null;
+  voteMsgId: number | null;
   real: ImprovRealQuote;
   entries: Map<string, ImprovEntry>; // userId → запись
   seenNorms: Map<string, string>; // нормализованный текст → userId (дедуп)
@@ -162,6 +164,7 @@ export class ImprovGame {
       author: p.author,
       theme: p.theme,
       announceMsgId: null,
+      voteMsgId: null,
       real: p.real,
       entries: new Map(),
       seenNorms: new Map(),
@@ -358,7 +361,7 @@ export class ImprovGame {
         authorName: round.author.name,
       },
     ];
-    variants.sort(() => Math.random() - 0.5);
+    shuffleInPlace(variants);
     variants.forEach((v, i) => {
       v.idx = i + 1;
     });
@@ -376,7 +379,7 @@ export class ImprovGame {
   private async postVariants(round: ImprovRound): Promise<void> {
     if (!round.variants) return;
     const buttons = round.variants.map((v) => ({
-      text: String(v.idx),
+      text: `Вариант ${v.idx}`,
       callback_data: `vote:${round.token}:${v.idx}`,
     }));
     const msgId = await this.sendQuiet({
@@ -384,6 +387,7 @@ export class ImprovGame {
       text: variantsPostText(round.author.name, round.variants),
       markup: { inline_keyboard: [buttons] },
     });
+    if (msgId !== null) round.voteMsgId = msgId;
     if (msgId === null && this.rounds.get(round.chatId) === round && !round.finished) {
       // варианты никто не увидел — честно гасим раунд (дроп после ретраев редок)
       this.dropRound(round, 'Не получилось собрать голосование — раунд отменён.');
@@ -424,7 +428,7 @@ export class ImprovGame {
 
       const real = round.variants[round.realIdx];
       const lines = [
-        `🕵️ Раскрытие! Настоящая — вариант ${real.idx}: ${round.author.name} · [${fmtDate(round.real.dateIso)}] · 🔥 ${round.real.reactions}`,
+        `🕵️ Раскрытие! Настоящая — вариант ${real.idx}: ${round.author.name} · [${fmtDate(round.real.dateIso)}] · реакций: ${round.real.reactions}`,
         `«${cut(round.real.text, REAL_TEXT_MAX)}»`,
       ];
       for (const v of round.variants) {
@@ -441,6 +445,18 @@ export class ImprovGame {
       const top = this.deps.topScores(chatId);
       if (top) lines.push(`🏆 Счёт: ${top}`);
       await this.sendQuiet({ chatId, text: lines.join('\n') });
+      // Снять клавиатуру голосования: кнопки после ревила — мёртвые.
+      if (round.voteMsgId !== null) {
+        void this.deps
+          .edit(round.chatId, round.voteMsgId, 'Голосование завершено — ответ выше.', {
+            inline_keyboard: [],
+          })
+          .catch((err: unknown) =>
+            this.deps.log(
+              `клавиатура не снята: ${err instanceof Error ? err.message : String(err)}`,
+            ),
+          );
+      }
       this.lastEndAt.set(chatId, this.deps.now());
     } catch (err) {
       this.deps.log(`ревил упал: ${err instanceof Error ? err.message : String(err)}`);
@@ -535,14 +551,14 @@ function announceText(round: ImprovRound, now: number, minWindowMs: number): str
   return [
     `🎭 Изобрази: ${round.author.name}${theme}`,
     `Реплаем на это сообщение спародируй манеру ${round.author.name}. Одна запись на человека, можно перезаписать; в дело пойдут первые ${IMPROV_MAX_ENTRIES}.`,
-    '⏱ 3 минуты — потом угадываем, где настоящая цитата.',
+    `⏱ ${Math.round(IMPROV_COLLECT_MS / 1000)} секунд — потом угадываем, где настоящая цитата.`,
     `✍️ Принято: ${n} из ${IMPROV_MAX_ENTRIES}${startingNow ? ' — стартую…' : ''}`,
   ].join('\n');
 }
 
 function variantsPostText(authorName: string, variants: ImprovVariant[]): string {
   const header = `Изобрази: ${authorName} — голосование!`;
-  const frame = `Один из ${variants.length} вариантов — настоящая цитата ${authorName}. Голосуй, где не врём 😏`;
+  const frame = `Один из ${variants.length} вариантов — настоящая цитата ${authorName}. На голосование ${Math.round(IMPROV_VOTE_MS / 1000)} секунд. Голосуй, где не врём 😏`;
   // Дат в бюллетене нет ни у кого: дата у одного варианта выдала бы настоящую.
   return [
     header,

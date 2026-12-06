@@ -217,7 +217,7 @@ test('старт: анонс с именем/правилами/⏱/счётчи
   assert.match(a.text, /^🎭 Изобрази: Sevens ABSOLute — «парковка»\n/);
   assert.ok(a.text.includes('Реплаем на это сообщение спародируй манеру'));
   assert.ok(a.text.includes('Одна запись на человека, можно перезаписать; в дело пойдут первые 3.'));
-  assert.ok(a.text.includes('⏱ 3 минуты — потом угадываем, где настоящая цитата.'));
+  assert.ok(a.text.includes('⏱ 180 секунд — потом угадываем, где настоящая цитата.'));
   assert.ok(a.text.endsWith('✍️ Принято: 0 из 3'));
   assert.equal(a.replyTo, 5);
   assert.ok(a.text.length <= 3900, 'анонс одним куском');
@@ -410,7 +410,7 @@ test('3 из 3 после минимального окна → набор за�
     ['u3', 'Три', 'Пародия третья про парковку'],
   ]);
   assert.ok(votePost(), 'пост вариантов ушёл');
-  assert.match(votePost()!.text, /Один из 4 вариантов — настоящая цитата Sevens ABSOLute\. Голосуй, где не врём 😏/);
+  assert.match(votePost()!.text, /Один из 4 вариантов — настоящая цитата Sevens ABSOLute/);
   assert.deepEqual(
     voteButtons().map((b) => b.idx),
     [1, 2, 3, 4],
@@ -576,7 +576,7 @@ test('ревил: истинная дата настоящей, display_name б�
   await h.game.handleVote('cb3', CHAT, 'v3', 'Ещё обманутый', token, String(parodyLine.idx));
   await internals(h.game).reveal(CHAT);
   const revealText = h.sent.at(-1)!.text;
-  assert.match(revealText, /🕵️ Раскрытие! Настоящая — вариант \d+: Sevens ABSOLute · \[11\.07\.2023\] · 🔥 12/);
+  assert.match(revealText, /🕵️ Раскрытие! Настоящая — вариант \d+: Sevens ABSOLute · \[11\.07\.2023\] · реакций: 12/);
   assert.ok(revealText.includes(`«${REAL.text}»`));
   assert.ok(revealText.includes('Пародия · вариант'), 'пародии подписаны display_name, без 🎭');
   assert.doesNotMatch(revealText, /🎭 Вариант/);

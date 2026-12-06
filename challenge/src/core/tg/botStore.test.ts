@@ -345,7 +345,7 @@ test('формат цитаты: дата ВСЕГДА в выводе (guardrai
 
 test('вопрос /игра: дата есть, автора нет (guardrail G2 + не спойлерим)', () => {
   const q = formatGameQuestion({ text: 'Реальная цитата раунда', date_iso: '2024-03-12T18:30:00.000Z' });
-  assert.ok(q.startsWith('🎯 Кто это сказал?'));
+  assert.ok(q.startsWith('🎯 Игра: кто это сказал?'));
   assert.match(q, /\[12\.03\.2024\]/, 'дата обязана быть в вопросе');
   assert.ok(q.includes('«Реальная цитата раунда»'));
   assert.ok(!q.includes('Saveliy'), 'имя автора в вопросе не раскрывается');
@@ -353,5 +353,5 @@ test('вопрос /игра: дата есть, автора нет (guardrail 
   const long = 'х'.repeat(500);
   const cut = formatGameQuestion({ text: long, date_iso: '2024-03-12T00:00:00Z' });
   assert.ok(cut.length < 600, 'цитата в вопросе усечена');
-  assert.ok(cut.endsWith('…»\n\n⏱ 90 секунд'));
+  assert.ok(cut.endsWith('…»\n\n⏱ На ответ 90 секунд. Одна попытка на игрока.'));
 });

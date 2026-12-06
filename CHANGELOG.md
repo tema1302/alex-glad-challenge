@@ -110,7 +110,7 @@ loop.
   общий OkHttpClient для SSE (B37); потоковая отправка APK + claim при
   неизвестном исходе (B38); удалён мёртвый код и `okhttp-logging` (B39–B40).
 
-**Проверки:** web typecheck ✓, web Vitest **967/967** (136 файлов) ✓, web build ✓;
+**Проверки:** web typecheck ✓, web Vitest **968/968** (136 файлов) ✓, web build ✓;
 e2e production-режим **52 passed, 10 skipped (LLM/эмбеддинги не подняты),
 1 flaky (прошёл на retry), exit 0**. Challenge: focused-тесты изменённых модулей
 (webhooks/inbound/profile/db) **25/25** ✓, весь non-TG набор **620/620** ✓.
