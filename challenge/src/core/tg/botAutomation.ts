@@ -180,7 +180,7 @@ export class BotAutomationCommands {
       return;
     }
     if (!this.d.postTopic) {
-      await this.d.send(chatId, 'Автоматизация не сконфигурирована.', replyTo);
+      await this.d.send(chatId, 'Блоги не настроены — проверь доступ к базе блогов.', replyTo);
       return;
     }
 

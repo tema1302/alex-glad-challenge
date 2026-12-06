@@ -455,7 +455,7 @@ test('1 запись к дедлайну → «нужно минимум две 
   await startRound(h);
   await h.game.handleEntry(ev(1001, 'u1', 'Один', 'Одинокая пародия про чай'));
   internals(h.game).closeCollect(CHAT);
-  assert.equal(h.sent[1].text, 'Для розыгрыша нужно минимум две пародии — раунд отменён.');
+  assert.equal(h.sent[1].text, 'Для голосования нужно минимум две пародии — раунд отменён.');
   assert.equal(h.game.hasActiveRound(CHAT), null);
   assert.deepEqual(h.scores, []);
 });
@@ -585,7 +585,7 @@ test('ревил: истинная дата настоящей, display_name б�
   assert.equal(scoreSum(h, 'u1'), 3, 'пародисту +1 за каждого обманувшего (×2) и +1 шарж');
   assert.equal(scoreSum(h, 'u2'), 0);
   assert.ok(revealText.includes('🏅 Золотой шарж'));
-  assert.ok(revealText.includes('🏆 Сессия: Игрок — 5'));
+  assert.ok(revealText.includes('🏆 Счёт: Игрок — 5'));
 });
 
 test('ревил: ничья по шаржу — бонус обоим пародистам', async () => {
@@ -714,7 +714,7 @@ test('исключение из deleteMessage (сеть) — свой текст
   });
   await startRound(h);
   await h.game.handleEntry(ev(1001, 'u1', 'Один', 'Пародия при упавшей сети'));
-  assert.equal(h.sent[1].text, 'Не получилось обработать запись, попробуй ещё раз. Раунд отменён.');
+  assert.equal(h.sent[1].text, 'Запись не сохранилась — раунд отменён. Попробуй ещё раз позже.');
   assert.ok(h.logs.some((l) => l.includes('deleteMessage')));
   assert.equal(h.game.hasActiveRound(CHAT), null, 'анонимность не подтверждена — раунд погашен');
 });

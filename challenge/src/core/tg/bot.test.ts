@@ -400,6 +400,19 @@ test('FC-06 /off: кнопки said:/g: после выключения не р�
   assert.equal(h.sent.length, 0);
 });
 
+test('FC-09: публичное интро без инженерного жаргона', async () => {
+  const h = makeBot({ ownerChatId: '42' });
+  try {
+    await h.bot.handleUpdate(privateUpdate(805, '/start', 42));
+    const intro = h.sent.at(-1)!.text;
+    assert.doesNotMatch(intro, /префикс|стилизатор|FTS|резолв|стоп-слов|msg_id/i);
+    assert.match(intro, /\/medium_said/);
+    assert.match(intro, /\/medium_level/);
+  } finally {
+    h.bot.cancelTimers();
+  }
+});
+
 test('FC-07: лимит 3 команды/мин, четвёртая получает честную причину', async () => {
   const h = makeBot({ cooldownMax: 3 });
   try {
@@ -545,7 +558,7 @@ test('общий счёт: очки /игра видны в ревиле «из�
     await game.handleVote('cb2', CHAT, 'v2', 'Голос', token, '2');
     await game.handleVote('cb3', CHAT, 'v3', 'Голос', token, '3');
     await (game as unknown as { reveal(c: string): Promise<void> }).reveal(CHAT);
-    assert.match(h.sent.at(-1)!.text, /🏆 Сессия: .*Знаток — 2/, 'доска общая: очки /игра в топе');
+    assert.match(h.sent.at(-1)!.text, /🏆 Счёт: .*Знаток — 2/, 'доска общая: очки /игра в топе');
     assert.equal(game.hasActiveRound(CHAT), null, 'раунд завершён');
   } finally {
     h.bot.cancelTimers();
@@ -872,10 +885,10 @@ test('FC-05 /сказал: нет совпадений, хиты без стро
   assert.match(lag, /не дочитал свежие сообщения/);
 });
 
-test('/сказал: неизвестный/просроченный токен пагинации → «Лист устарел»', async () => {
+test('/сказал: неизвестный/просроченный токен пагинации → «Кнопка устарела»', async () => {
   const h = makeBot({ said: saidFixture(7) });
   await h.bot.handleUpdate(saidCallback('said:nope1234'));
-  assert.match(h.answered.at(-1) ?? '', /Лист устарел/);
+  assert.match(h.answered.at(-1) ?? '', /Кнопка устарела/);
 });
 
 test('/какбы диалог: реплай на реплику духа → продолжение с историей', async () => {

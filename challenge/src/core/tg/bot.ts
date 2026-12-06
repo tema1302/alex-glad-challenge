@@ -82,7 +82,7 @@ const START_INTRO = [
   'Помню историю чата с 2021 года. Свежие сообщения могу ещё не видеть —',
   'если не нашёл, скажу честно.',
   '',
-  'Команды (в группе — с префиксом medium_):',
+  'Команды бота (в группе — с приставкой medium_):',
   '/medium_quote — случайная жемчужина из истории чата',
   '/medium_quote Вася — жемчужина конкретного человека',
   '/medium_said Вася парковка — всё, что Вася говорил про парковку',
@@ -510,7 +510,7 @@ export class MediumBot {
     if (cmd === null && !kakbyText && ping) {
       await this.reply(
         chatId,
-        '🎭 Слушаю. Команды: /medium_quote [имя], /medium_said <имя> <тема>, /medium_game, /medium_improv <имя>, /medium_asif <имя> [тема] — или /start.',
+        '🎭 Слушаю. Что сделать? Список команд — /start.',
         msg.message_id,
       );
       return;
@@ -551,7 +551,7 @@ export class MediumBot {
           await this.dispatch(cmd, ctx);
         } catch (err) {
           console.error(`[tg-bot] команда /${cmd.name} упала (chat=${chatId} user=${userId}): ${errText(err)}`);
-          await this.reply(chatId, '⚠️ Внутренняя ошибка, попробуй ещё раз.', ctx.replyTo);
+          await this.reply(chatId, 'Не получилось выполнить — попробуй ещё раз.', ctx.replyTo);
         }
         return;
       }
@@ -629,25 +629,25 @@ export class MediumBot {
         return this.cmdStat(ctx);
       case 'блоги':
         if (!this.d.automationCommands) {
-          await this.reply(ctx.chatId, 'Автоматизация не сконфигурирована.', ctx.replyTo);
+          await this.reply(ctx.chatId, 'Блоги не настроены — проверь доступ к базе блогов.', ctx.replyTo);
           return;
         }
         return this.d.automationCommands.cmdBlogs(ctx.chatId, ctx.replyTo);
       case 'авто':
         if (!this.d.automationCommands) {
-          await this.reply(ctx.chatId, 'Автоматизация не сконфигурирована.', ctx.replyTo);
+          await this.reply(ctx.chatId, 'Блоги не настроены — проверь доступ к базе блогов.', ctx.replyTo);
           return;
         }
         return this.d.automationCommands.cmdAuto(cmd.args, ctx.chatId, ctx.replyTo);
       case 'пост':
         if (!this.d.automationCommands) {
-          await this.reply(ctx.chatId, 'Автоматизация не сконфигурирована.', ctx.replyTo);
+          await this.reply(ctx.chatId, 'Блоги не настроены — проверь доступ к базе блогов.', ctx.replyTo);
           return;
         }
         return this.d.automationCommands.cmdPost(cmd.args, ctx.chatId, ctx.replyTo);
       case 'отложить':
         if (!this.d.automationCommands) {
-          await this.reply(ctx.chatId, 'Автоматизация не сконфигурирована.', ctx.replyTo);
+          await this.reply(ctx.chatId, 'Блоги не настроены — проверь доступ к базе блогов.', ctx.replyTo);
           return;
         }
         return this.d.automationCommands.cmdSchedule(cmd.args, ctx.chatId, ctx.replyTo);
@@ -685,7 +685,7 @@ export class MediumBot {
         avoidMsgIds: avoid,
       });
       if (!row) {
-        await this.reply(ctx.chatId, 'Не нашёл цитат в топе — попробуй позже.', ctx.replyTo);
+        await this.reply(ctx.chatId, 'Не нашёл подходящих цитат — попробуй позже.', ctx.replyTo);
         return;
       }
       this.rememberQuote(ctx.chatId, row.msg_id);
@@ -786,7 +786,7 @@ export class MediumBot {
         expiresAt: Date.now() + RESOLVE_TTL_MS,
       });
       const buttons = options.map((o, i) => ({
-        text: `${truncate(o.name, 20)} · ${o.textMessages} сообщ. · ${o.firstDate.slice(0, 4)}–${o.lastDate.slice(0, 4)}`,
+        text: `${truncate(o.name, 20)} · ${o.textMessages} сообщений · ${o.firstDate.slice(0, 4)}–${o.lastDate.slice(0, 4)}`,
         callback_data: `res:${token}:${i}`,
       }));
       await this.send({
@@ -800,7 +800,7 @@ export class MediumBot {
     const names = r.suggestions.map((s) => s.name).join(', ');
     await this.reply(
       ctx.chatId,
-      `Не знаю автора «${query}».${names ? ` Ближайшие: ${names}.` : ''}`,
+      `Не знаю автора «${query}».${names ? ` Может, ты имел в виду: ${names}.` : ''}`,
       ctx.replyTo,
     );
   }
@@ -812,7 +812,7 @@ export class MediumBot {
     if (!row) {
       await this.reply(
         ctx.chatId,
-        `У ${author.name} не нашлось цитат в топе. Попробуй /medium_said ${author.name} <тема>.`,
+        `У ${author.name} не нашлось подходящих цитат. Попробуй /medium_said ${author.name} <тема>.`,
         ctx.replyTo,
       );
       return;
@@ -949,7 +949,7 @@ export class MediumBot {
       avoidMsgIds: avoid,
     });
     if (!quote || !quote.from_id) {
-      await this.reply(ctx.chatId, 'Не нашёл цитату для раунда (база пуста?).', ctx.replyTo);
+      await this.reply(ctx.chatId, 'Не нашёл цитату для раунда — попробуй позже.', ctx.replyTo);
       return;
     }
     // Дедуп по имени: два from_id с одинаковым from_name дали бы одинаковые кнопки.
@@ -1047,7 +1047,7 @@ export class MediumBot {
       `«${truncate(round.quoteText, 400)}»`,
     ];
     const top = this.topScoresLine(chatId);
-    if (top) lines.push(`🏆 Сессия: ${top}`);
+    if (top) lines.push(`🏆 Счёт: ${top}`);
     await this.send({ chatId, text: lines.join('\n') });
   }
 
@@ -1361,7 +1361,7 @@ export class MediumBot {
       const page = this.saidPages.get(token);
       if (!page || page.expiresAt < Date.now() || page.chatId !== chatId) {
         this.saidPages.delete(token);
-        await this.safeAnswer(cb.id, 'Лист устарел, вызови /medium_said заново');
+        await this.safeAnswer(cb.id, 'Кнопка устарела — вызови /medium_said заново');
         return;
       }
       await this.safeAnswer(cb.id, undefined);
@@ -1370,7 +1370,7 @@ export class MediumBot {
         await this.sendSaidBatch(chatId, page, result);
       } catch (err) {
         console.error(`[tg-bot] said-page упал: ${errText(err)}`);
-        await this.send({ chatId, text: '⚠️ Внутренняя ошибка, попробуй ещё раз.' });
+        await this.send({ chatId, text: 'Не получилось выполнить — попробуй ещё раз.' });
       }
       return;
     }
@@ -1453,7 +1453,7 @@ export class MediumBot {
     const idx = rebuildFtsFull(this.d.store, this.d.fts);
     await this.reply(
       ctx.chatId,
-      `♻️ FTS пересобран: ${idx.added} док. за ${(idx.ms / 1000).toFixed(1)} с, курсор msg_id=${idx.maxId}.`,
+      `♻️ Индекс пересобран: ${idx.added} сообщений за ${(idx.ms / 1000).toFixed(1)} с.`,
       ctx.replyTo,
     );
   }
@@ -1469,15 +1469,15 @@ export class MediumBot {
     const r = this.resolveOnce(authorName);
     if (r.kind === 'none') {
       const names = r.suggestions.map((s) => s.name).join(', ');
-      await this.reply(ctx.chatId, `Не нашёл «${authorName}».${names ? ` Ближайшие: ${names}.` : ''}`, ctx.replyTo);
+      await this.reply(ctx.chatId, `Не нашёл «${authorName}».${names ? ` Может, ты имел в виду: ${names}.` : ''}`, ctx.replyTo);
       return;
     }
     if (r.kind === 'ambiguous') {
       const names = r.options
         .slice(0, 8)
-        .map((o) => `• ${o.name} (${o.textMessages} сообщ.)`)
+        .map((o) => `• ${o.name} (${o.textMessages} сообщений)`)
         .join('\n');
-      await this.reply(ctx.chatId, `«${authorName}» неоднозначно, уточни имя:\n${names}`, ctx.replyTo);
+      await this.reply(ctx.chatId, `«${authorName}» — это несколько человек. Кто именно?\n${names}`, ctx.replyTo);
       return;
     }
     this.d.store.upsertAlias(nick, r.author.fromId);
@@ -1536,7 +1536,7 @@ export class MediumBot {
     const header = `🔎 Кандидаты в прозвища для ${author.name}:\n\n`;
     const footer = safe.length
       ? '\n\nСохранить: /alias <слово> <имя-автора>'
-      : '\n\nВсе найденные слова уже резолвятся в других авторов — добавлять осторожно.';
+      : '\n\nВсе найденные слова уже заняты другими авторами — добавлять осторожно.';
     await this.reply(ctx.chatId, header + lines + footer, ctx.replyTo);
   }
 
@@ -1587,11 +1587,11 @@ export class MediumBot {
       `Апдейтов за сессию: ${d.session.updatesSeen}`,
       `Очередь отправки: ${d.queue.size()}`,
       `Бот: ${d.session.enabled ? 'включён' : 'выключен'}`,
-      `FTS: ${d.fts.get().countDocs()} док., курсор msg_id=${cursor}, файл ${(d.fts.get().fileSizeBytes() / 1024 / 1024).toFixed(1)} МБ`,
-      `Индекс: ${cursor >= maxMsg ? 'догнан' : `отстаёт на ${maxMsg - cursor} сообщ.`}`,
+      `Индекс: ${d.fts.get().countDocs()} сообщений, дошёл до ${cursor}, файл ${(d.fts.get().fileSizeBytes() / 1024 / 1024).toFixed(1)} МБ`,
+      cursor >= maxMsg ? 'Свежие сообщения: все в индексе' : `Свежие сообщения: ещё ${maxMsg - cursor} не в индексе`,
       collect
-        ? `Коллектор: ${collect.completed ? 'полный проход завершён' : 'проход не завершён'}, max_msg_id=${collect.maxMsgId}`
-        : 'Коллектор: состояние недоступно',
+        ? `Сборщик: ${collect.completed ? 'полный проход завершён' : 'проход не завершён'}, дошёл до ${collect.maxMsgId}`
+        : 'Сборщик: состояние недоступно',
       `Алиасов: ${d.store.countAliases()}`,
       `Каталог авторов: ${d.directory.get().length}`,
       `Аптайм: ${Math.floor(uptimeSec / 60)} мин ${uptimeSec % 60} с`,

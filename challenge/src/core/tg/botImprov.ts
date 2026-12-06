@@ -237,7 +237,7 @@ export class ImprovGame {
     }
     if (outcome === 'error') {
       // транзиентный сбой сети: анонимность записи не подтверждена — раунд гасим без ложного текста про админку
-      this.dropRound(round, 'Не получилось обработать запись, попробуй ещё раз. Раунд отменён.');
+      this.dropRound(round, 'Запись не сохранилась — раунд отменён. Попробуй ещё раз позже.');
       return;
     }
     const prev = round.entries.get(ev.userId);
@@ -334,7 +334,7 @@ export class ImprovGame {
       const text =
         candidates.length === 0
           ? 'Не набралось пародий — раунд отменён.'
-          : 'Для розыгрыша нужно минимум две пародии — раунд отменён.';
+          : 'Для голосования нужно минимум две пародии — раунд отменён.';
       this.dropRound(round, text);
       return;
     }
@@ -439,7 +439,7 @@ export class ImprovGame {
         );
       }
       const top = this.deps.topScores(chatId);
-      if (top) lines.push(`🏆 Сессия: ${top}`);
+      if (top) lines.push(`🏆 Счёт: ${top}`);
       await this.sendQuiet({ chatId, text: lines.join('\n') });
       this.lastEndAt.set(chatId, this.deps.now());
     } catch (err) {
