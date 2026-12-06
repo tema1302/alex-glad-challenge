@@ -33,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -195,7 +196,7 @@ fun ChatScreen(
         factory = viewModelFactory { initializer { ChatViewModel(container.repository, sessionId) } }
     )
     val state by vm.state.collectAsStateWithLifecycle()
-    var input by remember { mutableStateOf("") }
+    var input by rememberSaveable { mutableStateOf("") }
     var confirmReset by remember { mutableStateOf(false) }
     var showPanels by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()

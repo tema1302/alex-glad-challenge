@@ -27,6 +27,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -227,9 +228,9 @@ fun SupportScreen(container: AppContainer, onBack: () -> Unit) {
 
 @Composable
 private fun TicketSection(vm: SupportViewModel, state: SupportUiState) {
-    var subject by remember { mutableStateOf("") }
-    var body by remember { mutableStateOf("") }
-    var contact by remember { mutableStateOf("") }
+    var subject by rememberSaveable { mutableStateOf("") }
+    var body by rememberSaveable { mutableStateOf("") }
+    var contact by rememberSaveable { mutableStateOf("") }
     var formVisible by remember { mutableStateOf(false) }
 
     // После успешного создания поля очищаются, success-сообщение остаётся (#125).

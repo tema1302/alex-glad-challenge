@@ -56,6 +56,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -362,11 +363,11 @@ private fun BlogCreateDialog(
     onClose: () -> Unit,
     onCreate: (BlogCreateRequest) -> Unit,
 ) {
-    var name by remember { mutableStateOf("") }
-    var slug by remember { mutableStateOf("") }
+    var name by rememberSaveable { mutableStateOf("") }
+    var slug by rememberSaveable { mutableStateOf("") }
     var slugTouched by remember { mutableStateOf(false) }
-    var profile by remember { mutableStateOf("") }
-    var tgChatId by remember { mutableStateOf("") }
+    var profile by rememberSaveable { mutableStateOf("") }
+    var tgChatId by rememberSaveable { mutableStateOf("") }
     var stylePreset by remember { mutableStateOf("default") }
     var localError by remember { mutableStateOf<String?>(null) }
 
@@ -603,7 +604,7 @@ private fun BlogPostDetailScreen(container: AppContainer, postId: Long, onBack: 
     val delete by vm.deletePost.collectAsStateWithLifecycle()
     val publish by vm.publishPost.collectAsStateWithLifecycle()
     var editing by remember { mutableStateOf(false) }
-    var editContent by remember { mutableStateOf("") }
+    var editContent by rememberSaveable { mutableStateOf("") }
     var confirmPublish by remember { mutableStateOf(false) }
     var confirmForcePublish by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -813,8 +814,8 @@ private fun BlogPostDetailScreen(container: AppContainer, postId: Long, onBack: 
 private fun BlogGenerateScreen(container: AppContainer, blog: BlogDto, onBack: () -> Unit) {
     val vm = blogViewModel(container, "generate", blog.slug)
     val generate by vm.generate.collectAsStateWithLifecycle()
-    var topic by remember { mutableStateOf("") }
-    var comment by remember { mutableStateOf("") }
+    var topic by rememberSaveable { mutableStateOf("") }
+    var comment by rememberSaveable { mutableStateOf("") }
     var variants by remember { mutableStateOf(1) }
     var publishNow by remember { mutableStateOf(false) }
     var confirmGenerate by remember { mutableStateOf(false) }
@@ -1000,7 +1001,7 @@ private fun BlogNewsScreen(container: AppContainer, blog: BlogDto, onBack: () ->
     val creatingNewsId by vm.creatingNewsId.collectAsStateWithLifecycle()
     var hours by remember { mutableStateOf("24") }
     var top by remember { mutableStateOf("10") }
-    var forIndex by remember { mutableStateOf("") }
+    var forIndex by rememberSaveable { mutableStateOf("") }
     var llm by remember { mutableStateOf("cloud") }
     var openPostId by remember { mutableStateOf<Long?>(null) }
 
@@ -1276,11 +1277,11 @@ private fun BlogScoutScreen(container: AppContainer, blog: BlogDto, onBack: () -
     val scout by vm.scout.collectAsStateWithLifecycle()
     var hours by remember { mutableStateOf("24") }
     var topK by remember { mutableStateOf("5") }
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     var enableTelegram by remember { mutableStateOf(false) }
     var enableForum by remember { mutableStateOf(true) }
     var enableTwitter by remember { mutableStateOf(false) }
-    var twitterHandles by remember { mutableStateOf("") }
+    var twitterHandles by rememberSaveable { mutableStateOf("") }
     var twitterRefresh by remember { mutableStateOf(true) }
     var agentsDialog by remember { mutableStateOf<List<ScoutAgentDto>?>(null) }
     var llm by remember { mutableStateOf("cloud") }
@@ -1695,7 +1696,7 @@ private fun BlogStyleScreen(container: AppContainer, blog: BlogDto, onBack: () -
     val vm = blogViewModel(container, "style", blog.slug)
     val samples by vm.styleSamples.collectAsStateWithLifecycle()
     val addState by vm.addStyle.collectAsStateWithLifecycle()
-    var text by remember { mutableStateOf("") }
+    var text by rememberSaveable { mutableStateOf("") }
 
     LaunchedEffect(Unit) { vm.loadStyle() }
 
@@ -1792,7 +1793,7 @@ private fun BlogPipelineScreen(container: AppContainer, onBack: () -> Unit) {
     val vm = blogViewModel(container, "pipeline", null)
     val pipeline by vm.pipeline.collectAsStateWithLifecycle()
     val op by vm.pipelineOp.collectAsStateWithLifecycle()
-    var detail by remember { mutableStateOf("") }
+    var detail by rememberSaveable { mutableStateOf("") }
 
     LaunchedEffect(Unit) { vm.loadPipeline() }
 
@@ -1960,8 +1961,8 @@ private fun ScheduleContent(
     var oneOffDate by remember { mutableStateOf(LocalDate.now().toString()) }
     var oneOffTime by remember { mutableStateOf("09:00") }
     var oneOffTz by remember { mutableStateOf("Europe/Moscow") }
-    var oneOffTopic by remember { mutableStateOf("") }
-    var oneOffComment by remember { mutableStateOf("") }
+    var oneOffTopic by rememberSaveable { mutableStateOf("") }
+    var oneOffComment by rememberSaveable { mutableStateOf("") }
     var oneOffVariants by remember { mutableStateOf(1) }
     var oneOffPublish by remember { mutableStateOf(true) }
     var oneOffAngle by remember { mutableStateOf<String?>(null) }
@@ -2414,7 +2415,7 @@ private fun BlogPromptsScreen(container: AppContainer, blog: BlogDto, onBack: ()
     val prompts by vm.prompts.collectAsStateWithLifecycle()
     val putState by vm.putPrompt.collectAsStateWithLifecycle()
     var selectedAgent by remember { mutableStateOf<String?>(null) }
-    var draft by remember { mutableStateOf("") }
+    var draft by rememberSaveable { mutableStateOf("") }
     var pendingAgent by remember { mutableStateOf<String?>(null) }
     var resetOpen by remember { mutableStateOf(false) }
 
