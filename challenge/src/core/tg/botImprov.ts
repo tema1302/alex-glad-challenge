@@ -16,7 +16,8 @@ const IMPROV_VOTE_MS = 90_000;
 const IMPROV_MAX_ENTRIES = 3;
 const IMPROV_MIN_ENTRIES = 2;
 const IMPROV_ENTRY_MAX_LEN = 300;
-const REAL_TEXT_MAX = 400;
+// Длина не должна выдавать настоящую: кап тот же, что у пародий.
+const REAL_TEXT_MAX = IMPROV_ENTRY_MAX_LEN;
 /** Межраундовый кулдаун (выключен; включается опцией cooldownMs в конструкторе). */
 const IMPROV_COOLDOWN_MS = 0;
 
@@ -230,7 +231,12 @@ export class ImprovGame {
       await refuse('Такое уже сдают, перезапиши 🙂');
       return;
     }
-    if (round.entries.size >= IMPROV_MAX_ENTRIES && !round.entries.has(ev.userId)) return; // «первые 3»
+    if (round.entries.size >= IMPROV_MAX_ENTRIES && !round.entries.has(ev.userId)) {
+      // Мест нет — но сообщение всё равно скрываем: иначе оно остаётся с авторством.
+      await this.deleteQuiet(ev.chatId, ev.msgId);
+      await refuse(`Мест нет: первые ${IMPROV_MAX_ENTRIES} записи уже приняты.`);
+      return;
+    }
     const outcome = await this.deleteQuiet(ev.chatId, ev.msgId);
     // пока шло удаление, раунд могли закрыть (/off, дедлайн) или перезаписать — запись в него не принимаем
     if (this.rounds.get(ev.chatId) !== round || round.finished || round.phase !== 'collect') return;
@@ -408,8 +414,11 @@ export class ImprovGame {
         const v = round.variants.find((x) => x.idx === idx);
         if (!v) continue;
         if (v.authorUserId === null) {
-          this.deps.addScore(chatId, voterId, round.voterNames.get(voterId) ?? 'участник', 1);
-          this.deps.awardGame?.(chatId, voterId, 'play', round.seq);
+          // Изображаемый автор узнаёт свою цитату даром — очко не начисляем.
+          if (voterId !== round.author.fromId) {
+            this.deps.addScore(chatId, voterId, round.voterNames.get(voterId) ?? 'участник', 1);
+            this.deps.awardGame?.(chatId, voterId, 'play', round.seq);
+          }
         } else {
           this.deps.addScore(chatId, v.authorUserId, v.authorName, 1);
           parodyVotes.set(idx, (parodyVotes.get(idx) ?? 0) + 1);
@@ -417,8 +426,10 @@ export class ImprovGame {
       }
       let best = 0;
       for (const n of parodyVotes.values()) if (n > best) best = n;
+      // Золотой шарж — только при явном лиде (≥2 голоса). Ничья 1–1 давала
+      // двум сговорившимся аккаунтам по +1 просто за взаимный голос.
       const bestParodies =
-        best > 0
+        best >= 2
           ? round.variants.filter((v) => (parodyVotes.get(v.idx) ?? 0) === best && v.authorUserId !== null)
           : [];
       for (const v of bestParodies) {
@@ -551,6 +562,7 @@ function announceText(round: ImprovRound, now: number, minWindowMs: number): str
   return [
     `🎭 Изобрази: ${round.author.name}${theme}`,
     `Реплаем на это сообщение спародируй манеру ${round.author.name}. Одна запись на человека, можно перезаписать; в дело пойдут первые ${IMPROV_MAX_ENTRIES}.`,
+    `Для голосования нужно минимум ${IMPROV_MIN_ENTRIES} пародии.`,
     `⏱ ${Math.round(IMPROV_COLLECT_MS / 1000)} секунд — потом угадываем, где настоящая цитата.`,
     `✍️ Принято: ${n} из ${IMPROV_MAX_ENTRIES}${startingNow ? ' — стартую…' : ''}`,
   ].join('\n');

@@ -595,6 +595,8 @@ test('improv XP (#59): ревил начисляет tg_game_play/tg_game_win ч
     assert.ok(token && realIdx && parodyIdx, 'кнопки и варианты разобраны');
     await game.handleVote('cb1', CHAT, 'g1', 'Знаток', token, realIdx);
     await game.handleVote('cb2', CHAT, 'g2', 'Обманутый', token, parodyIdx);
+    // Второй голос за пародию: «Золотой шарж» теперь только при явном лиде.
+    await game.handleVote('cb3', CHAT, 'g3', 'Третий', token, parodyIdx);
     await timerSteps.reveal(CHAT);
     // Ассерт по ref, не по порядку listEvents (#94): reverse-chron порядок не контракт.
     // Приватное состояние ImprovGame, доступ только для теста: seq раунда входит в ref.
@@ -647,7 +649,10 @@ test('improv XP: сбой gamification.award не срывает ревил (#94
     const [cbData] = votePost!.markup?.inline_keyboard[0] ?? [];
     const parts = cbData?.callback_data.split(':') ?? [];
     assert.ok(parts[1] && parts[2], 'кнопка голосования разобрана');
-    await game.handleVote('cb1', CHAT, 'g1', 'Знаток', parts[1], parts[2]);
+    const realLine = votePost!.text.split('\n').find((l) => l.includes('Настоящая цитата автора'));
+    const realIdx = /^(\d+)\./.exec(realLine ?? '')?.[1];
+    assert.ok(realIdx, 'настоящая цитата найдена в бюллетене');
+    await game.handleVote('cb1', CHAT, 'g1', 'Знаток', parts[1], realIdx);
     await steps.reveal(CHAT);
     assert.equal(awardCalls, 1, 'award реально вызван и кинул — прогон не пустой');
     assert.match(h.sent.at(-1)!.text, /🕵️ Раскрытие!/, 'ревил отправлен, хотя award кинул');

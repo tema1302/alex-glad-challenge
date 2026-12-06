@@ -436,7 +436,9 @@ test('3 из 3 раньше окна → «стартую…», четвёрта
   assert.equal(h.game.isCollectAnnounce(CHAT, h.announceMsgId), true, 'фаза ещё collect');
   const deletesBefore = h.deleted.length;
   await h.game.handleEntry(ev(3001, 'u4', 'Четыре', 'Опоздавшая пародия четвёртого'));
-  assert.equal(h.deleted.length, deletesBefore, 'четвёртая запись в полном наборе не берётся');
+  assert.equal(h.deleted.length, deletesBefore + 1, 'сообщение четвёртого скрыто');
+  assert.equal(h.deleted.at(-1), 3001);
+  assert.match(h.sent.at(-1)!.text, /Мест нет: первые 3 записи уже приняты/);
   await new Promise((r) => setTimeout(r, 130));
   assert.ok(votePost(), 'таймер минимального окна закрыл набор');
 });
@@ -588,7 +590,7 @@ test('ревил: истинная дата настоящей, display_name б�
   assert.ok(revealText.includes('🏆 Счёт: Игрок — 5'));
 });
 
-test('ревил: ничья по шаржу — бонус обоим пародистам', async () => {
+test('ревил: ничья 1–1 не даёт «Золотой шарж» (защита от сговора)', async () => {
   const h = makeHarness();
   await startRound(h);
   await fillAndClose(h, [
@@ -602,19 +604,24 @@ test('ревил: ничья по шаржу — бонус обоим паро�
   await h.game.handleVote('cb1', CHAT, 'v1', 'Г1', token, String(l1.idx));
   await h.game.handleVote('cb2', CHAT, 'v2', 'Г2', token, String(l2.idx));
   await internals(h.game).reveal(CHAT);
-  assert.equal(scoreSum(h, 'u1'), 2, '1 за обман + 1 шарж');
-  assert.equal(scoreSum(h, 'u2'), 2, '1 за обман + 1 шарж (ничья)');
-  const шаржLine = h.sent.at(-1)!.text.split('\n').find((l) => l.includes('Золотой шарж'));
-  assert.ok(шаржLine, 'строка шаржа есть');
-  assert.ok(шаржLine!.includes('(Один)') && шаржLine!.includes('(Два)'), 'ничейный шарж — оба автора');
-  assert.deepEqual(
-    [...h.awards].sort((a, b) => a.userId.localeCompare(b.userId)),
-    [
-      { chatId: CHAT, userId: 'u1', kind: 'win', roundSeq: 1 },
-      { chatId: CHAT, userId: 'u2', kind: 'win', roundSeq: 1 },
-    ],
-    'ничья по шаржу — XP win обоим авторам',
-  );
+  assert.equal(scoreSum(h, 'u1'), 1, 'только голос за вариант, без шаржа');
+  assert.equal(scoreSum(h, 'u2'), 1, 'только голос за вариант, без шаржа');
+  assert.ok(!h.sent.at(-1)!.text.includes('Золотой шарж'), 'ничья 1–1 — без шаржа');
+  assert.deepEqual(h.awards, [], 'без XP win: сговор не даёт гарантированных очков');
+});
+
+test('ревил: изображаемый автор не получает +1 за голос за свою цитату', async () => {
+  const h = makeHarness();
+  await startRound(h);
+  await fillAndClose(h, [
+    ['u1', 'Один', 'Пародия первая про чай'],
+    ['u2', 'Два', 'Пародия вторая про самовар'],
+  ]);
+  const real = variantLines().find((l) => l.text === REAL.text)!;
+  await h.game.handleVote('cb1', CHAT, AUTHOR.fromId, 'Севенс', voteButtons()[0].token, String(real.idx));
+  await internals(h.game).reveal(CHAT);
+  assert.equal(scoreSum(h, AUTHOR.fromId), 0, 'своя цитата — не достижение');
+  assert.ok(!h.awards.some((a) => a.userId === AUTHOR.fromId), 'XP play тоже не начисляется');
 });
 
 test('ревил: XP-хук — шарж → win, угадавший настоящую → play', async () => {
