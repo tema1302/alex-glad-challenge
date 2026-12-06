@@ -21,6 +21,7 @@ import 'server-only';
 import { NextRequest, NextResponse } from 'next/server';
 
 import { demoRagSchema } from '../../../../lib/shared/forms';
+import { readCappedJson } from '../../../../lib/server/http';
 import { Retriever, makeEmbedder, answerWithRag, clean } from '../../../../lib/server/challenge';
 import { getRagStore, withDb } from '../../../../lib/server/db';
 import { pickLlmClient } from '../../../../lib/server/llm';
@@ -122,7 +123,9 @@ export async function POST(req: NextRequest): Promise<Response> {
   }
 
   // --- Валидация входа (граница; не-JSON тело тоже 400) ---
-  const parsed = demoRagSchema.safeParse(await req.json().catch(() => ({})));
+  const body = await readCappedJson(req);
+  if (!body.ok) return json({ ok: false, error: body.error }, body.status);
+  const parsed = demoRagSchema.safeParse(body.data);
   if (!parsed.success) {
     return json({ ok: false, error: parsed.error.issues[0]?.message ?? 'invalid request' }, 400);
   }

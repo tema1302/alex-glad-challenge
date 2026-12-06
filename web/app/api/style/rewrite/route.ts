@@ -16,6 +16,7 @@ import { NextRequest, NextResponse } from 'next/server';
 
 
 import { styleRewriteSchema } from '../../../../lib/shared/forms';
+import { readCappedJson } from '../../../../lib/server/http';
 import { clean, msg } from '../../../../lib/server/challenge';
 import { pickLlmClient } from '../../../../lib/server/llm';
 import { getKeysStatus } from '../../../../lib/server/env';
@@ -102,7 +103,9 @@ export async function POST(req: NextRequest): Promise<Response> {
   }
 
   // --- Валидация входа (граница; не-JSON тело тоже 400) ---
-  const parsed = styleRewriteSchema.safeParse(await req.json().catch(() => ({})));
+  const body = await readCappedJson(req);
+  if (!body.ok) return json({ ok: false, error: body.error }, body.status);
+  const parsed = styleRewriteSchema.safeParse(body.data);
   if (!parsed.success) {
     return json({ ok: false, error: parsed.error.issues[0]?.message ?? 'invalid request' }, 400);
   }
