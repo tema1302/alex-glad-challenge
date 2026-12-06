@@ -21,13 +21,26 @@ export default function CalendarPage() {
   const [events, setEvents] = useState<Event[] | null>(null);
   const [google, setGoogle] = useState(false);
   const [syncMsg, setSyncMsg] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
-    const r = await fetch('/api/calendar?days=30');
-    if (!r.ok) return;
-    const data = (await r.json()) as { events: Event[]; googleConfigured: boolean };
-    setEvents(data.events);
-    setGoogle(data.googleConfigured);
+    setLoading(true);
+    setError(null);
+    try {
+      const r = await fetch('/api/calendar?days=30');
+      if (!r.ok) {
+        setError(`HTTP ${r.status}`);
+        return;
+      }
+      const data = (await r.json()) as { events: Event[]; googleConfigured: boolean };
+      setEvents(data.events);
+      setGoogle(data.googleConfigured);
+    } catch {
+      setError('Нет связи с сервером');
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -36,9 +49,13 @@ export default function CalendarPage() {
 
   const sync = async () => {
     setSyncMsg(null);
-    const r = await fetch('/api/calendar/sync', { method: 'POST' });
-    const data = (await r.json()) as { ok?: boolean; synced?: number; error?: string };
-    setSyncMsg(data.ok ? `Синхронизировано событий: ${data.synced}` : data.error ?? 'ошибка');
+    try {
+      const r = await fetch('/api/calendar/sync', { method: 'POST' });
+      const data = (await r.json()) as { ok?: boolean; synced?: number; error?: string };
+      setSyncMsg(data.ok ? `Синхронизировано событий: ${data.synced}` : data.error ?? 'ошибка');
+    } catch {
+      setSyncMsg('Нет связи с сервером');
+    }
   };
 
   return (
@@ -57,7 +74,16 @@ export default function CalendarPage() {
       {!google ? <p className="text-sm text-dim">Google Calendar не настроен — доступен экспорт .ics (GOOGLE_CALENDAR_* в .env).</p> : null}
       {syncMsg ? <p className="text-sm text-dim">{syncMsg}</p> : null}
 
-      {events == null ? null : events.length === 0 ? (
+      {events == null ? (
+        loading ? (
+          <p className="text-sm text-dim">Загрузка…</p>
+        ) : (
+          <div className="space-y-2">
+            <p className="text-sm text-err">Не удалось загрузить календарь: {error ?? 'пустой ответ'}</p>
+            <Button variant="ghost" onClick={() => void load()}>Повторить</Button>
+          </div>
+        )
+      ) : events.length === 0 ? (
         <EmptyState title="Событий нет" hint="Добавьте задаче проекта дедлайн — она появится здесь." />
       ) : (
         <Card label="Ближайшие события">

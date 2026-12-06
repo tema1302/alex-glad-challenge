@@ -116,5 +116,8 @@ describe('GamificationPage: вложенный ответ /api/gamification (iss
     });
     expect(screen.getByText('Геймификация')).not.toBeNull();
     expect(screen.queryByText(/XP · до/)).toBeNull();
+    // B23: вместо пустого заголовка — понятная ошибка и retry.
+    expect(screen.getByText(/Не удалось загрузить прогресс/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Повторить' })).toBeTruthy();
   });
 });
