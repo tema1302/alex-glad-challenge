@@ -42,8 +42,9 @@ diff не попали.
 **Риски и хвосты:** не тронуты `withDb` на время LLM (архитектурный P2),
 `versionCode` (формула закреплена в AGENTS §14 — нужно решение владельца),
 path traversal имени профиля, SSRF webhooks, шифрование токена, E2E baseline/CI.
-Полный список — в `swarm-report/product-audit-2026-12-06-plan.md` (каталог в
-`.gitignore`). APK не пересобирался и не отправлялся: push не запрашивался.
+Полный список — `docs/product-audit-2026-12-06-backlog.md`; research/plan/Report —
+в `swarm-report/` (каталог в `.gitignore`). APK не пересобирался и не
+отправлялся: push не запрашивался.
 
 ---
 
