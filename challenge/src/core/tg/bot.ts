@@ -26,7 +26,7 @@ import { extractInvocation, BOT_COMMAND_DESCRIPTIONS } from './botCommands.js';
 import type { ParsedCommand } from './botCommands.js';
 import { OutboxQueue, SendError, UserCommandQueue, ConcurrencyLimiter, errText } from './botQueue.js';
 import type { OutboundMessage, InlineKeyboard } from './botQueue.js';
-import { ImprovGame } from './botImprov.js';
+import { ImprovGame, looksLikeReal } from './botImprov.js';
 import {
   guardImaginedReply,
   kakbyRefusalReason,
@@ -386,7 +386,7 @@ export class MediumBot {
       del: (chatId, msgId) => d.api.deleteMessage(chatId, msgId),
       edit: (chatId, msgId, text, markup) => d.api.editMessageText(chatId, msgId, text, { markup }),
       answer: (cbId, text) => this.safeAnswer(cbId, text),
-      plausibleDate: (fromId) => d.store.sampleAuthorDate(BOT_CHAT_KEY, BOT_TOPIC_ID, fromId),
+      isAuthorQuote: (fromId, text) => this.isAuthorQuoteLike(fromId, text),
       addScore: (chatId, userId, name, delta) => this.addScore(chatId, userId, name, delta),
       topScores: (chatId) => this.topScoresLine(chatId),
       // XP за TG-игры (#59): сбой геймификации не должен срывать ревил раунда.
@@ -972,6 +972,25 @@ export class MediumBot {
   }
 
   // --- изобрази ---
+
+  /** Похоже ли на реальное сообщение автора во всём корпусе (FTS + сравнение).
+   *  Нужен, чтобы подлинная цитата не ушла в голосование как «пародия». */
+  private isAuthorQuoteLike(fromId: string, text: string): boolean {
+    const matchQuery = buildFtsQuery(text);
+    if (!matchQuery) return false;
+    let hits: Array<{ topicId: number; msgId: number }> = [];
+    try {
+      hits = this.d.fts.get().search(BOT_CHAT_KEY, matchQuery, fromId, 50);
+    } catch {
+      return false;
+    }
+    if (hits.length === 0) return false;
+    const rows = this.d.store.getMessagesByKeys(
+      BOT_CHAT_KEY,
+      hits.map((h) => ({ topicId: h.topicId, msgId: h.msgId })),
+    );
+    return [...rows.values()].some((row) => looksLikeReal(text, row.text));
+  }
 
   /** /изобрази <имя> [тема…]: раунд «Изобрази автора» — пародии реплаями. */
   private async cmdImprov(args: string, ctx: CommandCtx): Promise<void> {

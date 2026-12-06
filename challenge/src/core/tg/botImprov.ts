@@ -48,8 +48,8 @@ export interface ImprovDeps {
   del: (chatId: string, msgId: number) => Promise<boolean>;
   edit: (chatId: string, msgId: number, text: string, markup?: InlineKeyboard) => Promise<boolean>;
   answer: (cbId: string, text?: string) => Promise<void>;
-  /** Реальный сэмпл date_iso автора пародии (правдоподобная дата карточки). */
-  plausibleDate: (fromId: string) => string | null;
+  /** Похож ли текст на реальное сообщение автора во всём корпусе (защита от копипаста). */
+  isAuthorQuote?: (fromId: string, text: string) => boolean;
   addScore: (chatId: string, userId: string, name: string, delta: number) => void;
   topScores: (chatId: string) => string; // «Имя — 5 · …» | ''
   /** XP-хук (T4): «золотой шарж» → win, угадавший настоящую → play. Опционально.
@@ -200,15 +200,24 @@ export class ImprovGame {
     const round = this.rounds.get(ev.chatId);
     if (!round || round.finished || round.phase !== 'collect' || round.announceMsgId === null) return;
     if (ev.replyToMessageId !== round.announceMsgId) return;
-    const text = ev.text?.trim();
-    if (!text) return; // медиа/caption — не запись
+    const raw = ev.text?.trim();
+    if (!raw) return; // медиа/caption — не запись
     const refuse = (msg: string): Promise<void> =>
       this.sendQuiet({ chatId: ev.chatId, text: msg, replyTo: round.announceMsgId ?? undefined }).then(() => {});
+    // Инъекция строк в бюллетень: запись с новой строки не должна притворяться
+    // вариантом «3. [дата] …» или постом раскрытия.
+    if (/(?:^|\n)\s*\d+\.\s|🕵️\s*Раскрытие/i.test(raw)) {
+      await refuse('Не надо подделывать бюллетень — просто спародируй 🙂');
+      return;
+    }
+    const text = raw.replace(/\s*\n+\s*/g, ' ').trim();
     if (text.length > IMPROV_ENTRY_MAX_LEN) {
       await refuse('Уложись в 300 знаков 🙂');
       return;
     }
-    if (looksLikeReal(text, round.real.text)) {
+    // Сверка не только с round.real, но со всем корпусом автора: иначе любая
+    // другая подлинная цитата уходит в голосование как «пародия».
+    if (looksLikeReal(text, round.real.text) || this.deps.isAuthorQuote?.(round.author.fromId, text)) {
       await refuse('Это не пародия, это копипаст 🙂');
       return;
     }
@@ -316,20 +325,25 @@ export class ImprovGame {
     if (!round || round.finished || round.phase !== 'collect') return;
     if (expectedToken !== undefined && round.token !== expectedToken) return;
     clearTimeout(round.timer);
-    if (round.entries.size < IMPROV_MIN_ENTRIES) {
+    // Повторная сверка на закрытии: за окно сбора индекс мог догнать, и запись,
+    // принятая раньше, оказалась реальной цитатой. Такие молча выкидываем.
+    const candidates = [...round.entries.values()].filter(
+      (e) => !this.deps.isAuthorQuote?.(round.author.fromId, e.text),
+    );
+    if (candidates.length < IMPROV_MIN_ENTRIES) {
       const text =
-        round.entries.size === 0
-          ? 'Никто не рискнул. Раунд отменён.'
+        candidates.length === 0
+          ? 'Не набралось пародий — раунд отменён.'
           : 'Для розыгрыша нужно минимум две пародии — раунд отменён.';
       this.dropRound(round, text);
       return;
     }
-    const parodies = [...round.entries.values()].map(
+    const parodies = candidates.map(
       (e): ImprovVariant => ({
         idx: 0,
         text: e.text,
-        // правдоподобная дата — сэмпл активности ИЗОБРАЖАЕМОГО автора (не пародиста)
-        dateIso: this.deps.plausibleDate(round.author.fromId) ?? round.author.firstDate,
+        // У пародии нет даты: выдуманная «правдоподобная» дата — ложный факт.
+        dateIso: '',
         authorUserId: e.userId,
         authorName: e.userName,
       }),
@@ -415,8 +429,9 @@ export class ImprovGame {
       ];
       for (const v of round.variants) {
         if (v.authorUserId === null) continue;
-        const self = v.authorUserId === round.author.fromId ? ' — изобразил сам себя 🎭' : '';
-        lines.push(`🎭 Вариант ${v.idx} — ${v.authorName}${self}`);
+        const self = v.authorUserId === round.author.fromId ? ' — изобразил сам себя' : '';
+        // «Пародия» вместо 🎭: 🎭 — маркер выдумки духа, а не подписи человека.
+        lines.push(`Пародия · вариант ${v.idx} — ${v.authorName}${self}`);
       }
       if (bestParodies.length > 0) {
         lines.push(
@@ -526,13 +541,14 @@ function announceText(round: ImprovRound, now: number, minWindowMs: number): str
 }
 
 function variantsPostText(authorName: string, variants: ImprovVariant[]): string {
-  const header = `🎭 Изобрази ${authorName}: голосование!`;
-  const frame = `Одно из ${variants.length} — настоящая цитата ${authorName}. Голосуй, где не врём 😏`;
+  const header = `Изобрази ${authorName}: голосование!`;
+  const frame = `Один из ${variants.length} вариантов — настоящая цитата ${authorName}. Голосуй, где не врём 😏`;
+  // Дат в бюллетене нет ни у кого: дата у одного варианта выдала бы настоящую.
   return [
     header,
     '',
     frame,
-    ...variants.map((v) => `${v.idx}. [${fmtDate(v.dateIso)}] «${v.text}»`),
+    ...variants.map((v) => `${v.idx}. «${v.text}»`),
   ].join('\n');
 }
 
