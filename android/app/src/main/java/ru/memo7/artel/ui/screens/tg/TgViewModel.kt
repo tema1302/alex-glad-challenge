@@ -16,7 +16,8 @@ import ru.memo7.artel.core.UiState
 import ru.memo7.artel.core.network.ApiError
 import ru.memo7.artel.core.network.ApiFactory
 import ru.memo7.artel.core.network.ApiResult
-import ru.memo7.artel.data.ArtelRepositoryimport ru.memo7.artel.data.api.EvoluteEvent
+import ru.memo7.artel.data.ArtelRepository
+import ru.memo7.artel.data.api.EvoluteEvent
 import ru.memo7.artel.data.api.EvoluteHistoryMessageDto
 import ru.memo7.artel.data.api.TelegramHistoryResponse
 import ru.memo7.artel.data.api.TelegramPublishError

@@ -289,6 +289,7 @@ fun TodosScreen(container: AppContainer, onBack: () -> Unit) {
         }
     }
 }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

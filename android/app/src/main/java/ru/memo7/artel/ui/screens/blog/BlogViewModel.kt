@@ -242,11 +242,11 @@ class BlogViewModel(
             _posts.value = when (result) {
                 is ApiResult.Success -> {
                     val page = result.data.posts
-                    _postsHasMore = page.size >= limit && limit < 100
+                    _postsHasMore.value = page.size >= limit && limit < 100
                     UiState.Success(if (append) (previous + page).distinctBy { it.id } else page)
                 }
                 is ApiResult.Failure -> {
-                    _postsHasMore = false
+                    _postsHasMore.value = false
                     if (append && previous.isNotEmpty()) {
                         // Ошибка «показать ещё» не должна стирать уже загруженное.
                         UiState.Success(previous)
