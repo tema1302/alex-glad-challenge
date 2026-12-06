@@ -95,6 +95,8 @@ powershell -ExecutionPolicy Bypass -File scripts\setup-android-jdk.ps1
 cd android
 ./gradlew :app:assembleDebug        # Linux/macOS
 .\gradlew.bat :app:assembleDebug    # Windows PowerShell (в cmd — gradlew.bat без .\)
+# unit-тесты (B16) + lint-гейт:
+./gradlew :app:testDebugUnitTest :app:lintDebug
 # faster compile-only check:
 ./gradlew :app:compileDebugKotlin
 ```
