@@ -318,6 +318,20 @@ describe('ветки (branching)', () => {
     store.close();
   });
 
+  it('B19: branching-сессия берёт count/превью из активной ветки', () => {
+    const { store } = makeStore();
+    const id = store.createSession({ strategy: 'branching', system: '' });
+    store.load(id); // ensureMainBranch
+    store.appendBranchMessage(id, 'user', 'вопрос из ветки');
+    store.appendBranchMessage(id, 'assistant', 'ответ из ветки');
+
+    const item = store.listSessions().find((s) => s.id === id);
+    expect(item?.messageCount).toBe(2);
+    expect(item?.title).toBe('вопрос из ветки');
+    expect(item?.preview).toBe('ответ из ветки');
+    store.close();
+  });
+
   it('B19: индекс web_messages(session_id,id) существует и используется', () => {
     const { store, dir } = makeStore();
     store.createSession({ idPrefix: 's', strategy: 'full', system: '' });

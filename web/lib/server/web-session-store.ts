@@ -168,13 +168,25 @@ export class WebSessionStore {
       ? this.db.prepare(
         `SELECT s.id AS id, s.strategy AS strategy, s.system_prompt AS system_prompt,
                 s.memory_enabled AS memory_enabled, s.created_at AS created_at,
-                s.updated_at AS updated_at, COALESCE(c.msg_count, 0) AS msg_count,
-                COALESCE((SELECT m.content FROM web_messages m
-                          WHERE m.session_id = s.id AND m.role = 'user'
-                          ORDER BY m.id ASC LIMIT 1), '') AS first_user,
-                COALESCE((SELECT m.content FROM web_messages m
-                          WHERE m.session_id = s.id
-                          ORDER BY m.id DESC LIMIT 1), '') AS last_message
+                s.updated_at AS updated_at,
+                CASE WHEN s.strategy = 'branching' THEN
+                  COALESCE((SELECT json_array_length(b.messages_json) FROM web_branches b
+                            WHERE b.session_id = s.id AND b.active = 1 LIMIT 1), 0)
+                ELSE COALESCE(c.msg_count, 0) END AS msg_count,
+                COALESCE(
+                  (CASE WHEN s.strategy = 'branching' THEN
+                    (SELECT json_extract(b.messages_json, '$[0].content') FROM web_branches b
+                     WHERE b.session_id = s.id AND b.active = 1 LIMIT 1) END),
+                  (SELECT m.content FROM web_messages m
+                   WHERE m.session_id = s.id AND m.role = 'user'
+                   ORDER BY m.id ASC LIMIT 1), '') AS first_user,
+                COALESCE(
+                  (CASE WHEN s.strategy = 'branching' THEN
+                    (SELECT json_extract(b.messages_json, '$[#-1].content') FROM web_branches b
+                     WHERE b.session_id = s.id AND b.active = 1 LIMIT 1) END),
+                  (SELECT m.content FROM web_messages m
+                   WHERE m.session_id = s.id
+                   ORDER BY m.id DESC LIMIT 1), '') AS last_message
          FROM web_sessions s
          LEFT JOIN (
            SELECT session_id, COUNT(*) AS msg_count FROM web_messages GROUP BY session_id
@@ -185,13 +197,25 @@ export class WebSessionStore {
       : this.db.prepare(
         `SELECT s.id AS id, s.strategy AS strategy, s.system_prompt AS system_prompt,
                 s.memory_enabled AS memory_enabled, s.created_at AS created_at,
-                s.updated_at AS updated_at, COALESCE(c.msg_count, 0) AS msg_count,
-                COALESCE((SELECT m.content FROM web_messages m
-                          WHERE m.session_id = s.id AND m.role = 'user'
-                          ORDER BY m.id ASC LIMIT 1), '') AS first_user,
-                COALESCE((SELECT m.content FROM web_messages m
-                          WHERE m.session_id = s.id
-                          ORDER BY m.id DESC LIMIT 1), '') AS last_message
+                s.updated_at AS updated_at,
+                CASE WHEN s.strategy = 'branching' THEN
+                  COALESCE((SELECT json_array_length(b.messages_json) FROM web_branches b
+                            WHERE b.session_id = s.id AND b.active = 1 LIMIT 1), 0)
+                ELSE COALESCE(c.msg_count, 0) END AS msg_count,
+                COALESCE(
+                  (CASE WHEN s.strategy = 'branching' THEN
+                    (SELECT json_extract(b.messages_json, '$[0].content') FROM web_branches b
+                     WHERE b.session_id = s.id AND b.active = 1 LIMIT 1) END),
+                  (SELECT m.content FROM web_messages m
+                   WHERE m.session_id = s.id AND m.role = 'user'
+                   ORDER BY m.id ASC LIMIT 1), '') AS first_user,
+                COALESCE(
+                  (CASE WHEN s.strategy = 'branching' THEN
+                    (SELECT json_extract(b.messages_json, '$[#-1].content') FROM web_branches b
+                     WHERE b.session_id = s.id AND b.active = 1 LIMIT 1) END),
+                  (SELECT m.content FROM web_messages m
+                   WHERE m.session_id = s.id
+                   ORDER BY m.id DESC LIMIT 1), '') AS last_message
          FROM web_sessions s
          LEFT JOIN (
            SELECT session_id, COUNT(*) AS msg_count FROM web_messages GROUP BY session_id
