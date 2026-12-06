@@ -37,6 +37,57 @@ loop.
 
 ---
 
+## Аудит продукта: закрытие backlog B1–B40 (2026-12-06, второй прогон)
+
+**Задание:** выполнить 40 пунктов backlog (`docs/product-audit-2026-12-06-backlog.md`)
+по приоритетам P1 → P2 → P3, с проверками и коммитами в текущей ветке.
+
+**Что сделано (по группам):**
+- **P1:** `versionCode` больше не уменьшается (commit-time epoch + high-water
+  `android/.version-code`, B1); `withDb` держит mutex только на синхронный
+  `store.search`, вложенный вызов не дедлочится (AsyncLocalStorage), публичный
+  demo-RAG не блокирует БД на время LLM (B2).
+- **Security:** path traversal имени профиля (zod + core, B3); SSRF webhooks с
+  DNS-recheck (B4); `Secure`/`__Host-` cookie + CSRF Origin/Sec-Fetch-Site (B5);
+  лимит JSON-тела 64 KiB до zod (B6); токен Android в AES-GCM/Keystore (B7);
+  https по умолчанию и cleartext только для localhost (B9); allowlist href
+  (B10); per-IP login-limit с высоким глобальным предохранителем (B11).
+- **Надёжность/тесты:** CI для web/challenge + nightly e2e (B12); общий
+  `createSseStream` с cancel-guard на 10 SSE-роутах (B13); DataStore переживает
+  corruption/IO (B14); per-stream `StreamHandle` вместо общего слота отмены
+  (B15); coroutines-test/MockWebServer/Robolectric + тест credential-слоя (B16);
+  сброс кэша при logout/смене сервера (B17); release R8/shrink + lint-гейт +
+  hook приватной подписи (B18); индекс `web_messages(session_id,id)` + агрегат
+  COUNT (B19); пульс блогов и attention без N+1 (B20).
+- **UX web:** ошибка чата не стирает ввод и даёт «Повторить» (B21, вместе с
+  параллельной сессией); панели показывают ошибку/retry вместо вечной загрузки
+  (B22); loading/error у gamification и calendar (B23); a11y Tabs/палитры/
+  MobileNav/веток/skip-link (B24); человеческие ярлыки, даты и скрытые
+  dev-команды (B25); гостевой футер и сгруппированный админский (B26);
+  env/public-origin accessors (B27); env-конфиги убраны из chokepoint (B28);
+  `.catch()` у webhook-доставки и одно SQLite-соединение (B29); схемы из route
+  в `forms.ts` (B30).
+- **UX Android:** `rememberSaveable` для черновиков (B31); pull-to-refresh и
+  «показаны старые данные» (B32); убраны двойные insets вложенных Scaffold
+  (B33); человеческие подписи TG-экранов (B34); «Показать ещё» в блоге (B35);
+  тёмный windowBackground, мгновенный скролл стрима, кэш форматтеров (B36);
+  общий OkHttpClient для SSE (B37); потоковая отправка APK + claim при
+  неизвестном исходе (B38); удалён мёртвый код и `okhttp-logging` (B39–B40).
+
+**Проверки:** challenge typecheck ✓, challenge **779/779** ✓; web typecheck ✓,
+web Vitest **964/964** (136 файлов) ✓, web build ✓. Android в этой среде без
+JDK/SDK — `:app:testDebugUnitTest`/`assembleDebug` = n/a (код и тесты добавлены,
+прогон на Windows/CI).
+
+**Риски и хвосты:** B8 — приватный release-ключ не передан, release собирается
+debug-подписью до `ARTEL_RELEASE_*`; B18 — `material-icons-extended` оставлен
+(размер debug-APK не уменьшился, release чистит R8); B33 — строки не вынесены в
+`strings.xml` (только insets); B12 — e2e-прогон вынесен в nightly, локальный
+baseline перезапускается отдельно. `gh` не авторизован: статусы/issues не
+обновлены, трекер — этот файл и backlog.
+
+---
+
 ## Аудит продукта: web + Android, закрытие P1 (2026-12-06)
 
 **Задание:** десять экспертов-субагентов (по пять на `web/` и `android/`) ищут,
