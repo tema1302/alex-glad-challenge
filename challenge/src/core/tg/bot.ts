@@ -257,6 +257,13 @@ export async function runTgBot(opts: RunTgBotOpts = {}): Promise<void> {
         fts.close();
         process.exit(1);
       }
+      // 429 — не сетевой сбой: ждём ровно retry_after, а не общий backoff.
+      if (err instanceof BotApiError && err.retryAfterSec != null) {
+        const waitMs = (err.retryAfterSec + 1) * 1000;
+        console.error(`[tg-bot] poll 429: жду ${waitMs} мс (retry_after=${err.retryAfterSec})`);
+        await sleepAbortable(waitMs, abort.signal);
+        continue;
+      }
       // Сетевой сбой → backoff ×2 (cap 30 с), НЕ exit (спек §2).
       backoffMs = backoffMs === 0 ? 1000 : Math.min(backoffMs * 2, 30_000);
       console.error(`[tg-bot] poll error (${errText(err)}); пауза ${backoffMs} мс`);

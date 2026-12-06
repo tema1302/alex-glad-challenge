@@ -113,10 +113,13 @@ export class OutboxQueue {
     let lastId: number | null = null;
     let dropped = false;
     for (let i = 0; i < chunks.length; i++) {
+      // Клавиатура — только на последнем куске: иначе две кнопки «Ещё».
+      const isLast = i === chunks.length - 1;
       const part: OutboundMessage = {
         ...m,
         text:
           chunks.length > 1 ? `Часть ${i + 1} из ${chunks.length}\n${chunks[i]}` : chunks[i],
+        markup: isLast ? m.markup : undefined,
       };
       let delivered = false;
       let ordinary = 0; // обычные ретраи: макс 1 (спек: ретраи ×2)

@@ -38,6 +38,7 @@ test('splitText: режет по границе строки внутри окн
 interface Sent {
   text: string;
   at: number;
+  markup?: OutboundMessage['markup'];
 }
 
 test('OutboxQueue: порядок и запрошенный гэп между сообщениями (без реального сна)', async () => {
@@ -45,7 +46,7 @@ test('OutboxQueue: порядок и запрошенный гэп между с
   const sleeps: number[] = [];
   const queue = new OutboxQueue({
     sender: async (m: OutboundMessage) => {
-      sent.push({ text: m.text, at: Date.now() });
+      sent.push({ text: m.text, at: Date.now(), markup: m.markup });
       return 1;
     },
     gapMs: 25,
@@ -64,7 +65,7 @@ test('OutboxQueue: пагинация 4096 → куски ≤3900 с нумер�
   const sent: Sent[] = [];
   const queue = new OutboxQueue({
     sender: async (m: OutboundMessage) => {
-      sent.push({ text: m.text, at: Date.now() });
+      sent.push({ text: m.text, at: Date.now(), markup: m.markup });
       return 1;
     },
     gapMs: 1,
@@ -72,11 +73,17 @@ test('OutboxQueue: пагинация 4096 → куски ≤3900 с нумер�
   });
   const long = Array.from({ length: 2000 }, (_, i) => `line ${i}`).join('\n');
   assert.ok(long.length > 4096);
-  await queue.enqueue({ chatId: '1', text: long });
+  await queue.enqueue({
+    chatId: '1',
+    text: long,
+    markup: { inline_keyboard: [[{ text: 'Ещё', callback_data: 'said:x' }]] },
+  });
   assert.ok(sent.length > 1);
   for (const s of sent) assert.ok(s.text.length <= 3900 + 16);
   assert.match(sent[0].text, /^Часть 1 из \d+\n/);
   assert.match(sent[sent.length - 1].text, /^Часть \d+ из \d+\n/);
+  assert.equal(sent[0].markup, undefined, 'клавиатура не дублируется на первом куске');
+  assert.ok(sent[sent.length - 1].markup, 'клавиатура — только на последнем');
 });
 
 test('OutboxQueue: 429 → sleep(retry_after+1) и ретрай того же куска', async () => {
@@ -87,7 +94,7 @@ test('OutboxQueue: 429 → sleep(retry_after+1) и ретрай того же к
     sender: async (m: OutboundMessage) => {
       attempts++;
       if (attempts === 1) throw new SendError('Too Many Requests: retry after 2', 2);
-      sent.push({ text: m.text, at: Date.now() });
+      sent.push({ text: m.text, at: Date.now(), markup: m.markup });
       return 1;
     },
     gapMs: 1,
