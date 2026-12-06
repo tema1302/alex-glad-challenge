@@ -1,14 +1,19 @@
 package ru.memo7.artel.data
 
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import java.io.File
+import java.io.IOException
 
 /** Visual theme preference. */
 enum class ThemeMode { SYSTEM, DARK, LIGHT }
@@ -60,7 +65,21 @@ class CredentialsStore(
 ) {
 
     private val dataStore: DataStore<Preferences> =
-        PreferenceDataStoreFactory.create(produceFile = { file })
+        PreferenceDataStoreFactory.create(
+            // B14: повреждённый файл настроек — это «нет настроек», а не краш на старте.
+            corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+            produceFile = { file },
+        )
+
+    // I/O-ошибка чтения (диск, права) тоже не должна ронять приложение.
+    private val safeData: Flow<Preferences> = dataStore.data.catch { e ->
+        if (e is IOException) emit(emptyPreferences()) else throw e
+    }
+
+    /** Запись best-effort: сбой диска не должен убивать текущий экран. */
+    private suspend fun editSafely(block: (MutablePreferences) -> Unit) {
+        runCatching { dataStore.edit(block) }
+    }
 
     private object Keys {
         val serverUrl = stringPreferencesKey("server_url")
@@ -70,7 +89,7 @@ class CredentialsStore(
         val sessionExpired = booleanPreferencesKey("session_expired")
     }
 
-    val settings: Flow<AppSettings> = dataStore.data.map { prefs ->
+    val settings: Flow<AppSettings> = safeData.map { prefs ->
         val url = prefs[Keys.serverUrl]
         val token = prefs[Keys.token]?.let(tokenCipher::decrypt)
         AppSettings(
@@ -83,10 +102,10 @@ class CredentialsStore(
     }
 
     /** Last URL that successfully connected — remembered even after logout. */
-    val lastServerUrl: Flow<String?> = dataStore.data.map { prefs -> prefs[Keys.lastServerUrl] }
+    val lastServerUrl: Flow<String?> = safeData.map { prefs -> prefs[Keys.lastServerUrl] }
 
     suspend fun saveCredentials(credentials: Credentials) {
-        dataStore.edit { prefs ->
+        editSafely { prefs ->
             prefs[Keys.serverUrl] = credentials.baseUrl.trim()
             prefs[Keys.token] = tokenCipher.encrypt(credentials.token.trim())
             prefs[Keys.lastServerUrl] = credentials.baseUrl.trim()
@@ -95,7 +114,7 @@ class CredentialsStore(
     }
 
     suspend fun clearCredentials() {
-        dataStore.edit { prefs ->
+        editSafely { prefs ->
             prefs.remove(Keys.serverUrl)
             prefs.remove(Keys.token)
             // Ручной logout — не «сессия истекла».
@@ -105,7 +124,7 @@ class CredentialsStore(
 
     /** Истёкшая сессия: удаляем только токен, адрес сервера остаётся подставленным. */
     suspend fun clearToken() {
-        dataStore.edit { prefs ->
+        editSafely { prefs ->
             prefs.remove(Keys.token)
             prefs[Keys.sessionExpired] = true
         }
@@ -116,7 +135,7 @@ class CredentialsStore(
      * Поздний 401 от старого in-flight запроса не должен стирать свежую сессию.
      */
     suspend fun clearTokenIf(token: String) {
-        dataStore.edit { prefs ->
+        editSafely { prefs ->
             if (prefs[Keys.token]?.let(tokenCipher::decrypt) == token) {
                 prefs.remove(Keys.token)
                 prefs[Keys.sessionExpired] = true
@@ -125,6 +144,6 @@ class CredentialsStore(
     }
 
     suspend fun setTheme(mode: ThemeMode) {
-        dataStore.edit { prefs -> prefs[Keys.theme] = mode.name }
+        editSafely { prefs -> prefs[Keys.theme] = mode.name }
     }
 }
