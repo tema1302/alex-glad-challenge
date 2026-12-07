@@ -173,6 +173,30 @@ export type {
   ScheduleRunOutcome,
   BlogScheduleRunnerOptions,
 } from '@challenge/core/agents/blogScheduleRun';
+// Church regular tasks (plan-01, Wave 1): расширенный store, typed errors (409/404),
+// seed v2, payload-hash для confirm re-check; operator-аудит в том же schedule.sqlite.
+export {
+  ensureTempleSchedulePresets,
+  ScheduleConflictError,
+  ScheduleNotFoundError,
+  schedulePayloadHash,
+} from '@challenge/core/blogSchedule';
+export type {
+  OperatorActionRow,
+  OperatorActionInput,
+  ScheduleExpected,
+} from '@challenge/core/blogSchedule';
+export { TEMPLE_PRESETS, CHURCH_BLESSINGS, LEGACY_TEMPLE_TOPICS } from '@challenge/core/churchSchedulePresets';
+// I2 (Wave 1): календарь fail-closed, verbatim-пост, ротация напутствий, schedule-промпт.
+// Модули создаются I2 параллельно: до барьера W1 эти реэкспорты могут не компилироваться
+// (ожидаемо, plan-01 §6 «Интеграционные точки»); чужие файлы не править.
+export { loadChurchCalendar, ChurchCalendarError } from '@challenge/core/churchCalendar';
+export type { ChurchDay, ChurchCalendarLookup } from '@challenge/core/churchCalendar';
+export { cleanPostPlain, validateChurchPost, pickBlessing } from '@challenge/core/agents/churchPost';
+export { buildSchedulePrompt, recentExcerpt, nextOccurrenceLocalDate } from '@challenge/core/agents/schedulePrompt';
+export { assembleSchedulePrompt } from '@challenge/core/agents/blogScheduleRun';
+// Per-task модель: local — OllamaNativeClient (модель в конструкторе; params.model игнорируется).
+export { OllamaNativeClient, localLlmConfig } from '@challenge/core/rag/llm';
 // Product: календарь + Google Calendar.
 export { buildIcs, deadlineEvent } from '@challenge/core/calendar';
 export type { CalendarEvent } from '@challenge/core/calendar';

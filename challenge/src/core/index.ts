@@ -53,6 +53,32 @@ export type {
   MessageEstimate,
   TokenEstimate,
 } from './tokenEstimator.js';
+// Недельное расписание блогов: слоты, preserve-by-slot PUT, seed v2, operator-аудит.
+export {
+  BlogScheduleStore,
+  DEFAULT_TIMEZONE,
+  MAX_ATTEMPTS,
+  dueScheduleSlots,
+  isValidTimeZone,
+  localClock,
+  ScheduleConflictError,
+  ScheduleNotFoundError,
+  ensureTempleSchedulePresets,
+  schedulePayloadHash,
+} from './blogSchedule.js';
+export type {
+  BlogScheduleInput,
+  BlogScheduleTaskInput,
+  BlogScheduleRow,
+  BlogScheduleRunRow,
+  ScheduleSlot,
+  ScheduleExpected,
+  LocalClock,
+  OperatorActionRow,
+  OperatorActionInput,
+} from './blogSchedule.js';
+export { TEMPLE_PRESETS, CHURCH_BLESSINGS, LEGACY_TEMPLE_TOPICS } from './churchSchedulePresets.js';
+export type { TemplePreset, TemplePresetKey } from './churchSchedulePresets.js';
 export * as agents from './agents/index.js';
 export * as security from './security/index.js';
 export * as gateway from './gateway/index.js';

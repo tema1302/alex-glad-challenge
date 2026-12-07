@@ -15,6 +15,7 @@ import {
   getTgScanConfig,
   getTgBotConfig,
   getGoogleCalendarConfig,
+  getLlmModelAllowlist,
 } from '@challenge/core/env';
 
 loadEnvUpward();
@@ -132,4 +133,26 @@ export { isAdminAuthConfigured } from '../auth';
 /** Google Calendar OAuth: наружу только configured-флаг (значения секретов никогда). */
 export function getGoogleCalendarStatus(): { configured: boolean } {
   return { configured: getGoogleCalendarConfig() !== null };
+}
+
+// Church-tasks v2 (план §3.4/§4.7, D14): флаг новых мутаций расписания.
+// Дефолт 0; наружу только boolean. GET/PUT расписания работают при любом значении.
+export function isBlogTasksV2Enabled(): boolean {
+  return process.env.BLOG_TASKS_V2?.trim() === '1';
+}
+
+// Allowlist моделей задач расписания — bridge к core-accessor (CSV LLM_MODEL_ALLOWLIST
+// + дефолты). Наружу только имена моделей (cloud:<id>/local:<id>), не значения ключей.
+// Ошибка accessor'а → пустой список (fail-closed: допустима только модель null).
+export function getModelAllowlist(): readonly string[] {
+  try {
+    return getLlmModelAllowlist();
+  } catch {
+    return [];
+  }
+}
+
+/** Метка активной модели для UI («По умолчанию (<label>)»): имя, не значение ключа. */
+export function getDefaultModelLabel(): string | null {
+  return getKeysStatus().activeModel;
 }

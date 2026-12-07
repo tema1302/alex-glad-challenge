@@ -121,6 +121,32 @@ export function getLocalLlmConfig(): LocalLlmConfig {
   return { baseUrl, model, apiKey: process.env.LOCAL_LLM_API_KEY?.trim() ?? '' };
 }
 
+/**
+ * Allowlist per-task моделей расписания (ADR-8/D14): CSV LLM_MODEL_ALLOWLIST
+ * (записи формата cloud:<id>/local:<id>, невалидные игнорируются; паттерн
+ * TG_BOT_ALLOW_CHATS) ∪ дефолты (cloud:<defaultModel> при наличии ключа;
+ * local:<model> при настройке), дедупликация. Пустой результат → допустим
+ * только null. Membership проверяют route и раннер (fail-closed), не normalize.
+ */
+export function getLlmModelAllowlist(): readonly string[] {
+  const entries = (process.env.LLM_MODEL_ALLOWLIST ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => /^(cloud|local):\S+$/.test(s));
+  const out = new Set<string>(entries);
+  try {
+    out.add(`cloud:${getLlmProviderConfig().defaultModel}`);
+  } catch {
+    // Ключа cloud-провайдера нет — дефолт cloud не добавляется.
+  }
+  try {
+    out.add(`local:${getLocalLlmConfig().model}`);
+  } catch {
+    // Локальный LLM не настроен — дефолт local не добавляется.
+  }
+  return [...out];
+}
+
 /** Конфиг локальных эмбеддингов. Бросает generic-ошибку без значений. */
 export interface EmbedConfig {
   baseUrl: string;

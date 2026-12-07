@@ -1,7 +1,8 @@
 // Расписание постов web: singleton BlogScheduleStore + runner поверх core.
 // Хранилище отдельное (schedule.sqlite): календарные слоты живут независимо от
-// интервальной автоматизации (automation.sqlite). При первом создании БД
-// заводит храмовому блогу Сб+Вс 10:00 Europe/Moscow (черновики: auto_publish=0).
+// интервальной автоматизации (automation.sqlite). При инициализации store
+// безусловно выполняется идемпотентный seed v2 (core ensureTempleSchedulePresets:
+// Сб+Вс 10:00 Europe/Moscow, черновики auto_publish=0; версия в schedule_meta).
 // Публикация — через publishToTelegram (outbox + человекочитаемые ошибки).
 import 'server-only';
 
@@ -9,40 +10,27 @@ import {
   BlogScheduleStore,
   createBlogScheduleRunner,
   dataPath,
+  ensureTempleSchedulePresets,
+  type BlogScheduleRow,
   type BlogScheduleRunner,
 } from './challenge';
 import { getBlogDb } from './db';
-import { pickLlmClient } from './llm';
+import { pickTaskLlmClient } from './llm';
 import { getAutomation } from './automation-service';
 import { publishToTelegram } from './tg-publish';
 
 const NEVSKY_SLUG = 'nevsky-hram';
-const WEEKEND_DEFAULTS = [
-  {
-    dayOfWeek: 6,
-    timeLocal: '10:00',
-    timezone: 'Europe/Moscow',
-    topic: 'Субботняя заметка: жизнь прихода, люди и события',
-    variants: 1,
-    enabled: true,
-  },
-  {
-    dayOfWeek: 0,
-    timeLocal: '10:00',
-    timezone: 'Europe/Moscow',
-    topic: 'Воскресная заметка: служба, Евангелие дня, мысли настоятеля',
-    variants: 1,
-    enabled: true,
-  },
-] as const;
 
 let store: BlogScheduleStore | null = null;
 let runner: BlogScheduleRunner | null = null;
 
-function seedWeekendDefaults(target: BlogScheduleStore): void {
+// Seed v2 (план §3.5): блог отсутствует → пропуск БЕЗ записи версии (core-функция
+// не вызывается); найден → ensure + automation-правило-if-missing (как раньше).
+// Тексты/слоты пресетов и защита от воскрешения удалённых живут в core (I1).
+function seedTemplePresets(target: BlogScheduleStore): void {
   const blog = getBlogDb().getBlogBySlug(NEVSKY_SLUG);
   if (!blog) return;
-  target.replaceForBlog(blog.id, WEEKEND_DEFAULTS);
+  ensureTempleSchedulePresets(target, blog.id);
   const automation = getAutomation();
   if (!automation.getRule(blog.id)) {
     // Правило создаём выключенным: публикация расписания управляется его
@@ -54,7 +42,7 @@ function seedWeekendDefaults(target: BlogScheduleStore): void {
 export function getBlogScheduleStore(): BlogScheduleStore {
   if (!store) {
     store = new BlogScheduleStore(dataPath('schedule.sqlite'));
-    if (store.isNew) seedWeekendDefaults(store);
+    seedTemplePresets(store);
   }
   return store;
 }
@@ -64,7 +52,7 @@ export function getBlogScheduleRunner(): BlogScheduleRunner {
     runner = createBlogScheduleRunner({
       blogDb: getBlogDb(),
       store: getBlogScheduleStore(),
-      client: () => pickLlmClient('cloud'),
+      client: (task: BlogScheduleRow) => pickTaskLlmClient(task.model),
       getRule: (blogId) => getAutomation().getRule(blogId),
       publish: async (content, blog, postId) => {
         const outcome = await publishToTelegram(

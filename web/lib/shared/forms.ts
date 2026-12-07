@@ -409,10 +409,15 @@ export const blogTopicPostSchema = z.object({
 });
 export type BlogTopicPostInput = z.infer<typeof blogTopicPostSchema>;
 
-// PUT /api/blogs/[slug]/schedule — полная замена недельного расписания блога.
+// PUT /api/blogs/[slug]/schedule — legacy-замена недельного расписания блога
+// (store сохраняет id/created_at/новые поля совпавших слотов — preserve-by-slot).
 // dayOfWeek: 0=Sunday .. 6=Saturday; timeLocal строго HH:MM; timezone — IANA
 // (core проверит Intl); variants 1..3; enabled=false оставляет слот в списке,
-// но не запускает его.
+// но не запускает его. Новые поля (title/instructions/model/autoPublish):
+// absent → сохранить, null → очистить, значение → применить (лимиты защищает core).
+// presetKey клиенту недоступен (read-only, единственный writer — seed): в схемах
+// отсутствует, zod strip. Client-safe: только формат; membership модели в
+// allowlist проверяет сервер (route через web-env bridge).
 export const blogScheduleEntrySchema = z.object({
   dayOfWeek: z.number().int().min(0).max(6),
   timeLocal: z
@@ -423,12 +428,78 @@ export const blogScheduleEntrySchema = z.object({
   topic: z.string().trim().max(500, 'Тема: до 500 символов').optional(),
   variants: z.number().int().min(1).max(3).optional(),
   enabled: z.boolean().optional(),
+  title: z.string().trim().max(50, 'Название: до 50 символов').nullable().optional(),
+  instructions: z.string().max(8000, 'Инструкции: до 8000 символов').nullable().optional(),
+  model: z
+    .string()
+    .regex(/^(cloud|local):\S+$/, 'Модель: формат cloud:<id> или local:<id>')
+    .nullable()
+    .optional(),
+  autoPublish: z.boolean().nullable().optional(),
 });
 export const blogScheduleSchema = z.object({
   entries: z.array(blogScheduleEntrySchema).max(14, 'Расписание: не больше 14 слотов'),
 });
 export type BlogScheduleEntryInput = z.infer<typeof blogScheduleEntrySchema>;
 export type BlogScheduleUpdateInput = z.infer<typeof blogScheduleSchema>;
+
+// POST /api/blogs/[slug]/schedule — создание задачи расписания (v2).
+// title обязателен; instructions/topic/timezone/model/variants/enabled/autoPublish
+// опциональны (дефолты защищает core). Модель — только формат, allowlist — сервер.
+export const blogScheduleTaskCreateSchema = z.object({
+  title: z.string().trim().min(1, 'Название обязательно').max(50, 'Название: до 50 символов'),
+  instructions: z.string().max(8000, 'Инструкции: до 8000 символов').optional(),
+  dayOfWeek: z.number().int().min(0).max(6),
+  timeLocal: z
+    .string()
+    .trim()
+    .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Время: строго HH:MM'),
+  timezone: z.string().trim().min(1).max(64).optional(),
+  topic: z.string().trim().max(500, 'Тема: до 500 символов').optional(),
+  model: z
+    .string()
+    .regex(/^(cloud|local):\S+$/, 'Модель: формат cloud:<id> или local:<id>')
+    .nullable()
+    .optional(),
+  variants: z.number().int().min(1).max(3).optional(),
+  enabled: z.boolean().optional(),
+  autoPublish: z.boolean().nullable().optional(),
+});
+export type BlogScheduleTaskCreateInput = z.infer<typeof blogScheduleTaskCreateSchema>;
+
+// PATCH /api/blogs/[slug]/schedule/[id] — точечное обновление задачи (v2).
+// Tri-state новых полей: absent → без изменений, null → очистить, значение →
+// применить. Минимум один ключ; смена dayOfWeek/timeLocal на занятый слот → 409.
+export const blogScheduleTaskPatchSchema = z
+  .object({
+    title: z.string().trim().max(50, 'Название: до 50 символов').nullable().optional(),
+    instructions: z.string().max(8000, 'Инструкции: до 8000 символов').nullable().optional(),
+    dayOfWeek: z.number().int().min(0).max(6).optional(),
+    timeLocal: z
+      .string()
+      .trim()
+      .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Время: строго HH:MM')
+      .optional(),
+    timezone: z.string().trim().min(1).max(64).optional(),
+    topic: z.string().trim().max(500, 'Тема: до 500 символов').optional(),
+    model: z
+      .string()
+      .regex(/^(cloud|local):\S+$/, 'Модель: формат cloud:<id> или local:<id>')
+      .nullable()
+      .optional(),
+    variants: z.number().int().min(1).max(3).optional(),
+    enabled: z.boolean().optional(),
+    autoPublish: z.boolean().nullable().optional(),
+  })
+  .refine((d) => Object.keys(d).length > 0, {
+    message: 'Укажите хотя бы одно поле для изменения',
+  });
+export type BlogScheduleTaskPatchInput = z.infer<typeof blogScheduleTaskPatchSchema>;
+
+// POST /api/blogs/[slug]/schedule/[id]/run — ручной прогон задачи. Тело v1 = {}
+// (auth + UI-подтверждение; confirmToken оператор живёт внутри /api/operator).
+export const blogScheduleRunSchema = z.object({});
+export type BlogScheduleRunInput = z.infer<typeof blogScheduleRunSchema>;
 
 // --- Day 36: admin-auth ---
 
