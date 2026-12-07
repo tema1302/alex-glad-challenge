@@ -14,6 +14,7 @@ import {
   ChurchCalendarError,
   nextOccurrenceLocalDate,
   ScheduleNotFoundError,
+  DEFAULT_TIMEZONE,
   type BlogScheduleRow,
   type BlogRow,
   type McpHttpTool,
@@ -52,7 +53,7 @@ export const OPERATOR_TOOL_SPECS: readonly McpHttpTool[] = [
   { name: 'blogs_list', description: 'Список блогов', inputSchema: { type: 'object', properties: {} } },
   { name: 'schedule_list', description: 'Задачи расписания блога (кратко)', inputSchema: { type: 'object', properties: { slug: { type: 'string' } } } },
   { name: 'schedule_get', description: 'Задача расписания целиком (включая инструкции)', inputSchema: { type: 'object', properties: { slug: { type: 'string' }, id: { type: 'number' } } } },
-  { name: 'schedule_create', description: 'Создать задачу расписания', inputSchema: { type: 'object', properties: { slug: { type: 'string' }, title: { type: 'string' }, instructions: { type: 'string' }, dayOfWeek: { type: 'number' }, timeLocal: { type: 'string' }, timezone: { type: 'string' }, model: { type: 'string' }, variants: { type: 'number' }, enabled: { type: 'boolean' }, autoPublish: { type: 'boolean' } } } },
+  { name: 'schedule_create', description: 'Создать задачу расписания (autoPublish:true — только с подтверждением пользователя)', inputSchema: { type: 'object', properties: { slug: { type: 'string' }, title: { type: 'string' }, instructions: { type: 'string' }, dayOfWeek: { type: 'number' }, timeLocal: { type: 'string' }, timezone: { type: 'string' }, model: { type: 'string' }, variants: { type: 'number' }, enabled: { type: 'boolean' }, autoPublish: { type: 'boolean' } } } },
   { name: 'schedule_update', description: 'Изменить задачу расписания (patch); awaitInstructions:true — запросить новые инструкции у пользователя', inputSchema: { type: 'object', properties: { slug: { type: 'string' }, id: { type: 'number' }, patch: { type: 'object' }, awaitInstructions: { type: 'boolean' } } } },
   { name: 'schedule_delete', description: 'Удалить задачу (только с подтверждением пользователя)', inputSchema: { type: 'object', properties: { slug: { type: 'string' }, id: { type: 'number' } } } },
   { name: 'schedule_set_enabled', description: 'Включить/выключить задачу (выключение — с подтверждением)', inputSchema: { type: 'object', properties: { slug: { type: 'string' }, id: { type: 'number' }, enabled: { type: 'boolean' } } } },
@@ -97,12 +98,16 @@ export function parseOperatorCall(name: string, raw: Record<string, unknown>): P
   }
 }
 
-/** Destructive → confirm-token независимо от источника CALL (§5.5). */
+/** Destructive → confirm-token независимо от источника CALL (§5.5 + SEC-1). */
 export function requiresConfirmation(call: ParsedOperatorCall): boolean {
   switch (call.tool) {
     case 'schedule_delete':
     case 'schedule_run_now':
       return true;
+    case 'schedule_create':
+      // SEC-1: любое взведение автопубликации оператором — через подтверждение.
+      // Null-наследование (autoPublish=null/absent) — без confirm (решение §11).
+      return call.args.autoPublish === true;
     case 'schedule_set_enabled':
       return call.args.enabled === false;
     case 'schedule_update':
@@ -132,9 +137,11 @@ export function isWriteOperatorTool(tool: OperatorToolName): boolean {
   );
 }
 
-/** Цель confirm-действия (slug+id есть у всех destructive инструментов). */
-export function confirmationTarget(call: ParsedOperatorCall): { slug: string; id: number } | null {
+/** Цель confirm-действия: slug + id; id=null для create (задача ещё не существует, SEC-1). */
+export function confirmationTarget(call: ParsedOperatorCall): { slug: string; id: number | null } | null {
   switch (call.tool) {
+    case 'schedule_create':
+      return call.args.autoPublish === true ? { slug: call.args.slug, id: null } : null;
     case 'schedule_delete':
     case 'schedule_update':
     case 'schedule_set_enabled':
@@ -223,6 +230,28 @@ function projectUpdate(row: BlogScheduleRow, patch: ScheduleUpdatePatch): BlogSc
 export function projectDiff(call: ParsedOperatorCall, row: BlogScheduleRow | null): OperatorPendingDiff {
   const before = row ? toOperatorTaskDto(row) : null;
   switch (call.tool) {
+    case 'schedule_create': {
+      // SEC-1: проекция создаваемой задачи; id присвоится при исполнении (placeholder 0).
+      const a = call.args;
+      const projected: BlogScheduleRow = {
+        id: 0,
+        blog_id: row?.blog_id ?? 0,
+        day_of_week: a.dayOfWeek,
+        time_local: a.timeLocal,
+        timezone: a.timezone ?? DEFAULT_TIMEZONE,
+        topic: '',
+        variants: a.variants ?? 1,
+        enabled: a.enabled === false ? 0 : 1,
+        title: a.title,
+        instructions: a.instructions ?? '',
+        model: a.model ?? null,
+        preset_key: null,
+        auto_publish: a.autoPublish === undefined ? null : a.autoPublish ? 1 : 0,
+        created_at: '',
+        updated_at: '',
+      };
+      return { before: null, after: toOperatorTaskDto(projected), note: 'Задача будет создана; id присвоится при исполнении' };
+    }
     case 'schedule_delete':
       return { before, after: null };
     case 'schedule_set_enabled':
@@ -302,6 +331,10 @@ export function executeOperatorCall(call: ParsedOperatorCall): string {
     case 'schedule_create': {
       const blog = resolveBlog(call.args.slug);
       const a = call.args;
+      // Защита инварианта SEC-1: создание с автопубликацией — только confirm-путьём.
+      if (a.autoPublish === true) {
+        throw new Error('Создание с автопубликацией выполняется только через подтверждение пользователя');
+      }
       assertModelAllowed(a.model);
       const row = getBlogScheduleStore().createSchedule(blog.id, {
         title: a.title,

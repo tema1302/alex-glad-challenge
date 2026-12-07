@@ -26,6 +26,7 @@ import type { ChatMessage, ChatParams } from '../types.js';
 import type { PublishResult } from './telegram.js';
 import { ChurchCalendarError, type ChurchCalendarLookup, type ChurchDay } from '../churchCalendar.js';
 import { churchValidationVerdict } from './churchPost.js';
+import { CHURCH_BLESSINGS } from '../churchSchedulePresets.js';
 import { assembleSchedulePrompt, createBlogScheduleRunner } from './blogScheduleRun.js';
 
 function safeRm(dir: string): void {
@@ -409,6 +410,73 @@ test('scheduleRun: runner≡preview на одних входах; PINNED-пор�
     const post = s.db.getPost(outcome.postId!);
     assert.ok(post?.content.endsWith(preview.blessing!), 'финал = серверное напутствие');
     assert.equal(post?.verdict, churchValidationVerdict([]));
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('scheduleRun: ассемблер — blessing-окно recentPosts(14, blogId), финалы окна исключены', () => {
+  const s = presetSetup();
+  try {
+    // 15 постов, 7 различных напутствий (каждое ≥2 раз): любое окно 14 (при ties
+    // created_at порядок не гарантирован) содержит все 7 использованных финалов,
+    // кандидаты — оставшиеся 7. Робастно к порядку, проверяет окно на уровне ассемблера.
+    const used = CHURCH_BLESSINGS.slice(0, 7);
+    const unused = CHURCH_BLESSINGS.slice(7);
+    for (let i = 0; i < 15; i++) {
+      const finale = used[i % 7];
+      s.db.insertPost(`Заголовок ${i}\n\nТело поста.\n\n${finale}`, null, null, s.blog.id, 'Тема', 0);
+    }
+    const calls: Array<[number, number | null | undefined]> = [];
+    const original = s.db.recentPosts.bind(s.db);
+    s.db.recentPosts = (limit = 10, blogId?: number | null) => {
+      calls.push([limit, blogId]);
+      return original(limit, blogId);
+    };
+    const seedKey = `${s.blog.id}:${s.task.id}:2026-12-12:10:00`;
+    const preview = assembleSchedulePrompt(
+      s.db,
+      s.blog,
+      s.task,
+      { localDate: '2026-12-12', seedKey },
+      fakeCalendar(),
+      'preview',
+    );
+    assert.deepEqual(calls, [[14, s.blog.id]], 'ассемблер запрашивает recentPosts(14, blogId)');
+    const blessing = preview.blessing;
+    assert.ok(blessing, 'напутствие выбрано');
+    assert.ok(unused.includes(blessing), 'выбрано из неиспользованных в окне 14');
+    assert.ok(!used.includes(blessing), 'использованные в окне финалы исключены');
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('scheduleRun: ассемблер — recent-блок ровно 8 head+tail excerpts при 9 постах', () => {
+  const s = presetSetup();
+  try {
+    // 9 длинных постов (>440 симв.) — recent-блок обязан содержать ровно 8 excerpts.
+    for (let i = 0; i < 9; i++) {
+      s.db.insertPost(`Пост ${i}. ${'а'.repeat(500)} конец ${i}`, null, null, s.blog.id, 'Тема', 0);
+    }
+    const preview = assembleSchedulePrompt(
+      s.db,
+      s.blog,
+      s.task,
+      { localDate: '2026-12-12', seedKey: 'g2:recent8' },
+      fakeCalendar(),
+      'preview',
+    );
+    const marker = '=== ПОСЛЕДНИЕ ПОСТЫ (не повторяй притчи, зачины и финалы) ===';
+    const iRecent = preview.system.indexOf(marker);
+    assert.ok(iRecent >= 0, 'recent-блок присутствует');
+    const recentBlock = preview.system.slice(iRecent + marker.length).replace(/^\n/, '');
+    const lines = recentBlock.split('\n').filter((l) => l.trim() !== '');
+    assert.equal(lines.length, 8, 'ровно 8 excerpts при 9 постах в БД');
+    lines.forEach((line, idx) => {
+      assert.ok(line.startsWith(`${idx + 1}. `), `нумерация ${idx + 1}`);
+      assert.ok(line.includes(' […] '), 'head+tail формат длинного поста');
+    });
   } finally {
     cleanup(s);
   }
@@ -941,6 +1009,37 @@ test('scheduleRun: runNow disabled/archived/missing → typed conflict', async (
     const orphan = s.store.list(999)[0];
     await assert.rejects(() => runner.runNow(999, orphan.id), ScheduleNotFoundError);
     assert.equal(s.db.recentPosts(10, s.blog.id).length, 0, 'никаких постов');
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('scheduleRun: message ошибки retryExistingPost обрезается до 500 (L2)', async () => {
+  const s = setup();
+  try {
+    s.store.replaceForBlog(s.blog.id, [{ dayOfWeek: 6, timeLocal: '10:00', topic: 'Праздник', variants: 1 }]);
+    const task = s.store.list(s.blog.id)[0];
+    s.store.updateSchedule(s.blog.id, task.id, { autoPublish: true });
+    const postId = s.db.insertPost('Невский храм на Доваторцев: Текст', null, null, s.blog.id, 'Праздник', 0);
+    const slot = s.store.due(s.now, 180)[0];
+    const runId = s.store.claim(slot, s.now);
+    assert.ok(runId !== null);
+    s.store.finish(runId, 'error', postId, 'tg down', s.now);
+    const longError = 'ошибка публикации '.repeat(60); // > 500 символов
+    const runner = createBlogScheduleRunner({
+      blogDb: s.db,
+      store: s.store,
+      client: fakeClient(),
+      getRule: () => rule(true),
+      publish: async (): Promise<PublishResult> => {
+        throw new Error(longError);
+      },
+      now: () => s.now,
+    });
+    const [outcome] = await runner.runDue();
+    assert.equal(outcome.status, 'error');
+    assert.equal(outcome.postId, postId);
+    assert.equal(outcome.message.length, 500, 'outcome.message симметрично finish/runSlot');
   } finally {
     cleanup(s);
   }

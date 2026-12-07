@@ -398,7 +398,7 @@ export function createBlogScheduleRunner(
         message,
       };
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
+      const message = (e instanceof Error ? e.message : String(e)).slice(0, 500);
       opts.store.finish(runId, 'error', postId, message, now());
       return {
         scheduleId: slot.schedule.id,

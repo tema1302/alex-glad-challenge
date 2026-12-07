@@ -218,14 +218,17 @@ async function createConfirmPending(session: OperatorSession, call: ParsedOperat
     }
     const blog = getBlogDb().getBlogBySlug(target.slug);
     if (!blog) throw new ScheduleNotFoundError(`Блог «${target.slug}» не найден`);
-    const row = store.getSchedule(blog.id, target.id);
-    if (!row) throw new ScheduleNotFoundError(`Задача расписания ${target.id} не найдена`);
+    // SEC-1: create — задачи ещё нет (id=null), payload_hash NULL (§5.3).
+    const row = target.id !== null ? store.getSchedule(blog.id, target.id) : null;
+    if (target.id !== null && !row) {
+      throw new ScheduleNotFoundError(`Задача расписания ${target.id} не найдена`);
+    }
     const actionId = store.insertOperatorAction({
       sessionId: session.id,
       tool: call.tool,
       argsRedacted: JSON.stringify(redacted),
       argsHash: hashArgs(call.tool, args, session.id, createdAt),
-      payloadHash: schedulePayloadHash(row),
+      payloadHash: row ? schedulePayloadHash(row) : null,
       status: 'pending',
       result: '',
       confirmToken: token,
@@ -513,6 +516,29 @@ async function confirmPath(session: OperatorSession, token: string): Promise<Ope
         store.resolveOperatorAction(token, 'cancelled', 'блог не найден', now);
         return { kind: 'fail', message: `Блог «${target.slug}» не найден` };
       }
+      if (call.tool === 'schedule_create') {
+        // SEC-1: создание с autoPublish=true через confirm; payload_hash NULL —
+        // re-check строки не нужен; дубль слота → ScheduleConflictError → error/409.
+        const a = call.args;
+        const created = store.createSchedule(blog.id, {
+          title: a.title,
+          instructions: a.instructions,
+          dayOfWeek: a.dayOfWeek,
+          timeLocal: a.timeLocal,
+          timezone: a.timezone,
+          model: a.model,
+          variants: a.variants,
+          enabled: a.enabled,
+          autoPublish: a.autoPublish,
+        });
+        const result = `created id=${created.id}`;
+        store.resolveOperatorAction(token, 'done', result, now);
+        return { kind: 'done', tool: call.tool, actionId: action.id, result };
+      }
+      if (target.id === null) {
+        store.resolveOperatorAction(token, 'cancelled', 'не destructive', now);
+        return { kind: 'fail', message: 'Действие не требует подтверждения' };
+      }
       const row = store.getSchedule(blog.id, target.id);
       if (!row) {
         store.resolveOperatorAction(token, 'cancelled', 'задача не найдена', now);
@@ -728,7 +754,7 @@ async function rebuildPending(session: OperatorSession): Promise<OperatorPending
       const call = parseOperatorCall(action.tool, pendingArgs.args);
       const target = confirmationTarget(call);
       const blog = target ? getBlogDb().getBlogBySlug(target.slug) : null;
-      const row = blog && target ? store.getSchedule(blog.id, target.id) : null;
+      const row = blog && target && target.id !== null ? store.getSchedule(blog.id, target.id) : null;
       return {
         token: action.confirm_token,
         tool: action.tool,

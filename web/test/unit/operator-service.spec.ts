@@ -178,6 +178,7 @@ vi.mock('../../lib/server/challenge', async () => {
     clean: sanitize.clean,
     SlidingWindow: strategy.SlidingWindow,
     schedulePayloadHash: blogSchedule.schedulePayloadHash,
+    DEFAULT_TIMEZONE: blogSchedule.DEFAULT_TIMEZONE,
     ScheduleConflictError: blogSchedule.ScheduleConflictError,
     ScheduleNotFoundError: blogSchedule.ScheduleNotFoundError,
     nextOccurrenceLocalDate: schedulePrompt.nextOccurrenceLocalDate,
@@ -650,6 +651,56 @@ describe('audit redaction (§5.4)', () => {
     scriptLlm('CALL: blogs_list {}', 'Блоги');
     await handleOperatorPost({ text: 'покажи блоги' });
     expect(mocks.insertOperatorAction).not.toHaveBeenCalled();
+  });
+});
+
+describe('SEC-1: create autoPublish=true через confirm', () => {
+  const CREATE_AP =
+    'CALL: schedule_create {"slug":"nevsky-hram","title":"X","instructions":"i","dayOfWeek":6,"timeLocal":"10:00","autoPublish":true}';
+
+  it('pending: payload_hash NULL, diff after.autoPublish=true; confirm → createSchedule; single-use', async () => {
+    scriptLlm(CREATE_AP, 'Подтвердите');
+    const first = await handleOperatorPost({ text: 'создай с автопубликацией' });
+    expect(first.state).toBe('awaiting_confirmation');
+    expect(first.pending?.diff.before).toBeNull();
+    expect(first.pending?.diff.after?.autoPublish).toBe(true);
+    expect(mocks.createSchedule).not.toHaveBeenCalled();
+    const audit = mocks.insertOperatorAction.mock.calls[0][0] as Record<string, unknown>;
+    expect(audit['payloadHash']).toBeNull();
+    expect(audit['status']).toBe('pending');
+
+    const token = first.pending?.token ?? '';
+    const res = await handleOperatorPost({ sessionId: first.sessionId, confirmToken: token });
+    expect(res.actions[0]).toMatchObject({ tool: 'schedule_create', status: 'done', result: 'created id=10' });
+    expect(mocks.createSchedule).toHaveBeenCalledWith(7, expect.objectContaining({ autoPublish: true }));
+    await expect(handleOperatorPost({ sessionId: first.sessionId, confirmToken: token })).rejects.toMatchObject({
+      status: 409,
+    });
+    expect(mocks.createSchedule).toHaveBeenCalledTimes(1);
+  });
+
+  it('autoPublish=null при правиле блога=1 → без confirm, аудит done без токена', async () => {
+    scriptLlm(
+      'CALL: schedule_create {"slug":"nevsky-hram","title":"X","instructions":"i","dayOfWeek":6,"timeLocal":"10:00","autoPublish":null}',
+      'Создал',
+    );
+    const res = await handleOperatorPost({ text: 'создай' });
+    expect(res.state).toBe('idle');
+    expect(mocks.createSchedule).toHaveBeenCalledWith(7, expect.objectContaining({ autoPublish: null }));
+    expect(mocks.insertOperatorAction).toHaveBeenCalledTimes(1);
+    const audit = mocks.insertOperatorAction.mock.calls[0][0] as Record<string, unknown>;
+    expect(audit['status']).toBe('done');
+    expect(audit['confirmToken']).toBeNull();
+  });
+
+  it('autoPublish=false → без confirm', async () => {
+    scriptLlm(
+      'CALL: schedule_create {"slug":"nevsky-hram","title":"X","instructions":"i","dayOfWeek":6,"timeLocal":"10:00","autoPublish":false}',
+      'Создал',
+    );
+    const res = await handleOperatorPost({ text: 'создай' });
+    expect(res.state).toBe('idle');
+    expect(mocks.createSchedule).toHaveBeenCalledWith(7, expect.objectContaining({ autoPublish: false }));
   });
 });
 
