@@ -14,11 +14,15 @@ import {
   getBlogScheduleRunner,
   getBlogScheduleStore,
 } from '../../../../../../../lib/server/blog-schedule-service';
-import { ScheduleConflictError, ScheduleNotFoundError } from '../../../../../../../lib/server/challenge';
+import {
+  ScheduleConflictError,
+  ScheduleNotFoundError,
+} from '../../../../../../../lib/server/challenge';
 import { getBlogDb, withDb } from '../../../../../../../lib/server/db';
 import { isBlogTasksV2Enabled } from '../../../../../../../lib/server/env';
 import { jsonError, jsonOk } from '../../../../../../../lib/server/http';
 import { safeMessage } from '../../../../../../../lib/server/safe-message';
+import { humanizeBlogError } from '../../../../../../../lib/shared/blog-errors';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -31,12 +35,12 @@ type RunPrecheck =
   | { kind: 'disabled' };
 
 // Типизированные ошибки core → коды контракта (§3.4): конфликт 409 (в т.ч. claim),
-// not-found 404, RangeError и прочее → 400. Наружу — safeMessage.
+// not-found 404, RangeError и прочее → 400 (humanize — как в main). Наружу — safeMessage.
 function scheduleError(e: unknown): Response {
   const message = safeMessage(e instanceof Error ? e.message : 'schedule run failed');
   if (e instanceof ScheduleConflictError) return jsonError(message, 409);
   if (e instanceof ScheduleNotFoundError) return jsonError(message, 404);
-  return jsonError(message, 400);
+  return jsonError(humanizeBlogError(message), 400);
 }
 
 function parseId(raw: string): number | null {
@@ -88,13 +92,8 @@ export async function POST(
     // отсортирован id DESC; первый совпавший — текущий прогон).
     const runId = await withDb(() => {
       const run = getBlogScheduleStore()
-        .listRuns(50)
-        .find(
-          (r) =>
-            r.blog_id === pre.blogId &&
-            r.schedule_id === id &&
-            r.slot_key.startsWith('manual:'),
-        );
+        .listRuns(50, pre.blogId)
+        .find((r) => r.schedule_id === id && r.slot_key.startsWith('manual:'));
       return run?.id ?? null;
     });
 

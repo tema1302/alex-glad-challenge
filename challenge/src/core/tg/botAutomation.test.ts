@@ -8,6 +8,8 @@ import assert from 'node:assert/strict';
 import { BotAutomationCommands, redactRunError } from './botAutomation.js';
 import type {
   AutomationCommandsSource,
+  ScheduleTopicPostRequest,
+  ScheduleTopicPostResult,
   TopicPostRequest,
   TopicPostResult,
 } from './botAutomation.js';
@@ -51,6 +53,7 @@ interface Harness {
   upserts: Array<{ blogId: number; enabled: boolean }>;
   runNowCalls: number[];
   postCalls: Array<{ blogId: number; req: TopicPostRequest }>;
+  scheduleCalls: Array<{ blogId: number; req: ScheduleTopicPostRequest }>;
 }
 
 function makeHarness(
@@ -61,6 +64,8 @@ function makeHarness(
     runNowThrow?: Error;
     postThrow?: Error;
     postResult?: TopicPostResult;
+    scheduleThrow?: Error;
+    scheduleResult?: ScheduleTopicPostResult;
   } = {},
 ): Harness {
   const blogs = opts.blogs ?? [
@@ -73,6 +78,7 @@ function makeHarness(
   const upserts: Harness['upserts'] = [];
   const runNowCalls: Harness['runNowCalls'] = [];
   const postCalls: Harness['postCalls'] = [];
+  const scheduleCalls: Harness['scheduleCalls'] = [];
   const automation = {
     getRule: (blogId: number) => rules.get(blogId) ?? null,
     listRuns: () => runs,
@@ -95,11 +101,23 @@ function makeHarness(
       if (opts.postThrow) throw opts.postThrow;
       return opts.postResult ?? { ids: [100], published: req.publish, message: 'ok' };
     },
+    scheduleTopicPost: async (blog, req) => {
+      scheduleCalls.push({ blogId: blog.id, req });
+      if (opts.scheduleThrow) throw opts.scheduleThrow;
+      return (
+        opts.scheduleResult ?? {
+          id: 55,
+          runDate: req.runDate,
+          timeLocal: req.timeLocal,
+          autoPublish: req.autoPublish,
+        }
+      );
+    },
     send: async (chatId, text, replyTo) => {
       sent.push({ chatId, text, replyTo });
     },
   });
-  return { commands, sent, upserts, runNowCalls, postCalls };
+  return { commands, sent, upserts, runNowCalls, postCalls, scheduleCalls };
 }
 
 test('cmdBlogs: пустой список — честное «Блогов пока нет»', async () => {
@@ -256,6 +274,58 @@ test('cmdPost: ошибка генерации/публикации — redact �
   assert.match(text, /<url>/);
   assert.match(text, /Bearer \*\*\*/);
   assert.doesNotMatch(text, /api\.telegram\.org/);
+  assert.doesNotMatch(text, /tok12345/);
+});
+
+test('cmdSchedule: пустой вызов/кривая дата — usage', async () => {
+  const h = makeHarness();
+  await h.commands.cmdSchedule('', CHAT);
+  await h.commands.cmdSchedule('artemia 2027-13-40 09:00 Рождество', CHAT);
+  assert.equal(h.scheduleCalls.length, 0);
+  assert.equal(h.sent.length, 2);
+  assert.match(h.sent[0]?.text ?? '', /Формат: \/отложить <блог> <ГГГГ-ММ-ДД>/);
+});
+
+test('cmdSchedule: создаёт разовый пост на дату с автопубликацией', async () => {
+  const h = makeHarness();
+  await h.commands.cmdSchedule(
+    'artemia 2027-01-07 09:00 Рождество | служба в 9:00',
+    CHAT,
+    5,
+  );
+  assert.deepEqual(h.scheduleCalls, [
+    {
+      blogId: 2,
+      req: {
+        runDate: '2027-01-07',
+        timeLocal: '09:00',
+        topic: 'Рождество',
+        comment: 'служба в 9:00',
+        variants: 1,
+        autoPublish: true,
+      },
+    },
+  ]);
+  assert.equal(h.sent[1]?.replyTo, 5);
+  assert.match(h.sent[1]?.text ?? '', /разовый пост на 2027-01-07 09:00 создан \(#55\)/);
+  assert.match(h.sent[1]?.text ?? '', /Опубликуется автоматически/);
+});
+
+test('cmdSchedule: draft оставляет черновик', async () => {
+  const h = makeHarness();
+  await h.commands.cmdSchedule('artemia 2027-01-07 09:00 draft Рождество', CHAT);
+  assert.equal(h.scheduleCalls[0]?.req.autoPublish, false);
+  assert.match(h.sent[1]?.text ?? '', /Останется черновиком/);
+});
+
+test('cmdSchedule: ошибка — redact без URL и токенов', async () => {
+  const h = makeHarness({
+    scheduleThrow: new Error('fetch https://api.telegram.org/bot123 failed (Bearer tok12345)'),
+  });
+  await h.commands.cmdSchedule('artemia 2027-01-07 09:00 Рождество', CHAT);
+  const text = h.sent.at(-1)?.text ?? '';
+  assert.match(text, /не удалось запланировать/);
+  assert.match(text, /<url>/);
   assert.doesNotMatch(text, /tok12345/);
 });
 

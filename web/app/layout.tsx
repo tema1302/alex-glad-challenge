@@ -4,7 +4,7 @@
 // скриптом до первого кадра).
 // Editorial-каркас: Header (Nav) сверху, main flex-1, Footer снизу (flex-col min-h-screen).
 // Admin-auth (день 36): гость — урезанный хром (Nav без core-ссылок/статуса модели,
-// БЕЗ Sidebar/Footer — те светят все защищённые маршруты); админ — полный каркас.
+// короткий публичный Footer); админ — полный каркас.
 // Гостевая ветка main — БЕЗ контейнера (landing-v2): лендинг сам владеет секциями.
 // Layout уже динамический (await headers() для nonce) — cookie-чтение кэш не ломает.
 import type { Metadata, Viewport } from 'next';
@@ -18,6 +18,7 @@ import { CommandPalette } from './components/palette/CommandPalette';
 import Nav from './components/Nav';
 import { Sidebar } from './components/Sidebar';
 import Footer from './components/Footer';
+import { getPublicOrigin } from '../lib/public-origin';
 import { isAdminAuthed } from '../lib/server/session';
 import './globals.css';
 
@@ -31,7 +32,7 @@ const manrope = Manrope({
 
 const plexMono = IBM_Plex_Mono({
   subsets: ['cyrillic', 'latin'],
-  weight: ['400', '500', '600'],
+  weight: ['400', '600'],
   variable: '--font-mono',
   display: 'swap',
 });
@@ -43,7 +44,7 @@ const unbounded = Unbounded({
 });
 
 export const metadata: Metadata = {
-  metadataBase: new URL(process.env.WEB_PUBLIC_ORIGIN?.trim() || 'http://127.0.0.1:3000'),
+  metadataBase: new URL(getPublicOrigin()),
   title: 'Артемия Артель — AI-инженер',
   description:
     'AI-инженер: локальные LLM-агенты, RAG, MCP-серверы, TG-автоматизация — системы, собранные и доведённые до работающего состояния.',
@@ -56,11 +57,23 @@ export const viewport: Viewport = { width: 'device-width', initialScale: 1 };
 export default async function RootLayout({ children }: { children: ReactNode }) {
   // nonce из middleware.ts — пробрасывается в next-themes prop `nonce`, чтобы anti-FOUC
   // inline-скрипт тоже покрывался CSP (иначе 1 residual violation под nonce-based политикой).
-  const nonce = (await headers()).get('x-nonce') ?? undefined;
+  const h = await headers();
+  const nonce = h.get('x-nonce') ?? undefined;
+  // Лендинг — full-bleed: его секции сами владеют max-w-6xl/px-5. В admin-ветке
+  // обёртка layout иначе сжимает .lp в колонку и обрезает hero на мобиле.
+  const pathname = h.get('x-pathname') ?? '';
+  const isFullBleed = pathname === '/';
   const isAdmin = await isAdminAuthed();
   return (
     <html lang="ru" suppressHydrationWarning className={`${manrope.variable} ${plexMono.variable} ${unbounded.variable}`}>
       <body className="min-h-screen bg-bg font-sans text-ink antialiased">
+        {/* B24: skip-link — первый Tab уводит к контенту, минуя навигацию. */}
+        <a
+          href="#main-content"
+          className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-dialog focus:rounded-md focus:bg-surface focus:px-3 focus:py-2 focus:text-sm focus:text-ink focus:shadow-panel"
+        >
+          К содержимому
+        </a>
         <ThemeProvider nonce={nonce}>
           <ToastProvider>
             <div className="flex min-h-screen flex-col">
@@ -68,16 +81,25 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
               <CommandPalette isAdmin={isAdmin} />
               {isAdmin ? (
                 <>
-                  <div className="flex flex-1">
+                  <div className="flex min-w-0 flex-1">
                     <Sidebar />
-                    <main className="flex-1 px-5 py-6">
-                      <div className="mx-auto max-w-6xl">{children}</div>
+                    {/* min-w-0 обязателен: иначе flex-item растягивается по min-content
+                        длинного <pre>/таблицы и весь сайт получает горизонтальный скролл. */}
+                    <main id="main-content" className="min-w-0 flex-1 px-3 py-4 sm:px-5 sm:py-6">
+                      {isFullBleed ? (
+                        children
+                      ) : (
+                        <div className="mx-auto min-w-0 max-w-6xl">{children}</div>
+                      )}
                     </main>
                   </div>
-                  <Footer />
+                  <Footer isAdmin />
                 </>
               ) : (
-                <main className="flex-1">{children}</main>
+                <>
+                  <main id="main-content" className="min-w-0 flex-1">{children}</main>
+                  <Footer />
+                </>
               )}
             </div>
           </ToastProvider>

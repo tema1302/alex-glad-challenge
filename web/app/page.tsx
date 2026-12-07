@@ -109,9 +109,9 @@ const ORBIT_LINKS: readonly OrbitLink[] = [
     pos: 'left-1/2 top-[13%] -translate-x-1/2',
     float: '',
   },
-  { label: 'MCP-серверы', href: '/mcp/tools', dot: 'bg-brand-600', pos: 'right-[1%] top-[30%]', float: 'lp-float' },
-  { label: 'TG-юзербот', href: '/tg/top', dot: 'bg-brand-600', pos: 'left-[1%] bottom-[26%]', float: 'lp-float-2 lp-float' },
-  { label: 'Память', href: '/chat', dot: 'bg-brand-mint', pos: 'right-[7%] bottom-[23%]', float: 'lp-float-3 lp-float' },
+  { label: 'MCP-серверы', href: '/mcp/tools', guestHref: '/demo', dot: 'bg-brand-600', pos: 'right-[1%] top-[30%]', float: 'lp-float' },
+  { label: 'TG-юзербот', href: '/tg/top', guestHref: '/demo', dot: 'bg-brand-600', pos: 'left-[1%] bottom-[26%]', float: 'lp-float-2 lp-float' },
+  { label: 'Память', href: '/chat', guestHref: '/demo', dot: 'bg-brand-mint', pos: 'right-[7%] bottom-[23%]', float: 'lp-float-3 lp-float' },
 ];
 
 const FOCUS =
@@ -127,10 +127,12 @@ function LpLabel({ n, label }: { n: string; label: string }) {
 }
 
 export default async function HomePage() {
-  const isAdmin = await isAdminAuthed();
+  // Сессия и превью канала независимы — грузим параллельно, чтобы сетевой бюджет
+  // getChannelPreview не складывался с чтением cookie.
+  const [isAdmin, channelPreview] = await Promise.all([isAdminAuthed(), getChannelPreview()]);
   // «Свежее в канале» — превью публичной веб-версии канала. Сеть/прокси легли —
   // getChannelPreview отдаёт { ok:false } и секция целиком не рендерится.
-  const channelPreview = await getChannelPreview();
+  const hasChannelPreview = channelPreview.ok && channelPreview.posts.length > 0;
 
   return (
     <div className="lp">
@@ -142,18 +144,13 @@ export default async function HomePage() {
 
         <div className="relative mx-auto grid w-full max-w-6xl items-center gap-12 px-5 pb-20 pt-14 md:pb-28 md:pt-20 lg:grid-cols-[1.02fr_0.98fr]">
           <div>
-            <a
-              href={channel.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className={`lp-chip transition-colors duration-fast hover:border-brand-300 hover:text-brand-600 ${FOCUS}`}
-            >
+            <span className={`lp-chip ${FOCUS}`}>
               <span className="relative inline-flex h-2 w-2">
                 <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-brand-500 opacity-60" />
                 <span className="relative inline-flex h-2 w-2 rounded-full bg-brand-600" />
               </span>
               {`Канал · ${channel.handle}`}
-            </a>
+            </span>
 
             <h1 className="mt-6 max-w-[19ch] font-display text-[clamp(1.75rem,3.6vw,2.85rem)] font-bold leading-[1.1] tracking-tight text-p-ink">
               {offer.headline.split('—')[0]}— <span className="lp-gradient-text">{offer.headline.split('—')[1]}</span>
@@ -202,7 +199,7 @@ export default async function HomePage() {
               <Link
                 key={l.label}
                 href={!isAdmin && l.guestHref ? l.guestHref : l.href}
-                title={`${l.label} — открыть раздел`}
+                title={isAdmin ? `${l.label} — открыть раздел` : `${l.label} — посмотреть в демо`}
                 className={`z-10 absolute inline-flex items-center gap-2 rounded-full border border-p-line bg-paper-2 px-4 py-2 text-sm font-semibold text-p-ink shadow-card transition-all duration-base ease-system hover:-translate-y-0.5 hover:border-brand-300 hover:text-brand-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 ${l.pos} ${l.float}`}
               >
                 <span aria-hidden="true" className={`h-2 w-2 rounded-full ${l.dot}`} />
@@ -294,13 +291,13 @@ export default async function HomePage() {
               const wide = i === 0 || i === 3; // RAG и TG — широкие, композиция «текст + арт»
               const inner = (
                 <>
-                  <div className={`flex gap-6 ${wide ? 'flex-row items-center' : 'flex-col'}`}>
+                  <div className={`flex gap-6 ${wide ? 'flex-col sm:flex-row sm:items-center' : 'flex-col'}`}>
                     <div className={wide ? 'min-w-0 flex-1' : ''}>
                       <span className="lp-chip !text-brand-600">{a.tag}</span>
-                      <h3 className="mt-4 font-display text-xl font-semibold text-p-ink">{a.title}</h3>
-                      <p className="mt-2 text-sm leading-relaxed text-p-dim">{a.desc}</p>
+                      <h3 className="mt-4 break-words font-display text-xl font-semibold text-p-ink">{a.title}</h3>
+                      <p className="mt-2 break-words text-sm leading-relaxed text-p-dim">{a.desc}</p>
                     </div>
-                    <div className={wide ? 'w-44 shrink-0 md:w-52' : 'mt-2'}>
+                    <div className={wide ? 'w-full shrink-0 sm:w-44 md:w-52' : 'mt-2'}>
                       <Art />
                     </div>
                   </div>
@@ -315,7 +312,7 @@ export default async function HomePage() {
                   </div>
                 </>
               );
-              const cls = `lp-card flex flex-col p-6 ${wide ? 'md:col-span-2' : ''} ${FOCUS}`;
+              const cls = `lp-card flex min-w-0 flex-col p-6 ${wide ? 'md:col-span-2' : ''} ${FOCUS}`;
               return a.href && isAdmin ? (
                 <Link key={a.tag} href={a.href} aria-label={`Открыть ${a.title}`} className={`${cls} group`}>
                   {inner}
@@ -443,7 +440,7 @@ export default async function HomePage() {
       </section>
 
       {/* ═══ S6.5 СВЕЖЕЕ В КАНАЛЕ — превью публичной веб-версии канала ═══ */}
-      {channelPreview.ok && channelPreview.posts.length > 0 && (
+      {hasChannelPreview && channelPreview.ok && (
         <section className="l-reveal border-y border-p-line/70 bg-paper-2/60">
           <div className="mx-auto w-full max-w-6xl px-5 py-20 md:py-24">
             <LpLabel n="05" label="свежее в канале" />
@@ -502,7 +499,7 @@ export default async function HomePage() {
       {/* ═══ S8. FAQ — снятие возражений ═══ */}
       <section className="l-reveal">
         <div className="mx-auto w-full max-w-3xl px-5 py-20 md:py-24">
-          <LpLabel n="06" label="вопросы" />
+          <LpLabel n={hasChannelPreview ? '06' : '05'} label="вопросы" />
           <h2 className="mt-4 font-display text-[clamp(1.5rem,3vw,2.25rem)] font-bold leading-tight tracking-tight text-p-ink">
             Частые вопросы
           </h2>

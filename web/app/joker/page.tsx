@@ -6,6 +6,8 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SseEvent, SseUsage } from '../../lib/shared/sse';
+import { CANCEL_NOTICE, classifyChatFailure } from '../../lib/shared/chat-feedback';
+import { useStreamBuffer } from '../../lib/shared/use-stream-buffer';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { INPUT_CLASS } from '../components/ui/Field';
@@ -81,6 +83,20 @@ export default function JokerPage() {
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  // Автоскролл только пока пользователь у конца истории.
+  const stickRef = useRef(true);
+
+  // Дельты SSE копятся в буфере и применяются одним setMessages на кадр.
+  const appendStream = useCallback((chunk: string): void => {
+    setMessages((p) => {
+      if (p.length === 0) return p;
+      const next = p.slice();
+      const last = next[next.length - 1];
+      next[next.length - 1] = { ...last, content: last.content + chunk };
+      return next;
+    });
+  }, []);
+  const { push: pushStream, flush: flushStream, reset: resetStream } = useStreamBuffer(appendStream);
 
   // --- load single joker-session on mount ---
   useEffect(() => {
@@ -100,10 +116,10 @@ export default function JokerPage() {
     return () => { cancelled = true; };
   }, []);
 
-  // --- autoscroll ---
+  // --- autoscroll (только если пользователь у нижней кромки) ---
   useEffect(() => {
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (el && stickRef.current) el.scrollTop = el.scrollHeight;
   }, [messages]);
 
   // --- фокус в инпут на mount; оборвать стрим при размонтировании ---
@@ -116,6 +132,8 @@ export default function JokerPage() {
     setError(null);
     setRunning(true);
     setInput('');
+    // Отправка — явное намерение следовать за ответом: взводим автоскролл.
+    stickRef.current = true;
 
     const userMsg: SessionMessage = { role: 'user', content: text, ts: new Date().toISOString() };
     const assistantMsg: SessionMessage = { role: 'assistant', content: '', ts: new Date().toISOString() };
@@ -137,6 +155,8 @@ export default function JokerPage() {
         try { const j = JSON.parse(txt) as { error?: string }; if (j.error) msg = j.error; }
         catch { if (txt) msg = txt.slice(0, 200); }
         setError(msg);
+        setInput(text); // ошибка не должна стирать реплику
+        resetStream(); // кадр не должен дописать текст в предыдущий баббл
         setMessages((p) => p.slice(0, -1));
         return;
       }
@@ -158,39 +178,43 @@ export default function JokerPage() {
           try { ev = JSON.parse(dataLine) as SseEvent; }
           catch { continue; }
           if (ev.type === 'token') {
-            setMessages((p) => {
-              const next = p.slice();
-              next[next.length - 1] = { ...next[next.length - 1], content: next[next.length - 1].content + ev.delta };
-              return next;
-            });
+            pushStream(ev.delta);
           } else if (ev.type === 'done') {
             if (typeof ev.answer === 'string') {
+              // Авторитетный финал: выбрасываем недофлашенный хвост.
+              resetStream();
               setMessages((p) => {
                 const next = p.slice();
                 next[next.length - 1] = { ...next[next.length - 1], content: ev.answer as string };
                 return next;
               });
+            } else {
+              flushStream();
             }
             if (ev.usage) setUsage(ev.usage);
           } else if (ev.type === 'error') {
             setError(ev.message);
+            setInput(text);
+            resetStream();
             setMessages((p) => p.slice(0, -1));
           }
         }
       }
     } catch (e) {
-      if (e instanceof DOMException && e.name === 'AbortError') {
-        // Частичная реплика при отмене остаётся (как в /chat).
-        setError('Отменено');
-      } else {
-        setError(e instanceof Error ? e.message : 'request failed');
+      const failure = classifyChatFailure(e);
+      // Частичная реплика при отмене остаётся (как в /chat).
+      flushStream();
+      setError(failure.message);
+      if (!failure.cancelled) {
+        setInput(text);
         setMessages((p) => p.slice(0, -1));
       }
     } finally {
+      flushStream(); // остаток стрима — до setRunning(false)
       setRunning(false);
       abortRef.current = null;
     }
-  }, [input, running, temperature]);
+  }, [input, running, temperature, flushStream, resetStream, pushStream]);
 
   const cancel = (): void => { abortRef.current?.abort(); };
 
@@ -277,7 +301,12 @@ export default function JokerPage() {
         role="log"
         aria-live="polite"
         aria-atomic="false"
-        className="h-[50vh] space-y-3 overflow-y-auto rounded-md border border-line bg-bg p-4"
+        aria-busy={running}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+        }}
+        className="h-[55vh] space-y-3 overflow-y-auto rounded-md border border-line bg-bg p-4"
       >
         {messages.length === 0 && (
           <p className="text-sm text-dim">
@@ -308,31 +337,38 @@ export default function JokerPage() {
       </section>
 
       {error && (
-        <Card tone="danger">
-          <p className="text-sm text-err">
-            {error}
-            {errorHint?.kind === 'refused' && (
-              <span className="mt-1 block text-dim">
-                Ollama не отвечает? Запустите <code className="font-mono text-err">ollama serve</code> на 127.0.0.1:11434 и повторите.
-              </span>
+        <Card tone={error === CANCEL_NOTICE ? 'default' : 'danger'}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className={`text-sm ${error === CANCEL_NOTICE ? 'text-dim' : 'text-err'}`}>
+              {error}
+              {errorHint?.kind === 'refused' && (
+                <span className="mt-1 block text-dim">
+                  Ollama не отвечает? Запустите <code className="font-mono text-err">ollama serve</code> на 127.0.0.1:11434 и повторите.
+                </span>
+              )}
+              {errorHint?.kind === 'timeout' && (
+                <span className="mt-1 block text-dim">
+                  Превысили время ожидания ({JOKER_TIMEOUT_SEC}с). Ollama долго отвечает — попробуйте ещё раз.
+                </span>
+              )}
+            </p>
+            {error !== CANCEL_NOTICE && input.trim() && !running && (
+              <Button variant="ghost" type="button" onClick={() => void send()}>
+                Повторить
+              </Button>
             )}
-            {errorHint?.kind === 'timeout' && (
-              <span className="mt-1 block text-dim">
-                Превысили время ожидания ({JOKER_TIMEOUT_SEC}с). Ollama долго отвечает — попробуйте ещё раз.
-              </span>
-            )}
-          </p>
+          </div>
         </Card>
       )}
 
       {/* Ввод */}
       <form
-        className="flex gap-2"
+        className="sticky bottom-0 z-10 -mx-2 flex flex-col gap-2 rounded-md bg-bg/95 p-2 backdrop-blur sm:flex-row"
         onSubmit={(e) => { e.preventDefault(); void send(); }}
       >
         <textarea
           ref={inputRef}
-          className={`flex-1 resize-none ${INPUT_CLASS}`}
+          className={`w-full resize-none sm:flex-1 ${INPUT_CLASS}`}
           rows={2}
           placeholder="Сообщение… (Enter — отправить, Shift+Enter — перенос)"
           aria-label="Сообщение кино-шутнику"
@@ -343,11 +379,11 @@ export default function JokerPage() {
           }}
           disabled={running}
         />
-        <div className="flex flex-col gap-1">
-          <Button variant="primary" type="submit" disabled={running || !input.trim()}>
+        <div className="flex flex-row gap-1 sm:flex-col">
+          <Button variant="primary" type="submit" disabled={running || !input.trim()} className="flex-1 sm:flex-none">
             {running ? '…' : 'Отправить'}
           </Button>
-          <Button variant="ghost" type="button" onClick={cancel} disabled={!running}>
+          <Button variant="ghost" type="button" onClick={cancel} disabled={!running} className="flex-1 sm:flex-none">
             Стоп
           </Button>
         </div>

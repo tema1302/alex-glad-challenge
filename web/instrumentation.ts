@@ -10,23 +10,33 @@
 
 export async function register(): Promise<void> {
   if (process.env.NEXT_RUNTIME !== 'nodejs') return;
-  if (process.env.AUTOMATION_ENABLED !== '1') return;
 
   try {
-    const [{ AutomationScheduler }, { getAutomation }, { withDb }, { runDueSchedules }] =
-      await Promise.all([
-        import('./lib/server/automation-scheduler'),
-        import('./lib/server/automation-service'),
-        import('./lib/server/db'),
-        import('./lib/server/blog-schedule-service'),
-      ]);
+    // B27: флаг читается accessor'ом границы, не process.env в instrumentation.
+    const { isAutomationSchedulerEnabled } = await import('./lib/server/env');
+    if (!isAutomationSchedulerEnabled()) return;
+    const [
+      { AutomationScheduler },
+      { getAutomation },
+      { withDb },
+      { runDueSchedules },
+      { runRetentionIfDue },
+    ] = await Promise.all([
+      import('./lib/server/automation-scheduler'),
+      import('./lib/server/automation-service'),
+      import('./lib/server/db'),
+      import('./lib/server/blog-schedule-service'),
+      import('./lib/server/retention'),
+    ]);
     const scheduler = new AutomationScheduler({
       // Источники независимы: сбой одного не должен отменять второй. Ошибки
       // объединяем и отдаём планировщику (он логирует через onError).
       runDue: async () => {
         const errors: string[] = [];
         try {
-          await withDb(() => getAutomation().runDue());
+          // Не оборачиваем весь прогон в withDb: внутри publishToTelegram
+          // снова вызывает withDb, очередь нереентрантна — был бы deadlock.
+          await getAutomation().runDue();
         } catch (e: unknown) {
           errors.push(`automation: ${e instanceof Error ? e.message : String(e)}`);
         }
@@ -34,6 +44,12 @@ export async function register(): Promise<void> {
           await runDueSchedules();
         } catch (e: unknown) {
           errors.push(`schedule: ${e instanceof Error ? e.message : String(e)}`);
+        }
+        try {
+          // Уборка идемпотентна и сама решает, прошли ли сутки (маркер в БД).
+          await withDb(() => runRetentionIfDue());
+        } catch (e: unknown) {
+          errors.push(`retention: ${e instanceof Error ? e.message : String(e)}`);
         }
         if (errors.length > 0) throw new Error(errors.join('; '));
       },

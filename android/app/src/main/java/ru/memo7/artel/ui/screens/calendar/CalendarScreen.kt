@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -74,6 +75,10 @@ import java.util.Locale
 
 /** Горизонт экспорта .ics — тот же, что у GET /api/calendar по умолчанию. */
 private const val ICS_EXPORT_DAYS = 30
+
+// B36: форматтеры создаются один раз, а не в каждой строке списка.
+private val DAY_FORMATTER = DateTimeFormatter.ofPattern("d MMMM yyyy, EEEE", Locale("ru"))
+private val TIME_FORMATTER = DateTimeFormatter.ofPattern("HH:mm")
 
 data class DayGroup(val day: LocalDate, val events: List<CalendarEventDto>)
 
@@ -237,6 +242,7 @@ fun CalendarScreen(container: AppContainer) {
     }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         containerColor = Color.Transparent,
         snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { padding ->
@@ -297,7 +303,7 @@ fun CalendarScreen(container: AppContainer) {
                     data.groups.forEach { group ->
                         item(key = "day-${group.day}") {
                             Text(
-                                group.day.format(DateTimeFormatter.ofPattern("d MMMM yyyy, EEEE", Locale("ru"))),
+                                group.day.format(DAY_FORMATTER),
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
@@ -339,8 +345,8 @@ private fun EventCard(event: CalendarEventDto, modifier: Modifier = Modifier) {
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(event.title, style = MaterialTheme.typography.titleMedium)
-            val time = parseApiDate(event.start)?.format(DateTimeFormatter.ofPattern("HH:mm")) ?: ""
-            val endTime = event.end?.let { parseApiDate(it)?.format(DateTimeFormatter.ofPattern("HH:mm")) }
+            val time = parseApiDate(event.start)?.format(TIME_FORMATTER) ?: ""
+            val endTime = event.end?.let { parseApiDate(it)?.format(TIME_FORMATTER) }
             Text(
                 if (endTime != null) "$time – $endTime" else time,
                 style = MaterialTheme.typography.labelLarge,

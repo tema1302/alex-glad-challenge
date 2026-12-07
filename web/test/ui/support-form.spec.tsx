@@ -53,9 +53,18 @@ function inputByPlaceholder(placeholder: string): HTMLInputElement {
 
 let fetchMock: Mock;
 
+// POST-вызовы формы отдельно от mount-GET списка обращений.
+function postCalls(): Array<[string, JsonInit]> {
+  return fetchMock.mock.calls.filter(([, init]) => (init as JsonInit | undefined)?.method === 'POST') as Array<
+    [string, JsonInit]
+  >;
+}
+
 beforeEach(() => {
-  // У страницы нет mount-fetch; стаб на всякий случай — сетевые тесты не ходят в сеть.
-  fetchMock = vi.fn(async () => jsonResponse(201, { ok: true, id: 1 }));
+  // mount-GET /api/support/tickets отдаёт пустой список; POST — успех по умолчанию.
+  fetchMock = vi.fn(async (_url: string, init?: JsonInit) =>
+    init?.method === 'POST' ? jsonResponse(201, { ok: true, id: 1 }) : jsonResponse(200, { tickets: [] }),
+  );
   vi.stubGlobal('fetch', fetchMock);
 });
 
@@ -70,7 +79,7 @@ describe('SupportPage: submit формы «Обращение»', () => {
     render(<SupportPage />);
     await fillAndSubmit({});
 
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(postCalls()).toHaveLength(0);
     expect(screen.getByText('Заполните тему и описание')).toBeTruthy();
   });
 
@@ -78,7 +87,7 @@ describe('SupportPage: submit формы «Обращение»', () => {
     render(<SupportPage />);
     await fillAndSubmit({ subject: '   ', body: 'Опишу проблему' });
 
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(postCalls()).toHaveLength(0);
     expect(screen.getByText('Заполните тему и описание')).toBeTruthy();
   });
 
@@ -86,7 +95,7 @@ describe('SupportPage: submit формы «Обращение»', () => {
     render(<SupportPage />);
     await fillAndSubmit({ subject: 'Тема', body: '  \n\t ' });
 
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(postCalls()).toHaveLength(0);
     expect(screen.getByText('Заполните тему и описание')).toBeTruthy();
   });
 
@@ -95,8 +104,8 @@ describe('SupportPage: submit формы «Обращение»', () => {
     render(<SupportPage />);
     await fillAndSubmit({ subject: '  Баг в отчёте  ', body: '\tШаги: открыть /support ', contact: '  @glad  ' });
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [url, init] = fetchMock.mock.calls[0] as [string, JsonInit];
+    expect(postCalls()).toHaveLength(1);
+    const [url, init] = postCalls()[0];
     expect(url).toBe('/api/support/tickets');
     expect(init.method).toBe('POST');
     expect(init.headers).toEqual({ 'Content-Type': 'application/json' });
@@ -112,8 +121,8 @@ describe('SupportPage: submit формы «Обращение»', () => {
     render(<SupportPage />);
     await fillAndSubmit({ subject: 'Тема', body: 'Описание', contact: '   ' });
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [, init] = fetchMock.mock.calls[0] as [string, JsonInit];
+    expect(postCalls()).toHaveLength(1);
+    const [, init] = postCalls()[0];
     const payload = JSON.parse(init.body as string) as Record<string, string>;
     expect(payload).toEqual({ subject: 'Тема', body: 'Описание' });
     expect(Object.hasOwn(payload, 'contact')).toBe(false);
@@ -173,7 +182,7 @@ describe('SupportPage: submit формы «Обращение»', () => {
     render(<SupportPage />);
     await fillAndSubmit({ subject: 'Тема', body: 'Описание' });
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(postCalls()).toHaveLength(1);
     const submitBtn = screen.getByRole('button', { name: 'Отправить' }) as HTMLButtonElement;
     expect(submitBtn.disabled).toBe(true);
     expect(submitBtn.getAttribute('aria-busy')).toBe('true');
@@ -183,11 +192,11 @@ describe('SupportPage: submit формы «Обращение»', () => {
       fireEvent.click(submitBtn);
       fireEvent.submit(submitBtn.closest('form') as HTMLFormElement);
     });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(postCalls()).toHaveLength(1);
 
     // Отвечаем ошибкой API: guard обязан сброситься не только на success.
     await act(async () => { resolveFetch(jsonResponse(400, { error: 'База знаний недоступна' })); });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(postCalls()).toHaveLength(1);
     expect(submitBtn.disabled).toBe(false);
     expect(submitBtn.getAttribute('aria-busy')).toBeNull();
     expect(screen.getByText('База знаний недоступна')).toBeTruthy();

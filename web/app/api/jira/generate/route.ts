@@ -15,6 +15,7 @@ import 'server-only';
 import { NextRequest, NextResponse } from 'next/server';
 
 import { jiraGenerateSchema } from '../../../../lib/shared/forms';
+import { readCappedJson } from '../../../../lib/server/http';
 import {
   clean,
   msg,
@@ -108,7 +109,14 @@ export async function POST(req: NextRequest): Promise<Response> {
   }
 
   // --- Валидация входа (граница) ---
-  const parsed = jiraGenerateSchema.safeParse(await req.json().catch(() => ({})));
+  const body = await readCappedJson(req);
+  if (!body.ok) {
+    return NextResponse.json(
+      { ok: false, error: body.error },
+      { status: body.status, headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
+  const parsed = jiraGenerateSchema.safeParse(body.data);
   if (!parsed.success) {
     return NextResponse.json(
       { ok: false, error: parsed.error.issues[0]?.message ?? 'invalid request' },

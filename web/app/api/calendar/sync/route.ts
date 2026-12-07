@@ -6,7 +6,8 @@ import { NextRequest } from 'next/server';
 import { requireApiAuth } from '../../../../lib/auth';
 import { jsonOk, jsonError } from '../../../../lib/server/http';
 import { withDb } from '../../../../lib/server/db';
-import { GoogleCalendarClient, getGoogleCalendarConfig } from '../../../../lib/server/challenge';
+import { GoogleCalendarClient } from '../../../../lib/server/challenge';
+import { getGoogleCalendarConfig } from '../../../../lib/server/env';
 import { collectCalendarEvents } from '../../../../lib/server/calendar-events';
 import { safeMessage } from '../../../../lib/server/safe-message';
 

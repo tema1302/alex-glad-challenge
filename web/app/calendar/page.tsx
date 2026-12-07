@@ -2,6 +2,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { SectionHead } from '../components/ui/SectionHead';
@@ -21,13 +22,26 @@ export default function CalendarPage() {
   const [events, setEvents] = useState<Event[] | null>(null);
   const [google, setGoogle] = useState(false);
   const [syncMsg, setSyncMsg] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
-    const r = await fetch('/api/calendar?days=30');
-    if (!r.ok) return;
-    const data = (await r.json()) as { events: Event[]; googleConfigured: boolean };
-    setEvents(data.events);
-    setGoogle(data.googleConfigured);
+    setLoading(true);
+    setError(null);
+    try {
+      const r = await fetch('/api/calendar?days=30');
+      if (!r.ok) {
+        setError(`HTTP ${r.status}`);
+        return;
+      }
+      const data = (await r.json()) as { events: Event[]; googleConfigured: boolean };
+      setEvents(data.events);
+      setGoogle(data.googleConfigured);
+    } catch {
+      setError('Нет связи с сервером');
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -36,9 +50,13 @@ export default function CalendarPage() {
 
   const sync = async () => {
     setSyncMsg(null);
-    const r = await fetch('/api/calendar/sync', { method: 'POST' });
-    const data = (await r.json()) as { ok?: boolean; synced?: number; error?: string };
-    setSyncMsg(data.ok ? `Синхронизировано событий: ${data.synced}` : data.error ?? 'ошибка');
+    try {
+      const r = await fetch('/api/calendar/sync', { method: 'POST' });
+      const data = (await r.json()) as { ok?: boolean; synced?: number; error?: string };
+      setSyncMsg(data.ok ? `Синхронизировано событий: ${data.synced}` : data.error ?? 'ошибка');
+    } catch {
+      setSyncMsg('Нет связи с сервером');
+    }
   };
 
   return (
@@ -57,7 +75,16 @@ export default function CalendarPage() {
       {!google ? <p className="text-sm text-dim">Google Calendar не настроен — доступен экспорт .ics (GOOGLE_CALENDAR_* в .env).</p> : null}
       {syncMsg ? <p className="text-sm text-dim">{syncMsg}</p> : null}
 
-      {events == null ? null : events.length === 0 ? (
+      {events == null ? (
+        loading ? (
+          <p className="text-sm text-dim">Загрузка…</p>
+        ) : (
+          <div className="space-y-2">
+            <p className="text-sm text-err">Не удалось загрузить календарь: {error ?? 'пустой ответ'}</p>
+            <Button variant="ghost" onClick={() => void load()}>Повторить</Button>
+          </div>
+        )
+      ) : events.length === 0 ? (
         <EmptyState title="Событий нет" hint="Добавьте задаче проекта дедлайн — она появится здесь." />
       ) : (
         <Card label="Ближайшие события">
@@ -69,7 +96,16 @@ export default function CalendarPage() {
                   <p>{e.start.slice(5, 7)}</p>
                 </div>
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm text-ink">{e.title}</p>
+                  {e.href ? (
+                    <Link
+                      href={e.href}
+                      className="block truncate text-sm text-ink transition-colors hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-dim"
+                    >
+                      {e.title}
+                    </Link>
+                  ) : (
+                    <p className="truncate text-sm text-ink">{e.title}</p>
+                  )}
                   {e.description ? <p className="truncate text-xs text-dim">{e.description}</p> : null}
                 </div>
                 <span className="text-xs uppercase text-dim">{e.source}</span>

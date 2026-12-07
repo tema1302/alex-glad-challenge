@@ -56,16 +56,23 @@ export function generateInboundSecret(): string {
 
 export class InboundHookDb {
   private db: DatabaseSync;
+  private readonly ownsDb: boolean;
 
-  constructor(dbPath: string) {
-    mkdirSync(path.dirname(dbPath), { recursive: true });
-    this.db = new DatabaseSync(dbPath);
-    this.db.exec('PRAGMA journal_mode = WAL');
+  constructor(dbPath: string, existing?: DatabaseSync) {
+    this.ownsDb = !existing;
+    if (existing) {
+      this.db = existing;
+    } else {
+      mkdirSync(path.dirname(dbPath), { recursive: true });
+      this.db = new DatabaseSync(dbPath);
+      this.db.exec('PRAGMA journal_mode = WAL');
+    }
+    this.db.exec('PRAGMA busy_timeout = 5000');
     this.db.exec(SCHEMA);
   }
 
   close(): void {
-    this.db.close();
+    if (this.ownsDb) this.db.close();
   }
 
   /** Создаёт хук со сгенерированным секретом; секрет возвращается только здесь. */
@@ -106,6 +113,15 @@ export function handleInboundEvent(
   const title = event.title.trim();
   if (!title) throw new RangeError('title must be non-empty');
   const body = event.body?.trim() ?? '';
+  // B10: домен не доверяет границе — href храним только как путь или http(s).
+  const hrefRaw = event.href?.trim() ?? '';
+  if (
+    hrefRaw &&
+    (hrefRaw.includes('\\') ||
+      (!/^https?:\/\//i.test(hrefRaw) && !(hrefRaw.startsWith('/') && !hrefRaw.startsWith('//'))))
+  ) {
+    throw new RangeError('href must be an internal path or http(s) URL');
+  }
 
   if (hook.target === 'notification') {
     if (!deps.notifications) throw new Error('notifications dependency is required');
@@ -113,7 +129,7 @@ export function handleInboundEvent(
       type: 'system',
       title: `${hook.name}: ${title}`,
       body,
-      href: event.href ?? null,
+      href: hrefRaw || null,
     });
   }
   if (hook.target === 'todo') {

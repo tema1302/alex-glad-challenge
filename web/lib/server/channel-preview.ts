@@ -3,8 +3,14 @@
 // из chokepoint и regex. Разметка t.me/s стабильна годами: каждое сообщение —
 // блок с data-post="<канал>/<id>", внутри datetime и tgme_widget_message_text.
 // Деликатная деградация обязательна: канал недоступен (сеть/прокси/блокировка)
-// → { ok: false }, лендинг просто не рисует секцию. Успехи кэшируются на 10 мин,
-// неудачи на 60 с — рендер лендинга не превращается в сетевой шторм.
+// → { ok: false }, лендинг просто не рисует секцию.
+//
+// Рендер не блокируется сетью: успех свеж 10 мин, stale отдаётся до 24 ч с
+// фоновым обновлением (stale-while-revalidate), ошибка/пустая разметка держат
+// негативный кэш 60 с — он же глушит фоновый refresh stale-кэша. Холодный кэш
+// ждёт сеть не дольше coldBudgetMs (~300 мс);
+// не успели — { ok: false } сразу, а поздний ответ дозаполняет кэш для
+// следующего запроса. Параллельные вызовы делят один in-flight fetch.
 import 'server-only';
 import { netFetch } from './challenge';
 
@@ -76,8 +82,14 @@ export interface ChannelPreviewDeps {
   /** Скачивает HTML веб-версии канала (по умолчанию — netFetch через chokepoint). */
   fetcher?: (url: string) => Promise<string>;
   now?: () => number;
+  /** Свежесть успешного кэша: моложе — отдаём без сети. */
   okTtlMs?: number;
+  /** Окно негативного кэша после ошибки/пустой разметки. */
   failTtlMs?: number;
+  /** Бюджет ожидания сети на критическом пути (холодный кэш), мс. */
+  coldBudgetMs?: number;
+  /** Сколько можно отдавать протухший успешный кэш, обновляя его в фоне. */
+  staleTtlMs?: number;
 }
 
 export function createChannelPreview(username: string, deps: ChannelPreviewDeps = {}) {
@@ -89,29 +101,94 @@ export function createChannelPreview(username: string, deps: ChannelPreviewDeps 
     now = () => Date.now(),
     okTtlMs = 10 * 60_000,
     failTtlMs = 60_000,
+    coldBudgetMs = 300,
+    staleTtlMs = 24 * 60 * 60_000,
   } = deps;
 
+  const url = `https://t.me/s/${username.replace(/^@/, '')}`;
   let cache: { at: number; posts: ChannelPost[] } | null = null;
   let failedAt: number | null = null;
+  // Общий fetch для параллельных вызовов: второй вызов не идёт в сеть повторно.
+  let inflight: Promise<void> | null = null;
+
+  /** Один сетевой прогон с заполнением кэша. Не бросает: ошибка уходит в failedAt. */
+  function refresh(): Promise<void> {
+    if (inflight) return inflight;
+    const run = (async (): Promise<void> => {
+      try {
+        const html = await fetcher(url);
+        const posts = parseChannelHtml(html, username);
+        if (posts.length === 0) {
+          failedAt = now();
+          return;
+        }
+        cache = { at: now(), posts };
+        failedAt = null;
+      } catch {
+        // Наружу не отдаём ни URL, ни тело ответа, ни текст ошибки.
+        failedAt = now();
+      }
+    })();
+    inflight = run;
+    void run.then(
+      () => {
+        if (inflight === run) inflight = null;
+      },
+      () => {
+        if (inflight === run) inflight = null;
+      },
+    );
+    return run;
+  }
+
+  /** true — прогон завершился в бюджет; false — бюджет истёк, прогон доигрывает в фоне. */
+  function withinBudget(p: Promise<void>, ms: number): Promise<boolean> {
+    if (ms <= 0) return Promise.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        resolve(false);
+      }, ms);
+      const finish = (): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(true);
+      };
+      p.then(finish, finish);
+    });
+  }
 
   return async function getChannelPreview(): Promise<ChannelPreview> {
     const t = now();
-    if (cache && t - cache.at < okTtlMs) return { ok: true, posts: cache.posts };
-    if (failedAt !== null && t - failedAt < failTtlMs) return { ok: false };
-    try {
-      const html = await fetcher(`https://t.me/s/${username.replace(/^@/, '')}`);
-      const posts = parseChannelHtml(html, username);
-      if (posts.length === 0) {
-        failedAt = t;
-        return { ok: false };
+
+    if (cache) {
+      const age = t - cache.at;
+      if (age < okTtlMs) return { ok: true, posts: cache.posts };
+      if (age < staleTtlMs) {
+        // Негативный кэш сильнее stale-while-revalidate: пока окно failTtlMs
+        // не истекло, не дёргаем сеть повторно, а отдаём пригодный stale.
+        if (failedAt !== null && t - failedAt < failTtlMs) {
+          return { ok: true, posts: cache.posts };
+        }
+        // Stale-while-revalidate: отдаём сразу, сеть доигрывает в фоне.
+        void refresh();
+        return { ok: true, posts: cache.posts };
       }
-      cache = { at: t, posts };
-      failedAt = null;
-      return { ok: true, posts };
-    } catch {
-      failedAt = t;
-      return { ok: false };
+      // Слишком старый кэш не показываем: идём по холодному пути (ниже),
+      // а после прогона проверяем, стал ли он свежим.
     }
+
+    if (failedAt !== null && t - failedAt < failTtlMs) return { ok: false };
+
+    const settled = await withinBudget(refresh(), coldBudgetMs);
+    // Разница now() - cache.at отсекает протухший кэш, если прогон не удался.
+    if (settled && cache && now() - cache.at < okTtlMs) {
+      return { ok: true, posts: cache.posts };
+    }
+    return { ok: false };
   };
 }
 

@@ -6,11 +6,12 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import Link from 'next/link';
-import { useParams, useRouter } from 'next/navigation';
+import { useParams, usePathname, useRouter } from 'next/navigation';
 import { SectionHead } from '../../../components/ui/SectionHead';
 import { Card } from '../../../components/ui/Card';
 import { Button } from '../../../components/ui/Button';
+import { BackButton } from '../../../components/ui/BackButton';
+import { useSpaHistory } from '../../../components/ui/useSpaHistory';
 import { Field } from '../../../components/ui/Field';
 import { Textarea } from '../../../components/ui/Textarea';
 import { Badge, statusBadge } from '../../../components/ui/Badge';
@@ -19,6 +20,11 @@ import { ConfirmDialog } from '../../../components/ui/ConfirmDialog';
 import { useToast } from '../../../components/ui/Toast';
 import { IconSend, IconTrash } from '../../../components/ui/icons';
 import { tgVisibleText } from '../../../../lib/shared/tg-html';
+import {
+  clearInAppMark,
+  clearListSnapshot,
+  hasInAppHistory,
+} from '../../../../lib/shared/spaHistory';
 
 interface PostData {
   id: number;
@@ -45,8 +51,12 @@ interface TgStatus {
 export default function BlogPostDetailPage() {
   const params = useParams();
   const router = useRouter();
+  const pathname = usePathname();
   const { toast } = useToast();
   const id = typeof params?.id === 'string' ? params.id : Array.isArray(params?.id) ? params.id[0] : '';
+
+  // S2 «Back&scroll»: отметка SPA-истории + флаг возврата (детальная гасит его).
+  useSpaHistory(pathname);
 
   const [post, setPost] = useState<PostData | null>(null);
   const [blog, setBlog] = useState<BlogInfo | null>(null);
@@ -54,7 +64,10 @@ export default function BlogPostDetailPage() {
   const [draft, setDraft] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [publishOpen, setPublishOpen] = useState(false);
+  const [republishOpen, setRepublishOpen] = useState(false);
+  const [publishErrorKind, setPublishErrorKind] = useState<string | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [channelLabel, setChannelLabel] = useState<string | null>(null);
 
@@ -62,8 +75,17 @@ export default function BlogPostDetailPage() {
   // захватить устаревший post=null (StrictMode double-effect) и затереть правку.
   const dirtyRef = useRef(false);
 
+  // S2 «Back&scroll»: fallback для прямого захода/deep link — контекст ?blog=
+  // из загруженного поста (slug известен после load; кнопка и del рендерятся
+  // с актуальным адресом на момент клика). Slug экранируем — симметрия с
+  // fetch-путём фильтра списка.
+  const fallbackHref = blog
+    ? `/blog/posts?blog=${encodeURIComponent(blog.slug)}`
+    : '/blog/posts';
+
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const resp = await fetch(`/api/blog/posts/${id}`, { method: 'GET' });
       if (!resp.ok) {
@@ -78,11 +100,14 @@ export default function BlogPostDetailPage() {
       // затирать несохранённые правки черновика.
       if (!dirtyRef.current) setDraft(data.post.content);
     } catch (e) {
-      toast('err', e instanceof Error ? e.message : 'Не удалось загрузить пост');
+      // Сетевой сбой — НЕ «пост не найден»: честная ошибка с retry (404-маска
+      // отправляла владельца удалять/пересоздавать существующий пост).
+      setLoadError(e instanceof Error ? e.message : 'Не удалось загрузить пост');
+      setPost(null);
     } finally {
       setLoading(false);
     }
-  }, [id, toast]);
+  }, [id]);
 
   // deps [id]: перезагрузка поста не должна пере-запускаться на каждую перерисовку
   // (иначе несохранённый черновик затирается — e2e это поймал).
@@ -99,46 +124,100 @@ export default function BlogPostDetailPage() {
       .catch(() => setChannelLabel(null));
   }, []);
 
+  // Актуальный dirty для колбэков ниже (save/publish читают его в deps) и для
+  // асинхронных load()-замыканий: поздняя загрузка не должна затирать правки.
+  const dirty = post !== null && draft !== post.content;
+  dirtyRef.current = dirty;
+
+  // PATCH черновика без guard'ов — общий путь кнопки «Сохранить» и публикации:
+  // publish при несохранённых правках сначала сохраняет текст, чтобы в канал
+  // ушло ровно то, что показано в превью диалога.
+  const saveInternal = useCallback(async () => {
+    const resp = await fetch(`/api/blog/posts/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: draft }),
+    });
+    if (!resp.ok) {
+      const j = (await resp.json().catch(() => ({}))) as { error?: string };
+      throw new Error(j.error ?? `HTTP ${resp.status}`);
+    }
+    const data = (await resp.json()) as { post: PostData };
+    setPost(data.post);
+    setDraft(data.post.content);
+    toast('ok', 'Пост сохранён');
+  }, [draft, id, toast]);
+
   const save = useCallback(async () => {
-    if (!post || saving) return;
+    if (!post || saving || !dirty) return;
     setSaving(true);
     try {
-      const resp = await fetch(`/api/blog/posts/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content: draft }),
-      });
-      if (!resp.ok) {
-        const j = (await resp.json().catch(() => ({}))) as { error?: string };
-        throw new Error(j.error ?? `HTTP ${resp.status}`);
-      }
-      const data = (await resp.json()) as { post: PostData };
-      setPost(data.post);
-      setDraft(data.post.content);
-      toast('ok', 'Пост сохранён');
+      await saveInternal();
     } catch (e) {
       toast('err', e instanceof Error ? e.message : 'Не удалось сохранить');
     } finally {
       setSaving(false);
     }
-  }, [post, saving, draft, id, toast]);
+  }, [post, saving, dirty, saveInternal, toast]);
 
-  const publish = useCallback(async () => {
-    try {
-      const resp = await fetch(`/api/blog/posts/${id}/publish`, { method: 'POST' });
-      const j = (await resp.json().catch(() => ({}))) as {
-        ok?: boolean;
-        error?: string;
-        messageId?: number;
-      };
-      if (!resp.ok || !j.ok) throw new Error(j.error ?? `HTTP ${resp.status}`);
-      toast('ok', `Опубликовано в Telegram (message_id=${j.messageId ?? '?'})`);
-      void load();
-    } catch (e) {
-      toast('err', e instanceof Error ? e.message : 'Ошибка публикации');
-      throw e;
-    }
-  }, [id, toast, load]);
+  const runPublish = useCallback(
+    async (force: boolean) => {
+      // Publish-целостность: POST /publish уходит с СОХРАНЁННОЙ версией поста,
+      // а превью диалога показывает текущий draft. При dirty сначала сохраняем —
+      // подтверждение и отправка совпадают слово в слово.
+      if (dirty) {
+        try {
+          await saveInternal();
+        } catch (e) {
+          toast('err', e instanceof Error ? e.message : 'Не удалось сохранить черновик перед публикацией');
+          throw e;
+        }
+      }
+      try {
+        const resp = await fetch(`/api/blog/posts/${id}/publish`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(force ? { force: true } : {}),
+        });
+        const j = (await resp.json().catch(() => ({}))) as {
+          ok?: boolean;
+          deduped?: boolean;
+          error?: string;
+          errorKind?: string;
+          messageId?: number;
+        };
+        if (!resp.ok || !j.ok) {
+          setPublishErrorKind(j.errorKind ?? null);
+          throw new Error(j.error ?? `HTTP ${resp.status}`);
+        }
+        setPublishErrorKind(null);
+        toast(
+          'ok',
+          j.deduped
+            ? 'Этот пост уже опубликован — повторная отправка не выполнялась'
+            : force
+              ? `Опубликовано заново в Telegram (message_id=${j.messageId ?? '?'})`
+              : `Опубликовано в Telegram (message_id=${j.messageId ?? '?'})`,
+        );
+        // Список показывает TG-статус: снапшот устарел (draft → published).
+        clearListSnapshot('/blog/posts');
+        void load();
+      } catch (e) {
+        toast('err', e instanceof Error ? e.message : 'Ошибка публикации');
+        // Ошибка публикации закрывает диалог: владелец видит статус и
+        // «Опубликовать заново» (для ambiguous/network), а не застрявший confirm.
+        setPublishOpen(false);
+        setRepublishOpen(false);
+        // Подтягиваем outbox: таймаут мог записать error-строку.
+        void load();
+        throw e;
+      }
+    },
+    [dirty, saveInternal, id, toast, load],
+  );
+
+  const publish = useCallback(() => runPublish(false), [runPublish]);
+  const republish = useCallback(() => runPublish(true), [runPublish]);
 
   const del = useCallback(async () => {
     try {
@@ -148,22 +227,39 @@ export default function BlogPostDetailPage() {
         throw new Error(j.error ?? `HTTP ${resp.status}`);
       }
       toast('ok', `Пост #${id} удалён`);
-      router.push('/blog/posts');
+      // Снапшот списка больше не валиден (пост удалён) — возврат должен рефетчить.
+      clearListSnapshot('/blog/posts');
+      // Тот же семантический helper, что BackButton: in-app возврат без нового
+      // entry, прямой заход — честный push с контекстом блога.
+      if (hasInAppHistory()) {
+        router.back();
+      } else {
+        clearInAppMark();
+        router.push(fallbackHref);
+      }
     } catch (e) {
       toast('err', e instanceof Error ? e.message : 'Не удалось удалить');
       throw e;
     }
-  }, [id, router, toast]);
+  }, [id, router, toast, fallbackHref]);
 
-  const dirty = post !== null && draft !== post.content;
-  dirtyRef.current = dirty;
   const overLimit = draft.length > 4096;
+
+  // Канал подтверждения: карточка блога → маска из settings-API → ни того, ни
+  // другого нет — честный dim-бейдж вместо имени env-переменной.
+  const publishChannel = blog?.tgChatId ?? channelLabel;
+  // Force нужен именно после ambiguous/network; outbox-строки может не быть
+  // (stale sending), поэтому учитываем и errorKind последнего ответа.
+  const canForcePublish =
+    tg?.status === 'error' ||
+    publishErrorKind === 'ambiguous' ||
+    publishErrorKind === 'network';
 
   return (
     <div className="space-y-6">
       <SectionHead
         code={`posts · #${id}`}
-        title={post ? `Пост #${post.id}` : loading ? 'Загрузка…' : 'Не найден'}
+        title={post ? `Пост #${post.id}` : loading ? 'Загрузка…' : loadError ? 'Ошибка загрузки' : 'Не найден'}
         description={
           post ? (
             <span className="font-mono text-xs">
@@ -172,12 +268,7 @@ export default function BlogPostDetailPage() {
           ) : undefined
         }
         actions={
-          <Link
-            href="/blog/posts"
-            className="inline-flex min-h-[36px] items-center rounded-md px-2 text-sm text-dim transition-colors duration-fast hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-dim"
-          >
-            ← к списку
-          </Link>
+          <BackButton fallbackHref={fallbackHref} />
         }
       />
 
@@ -198,12 +289,19 @@ export default function BlogPostDetailPage() {
                   <span className="font-mono text-xs tabular-nums text-dim">msg {tg.messageId}</span>
                 )}
                 <span className="font-mono text-xs tabular-nums text-dim">{tg.createdAt}</span>
-                {tg.status === 'ok' ? <Badge tone="dim">повторная отправка создаст новую запись</Badge> : null}
+                {tg.status === 'ok' ? (
+                  <Badge tone="dim">повтор того же текста не создаст второе сообщение</Badge>
+                ) : null}
               </>
             ) : (
               statusBadge('draft')
             )}
             {tg?.error && <span className="text-xs text-err">{tg.error}</span>}
+            {canForcePublish ? (
+              <Button variant="ghost" size="sm" onClick={() => setRepublishOpen(true)}>
+                Опубликовать заново
+              </Button>
+            ) : null}
           </div>
 
           <Card label="контент">
@@ -233,7 +331,6 @@ export default function BlogPostDetailPage() {
                 icon={<IconSend />}
                 onClick={() => setPublishOpen(true)}
                 disabled={!draft.trim() || overLimit}
-                title={overLimit ? 'Сократите текст до 4096 символов' : 'Реальная отправка в Telegram-канал'}
               >
                 Опубликовать в Telegram
               </Button>
@@ -242,7 +339,7 @@ export default function BlogPostDetailPage() {
                 onClick={() => setDraft(post.content)}
                 disabled={saving || !dirty}
               >
-                Откатить
+                Отменить правки
               </Button>
               <Button variant="danger" icon={<IconTrash />} className="ml-auto" onClick={() => setDeleteOpen(true)}>
                 Удалить
@@ -258,6 +355,15 @@ export default function BlogPostDetailPage() {
             </Card>
           )}
         </>
+      ) : loadError ? (
+        <Card tone="danger" label="ошибка загрузки">
+          <p className="text-sm text-err">{loadError}</p>
+          <div className="mt-3">
+            <Button variant="ghost" onClick={() => void load()}>
+              Повторить
+            </Button>
+          </div>
+        </Card>
       ) : (
         <p className="text-sm text-dim">Пост не найден.</p>
       )}
@@ -272,18 +378,54 @@ export default function BlogPostDetailPage() {
           <div className="space-y-3">
             <p className="flex items-center gap-2">
               Канал:{' '}
-              <Badge tone="accent">
-                {blog?.tgChatId ?? channelLabel ?? 'TG_CHAT_ID'}
-              </Badge>
+              {publishChannel ? (
+                <Badge tone="accent">{publishChannel}</Badge>
+              ) : (
+                <Badge tone="dim">канал по умолчанию · не настроен</Badge>
+              )}
               {blog && <span className="text-xs text-dim">(блог «{blog.name}»)</span>}
             </p>
             <p className="rounded-md border border-warn/40 bg-warn/10 p-2 text-xs text-warn">
               Реальная отправка — сообщение уйдёт подписчикам канала.
             </p>
+            {dirty ? (
+              <p className="text-xs text-warn">
+                Есть несохранённые правки: перед отправкой черновик будет сохранён —
+                в канал уйдёт отредактированный текст (превью выше).
+              </p>
+            ) : (
+              <p className="text-xs text-dim">Уйдёт последняя сохранённая версия.</p>
+            )}
             <pre className="max-h-32 overflow-hidden whitespace-pre-wrap break-words rounded-md border border-line bg-bg p-2 font-mono text-xs leading-relaxed text-dim">
               {tgVisibleText(draft).split('\n').slice(0, 6).join('\n')}
               {tgVisibleText(draft).split('\n').length > 6 ? '\n…' : ''}
             </pre>
+          </div>
+        }
+      />
+
+      <ConfirmDialog
+        open={republishOpen}
+        onClose={() => setRepublishOpen(false)}
+        onConfirm={republish}
+        title="Опубликовать пост заново?"
+        confirmLabel="Опубликовать ещё раз"
+        tone="danger"
+        body={
+          <div className="space-y-3">
+            <p className="rounded-md border border-warn/40 bg-warn/10 p-2 text-xs text-warn">
+              Повтор нужен только если вы проверили канал и сообщения там нет
+              (таймаут/неизвестный ответ Telegram). Если сообщение уже доставлено,
+              в канале появится дубль.
+            </p>
+            <p className="text-xs text-dim">
+              Канал:{' '}
+              {publishChannel ? (
+                <Badge tone="accent">{publishChannel}</Badge>
+              ) : (
+                <Badge tone="dim">канал по умолчанию</Badge>
+              )}
+            </p>
           </div>
         }
       />
@@ -295,7 +437,7 @@ export default function BlogPostDetailPage() {
         title={`Удалить пост #${id}?`}
         confirmLabel="Удалить безвозвратно"
         tone="danger"
-        body={<p>Пост будет удалён из blog.sqlite вместе с содержимым. Действие безвозвратно.</p>}
+        body={<p>Пост будет удалён вместе с содержимым. Действие безвозвратно.</p>}
       />
     </div>
   );

@@ -14,6 +14,7 @@ import { EmptyState } from '../../components/ui/EmptyState';
 import { Field, INPUT_CLASS } from '../../components/ui/Field';
 import { SectionHead } from '../../components/ui/SectionHead';
 import { IconCheck, IconTrash, IconX } from '../../components/ui/icons';
+import { formatDateTime } from '../../../lib/shared/format';
 
 type Recurring = 'daily' | 'weekly' | 'hourly';
 type FormRecurring = 'none' | Recurring;
@@ -31,11 +32,21 @@ interface TodoItem {
 
 const DAYS = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
 
+const STATUS_LABEL: Record<string, string> = {
+  pending: 'ожидает',
+  done: 'выполнено',
+  dismissed: 'снято',
+};
+
+function todoStatusLabel(status: string): string {
+  return STATUS_LABEL[status] ?? status;
+}
+
 function recurringBadge(t: TodoItem): string | null {
   if (t.recurring === 'daily') return 'ежедневно';
   if (t.recurring === 'weekly') return `каждый ${DAYS[t.day_of_week ?? 0]}`;
   if (t.recurring === 'hourly') return t.interval_hours ? `каждые ${t.interval_hours}ч` : 'ежечасно';
-  if (t.scheduled_at) return `на ${t.scheduled_at}`;
+  if (t.scheduled_at) return `на ${formatDateTime(t.scheduled_at)}`;
   return null;
 }
 
@@ -216,7 +227,7 @@ export default function TodosPage() {
                   key={t.id}
                   className="flex items-start gap-3 rounded-md border border-line bg-surface p-3 text-sm"
                 >
-                  <StatusDot status={status} label={t.status} />
+                  <StatusDot status={status} label={todoStatusLabel(t.status)} />
                   <div className="min-w-0 flex-1">
                     <div className={`break-words ${dim ? 'text-dim line-through' : 'text-ink'}`}>{t.text}</div>
                     {badge && <div className="mt-0.5 font-mono text-xs text-dim">{badge}</div>}

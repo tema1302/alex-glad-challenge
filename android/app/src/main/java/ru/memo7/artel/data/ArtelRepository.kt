@@ -30,6 +30,11 @@ import ru.memo7.artel.data.api.BlogCreateRequest
 import ru.memo7.artel.data.api.BlogCreateResponse
 import ru.memo7.artel.data.api.BlogDetailResponse
 import ru.memo7.artel.data.api.BlogNewsRequest
+import ru.memo7.artel.data.api.BlogOneOffCreateRequest
+import ru.memo7.artel.data.api.BlogOneOffCreateResponse
+import ru.memo7.artel.data.api.BlogOneOffResponse
+import ru.memo7.artel.data.api.NewsPostCreateRequest
+import ru.memo7.artel.data.api.NewsPostCreateResponse
 import ru.memo7.artel.data.api.BlogPipelineDto
 import ru.memo7.artel.data.api.BlogPipelineResetRequest
 import ru.memo7.artel.data.api.BlogPipelineTransitionRequest
@@ -57,6 +62,7 @@ import ru.memo7.artel.data.api.PatchBlogResponse
 import ru.memo7.artel.data.api.PutBlogAgentPromptResponse
 import ru.memo7.artel.data.api.PatchPostRequest
 import ru.memo7.artel.data.api.PatchPostResponse
+import ru.memo7.artel.data.api.PublishBlogPostRequest
 import ru.memo7.artel.data.api.PublishPostResponse
 import ru.memo7.artel.data.api.PutBlogScheduleRequest
 import ru.memo7.artel.data.api.PutBlogScheduleResponse
@@ -157,6 +163,12 @@ class ArtelRepository(private val store: CredentialsStore) {
 
     @Volatile private var apiHolder: Pair<Credentials, ArtelApi>? = null
 
+    // B37: один OkHttpClient на все SSE-стримы (readTimeout=0), а не новый на каждый вызов.
+    private val streamClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .build()
+
     /** Last successful payloads, keyed by endpoint. Invalidated on writes. */
     @Volatile var cachedBootstrap: BootstrapResponse? = null
         private set
@@ -175,10 +187,27 @@ class ArtelRepository(private val store: CredentialsStore) {
     @Volatile var cachedCourseLessons: CourseLessonsResponse? = null
         private set
 
+    /**
+     * B17: кэш не должен переживать logout/смену сервера — иначе экраны показывают
+     * данные прошлой учётки. Вызывается при смене credentials и ручном logout.
+     */
+    fun invalidateAll() {
+        cachedBootstrap = null
+        cachedProjects = null
+        cachedNotifications = null
+        cachedAutomation = null
+        cachedCalendar = null
+        cachedGamification = null
+        cachedTodos = null
+        cachedCourseLessons = null
+    }
+
     private suspend fun api(): Pair<Credentials, ArtelApi> {
         val credentials = store.settings.first().credentials
             ?: throw ApiError.BadResponse("Нет сохранённого подключения к серверу")
         apiHolder?.let { (known, api) -> if (known == credentials) return known to api }
+        // Другой сервер/токен — старый кэш уже невалиден.
+        invalidateAll()
         val fresh = ApiFactory.create(credentials)
         apiHolder = credentials to fresh
         return credentials to fresh
@@ -198,6 +227,7 @@ class ArtelRepository(private val store: CredentialsStore) {
                 // Только если сессия всё ещё та, которой шёл запрос: поздний 401
                 // от старого запроса не должен разлогинить после повторного входа.
                 if (e.code() == 401) usedToken?.let { store.clearTokenIf(it) }
+                invalidateAll()
                 ApiResult.Failure(e.toApiError())
             } catch (e: ApiError.Unauthorized) {
                 // requireSuccess тоже бросает Unauthorized, но внутри block — до call не «доходит мимо».
@@ -309,14 +339,20 @@ class ArtelRepository(private val store: CredentialsStore) {
 
     suspend fun runAutomation(blogId: Long): ApiResult<AutomationRunResponse> =
         call { api ->
-            val response = api.automationAction(AutomationRunRequest(blogId = blogId))
+            val response = api.automationAction(AutomationRunRequest(action = "run", blogId = blogId))
             requireSuccess(response, "Не удалось запустить правило")
         }.also { cachedAutomation = null }
 
     suspend fun configureAutomation(blogId: Long, enabled: Boolean, intervalMinutes: Int, autoPublish: Boolean): ApiResult<OkResponse> =
         call { api ->
             val response = api.automationConfigure(
-                AutomationConfigureRequest(blogId = blogId, enabled = enabled, intervalMinutes = intervalMinutes, autoPublish = autoPublish)
+                AutomationConfigureRequest(
+                    action = "configure",
+                    blogId = blogId,
+                    enabled = enabled,
+                    intervalMinutes = intervalMinutes,
+                    autoPublish = autoPublish,
+                )
             )
             requireSuccess(response, "Не удалось сохранить настройки")
         }.also { cachedAutomation = null }
@@ -359,6 +395,19 @@ class ArtelRepository(private val store: CredentialsStore) {
 
     /* ---------- Chat ---------- */
 
+    /**
+     * B15: отмена — на конкретный стрим, а не общий слот репозитория.
+     * Два параллельных стрима (чат + joker/rag) отменяются независимо, поздняя
+     * отмена старого call не задевает новый.
+     */
+    class StreamHandle {
+        @Volatile internal var call: Call? = null
+
+        fun cancel() {
+            call?.cancel()
+        }
+    }
+
     suspend fun chatSessions(): ApiResult<ChatSessionsResponse> = call { api ->
         api.chatSessions()
     }
@@ -376,28 +425,20 @@ class ArtelRepository(private val store: CredentialsStore) {
         api.patchChatSession(sessionId, ChatResetRequest(reset = true))
     }
 
-    @Volatile private var chatStreamCall: Call? = null
-
-    /** Отмена активного SSE-стрима («Остановить»): сервер обрывает LLM через req.signal. */
-    fun cancelChatStream() {
-        chatStreamCall?.cancel()
-    }
-
-    @Volatile private var sseCall: Call? = null
-
-    /** Отмена активного generic SSE-стрима (rag/tg/blog/joker/evolute). */
-    fun cancelSseStream() {
-        sseCall?.cancel()
-    }
-
     /**
      * Общий SSE-стрим для стриминговых endpoint'ов (rag/query, rag/chat/{id}, tg/collect,
      * evolute/agent, blog/news, blog/scout, joke/session): безымянные события `data: <JSON>`
      * через `\n\n`. [path] — относительный путь после base URL (напр. "api/rag/query"),
      * [bodyJson] — сериализованное тело POST, события — сырые JSON-payload'ы в [onEvent].
-     * Отмена [cancelSseStream] возвращает Success с частичным результатом (как «Остановить» в чате).
+     * Отмена через [StreamHandle.cancel] возвращает Success с частичным результатом
+     * (как «Остановить» в чате); слот отмены принадлежит вызывающему экрану.
      */
-    suspend fun sseStream(path: String, bodyJson: String, onEvent: (String) -> Unit): ApiResult<Unit> =
+    suspend fun sseStream(
+        path: String,
+        bodyJson: String,
+        handle: StreamHandle = StreamHandle(),
+        onEvent: (String) -> Unit,
+    ): ApiResult<Unit> =
         withContext(Dispatchers.IO) {
             var usedToken: String? = null
             try {
@@ -409,12 +450,8 @@ class ArtelRepository(private val store: CredentialsStore) {
                     .post(bodyJson.toRequestBody("application/json".toMediaType()))
                     .build()
                 // readTimeout = 0: паузы генерации не обрываем (холодный LLM, длинные пайплайны).
-                val call = OkHttpClient.Builder()
-                    .connectTimeout(15, TimeUnit.SECONDS)
-                    .readTimeout(0, TimeUnit.MILLISECONDS)
-                    .build()
-                    .newCall(request)
-                sseCall = call
+                val call = streamClient.newCall(request)
+                handle.call = call
                 call.execute().use { response ->
                     when {
                         response.code == 401 -> {
@@ -440,17 +477,20 @@ class ArtelRepository(private val store: CredentialsStore) {
                     ApiResult.Success(Unit)
                 }
             } catch (e: CancellationException) {
-                sseCall?.cancel()
+                handle.call?.cancel()
                 throw e
             } catch (e: ApiError.Unauthorized) {
                 usedToken?.let { store.clearTokenIf(it) }
+                invalidateAll()
                 ApiResult.Failure(e)
             } catch (e: ApiError) {
                 ApiResult.Failure(e)
             } catch (e: java.io.IOException) {
-                if (sseCall?.isCanceled() == true) ApiResult.Success(Unit) else ApiResult.Failure(ApiError.Network(e))
+                if (handle.call?.isCanceled() == true) ApiResult.Success(Unit) else ApiResult.Failure(ApiError.Network(e))
             } catch (e: Exception) {
                 ApiResult.Failure(ApiError.Network(e))
+            } finally {
+                handle.call = null
             }
         }
 
@@ -459,7 +499,12 @@ class ArtelRepository(private val store: CredentialsStore) {
      * разделитель `\n\n`, конец потока = закрытие соединения сервером.
      * Токены отдаются в [onEvent] по мере поступления; HTTP-ошибки маппятся как в [call].
      */
-    suspend fun chatStream(sessionId: String, text: String, onEvent: (ChatStreamEvent) -> Unit): ApiResult<Unit> =
+    suspend fun chatStream(
+        sessionId: String,
+        text: String,
+        handle: StreamHandle = StreamHandle(),
+        onEvent: (ChatStreamEvent) -> Unit,
+    ): ApiResult<Unit> =
         withContext(Dispatchers.IO) {
             var usedToken: String? = null
             try {
@@ -474,13 +519,9 @@ class ArtelRepository(private val store: CredentialsStore) {
                             .toRequestBody("application/json".toMediaType()),
                     )
                     .build()
-                // Стрим: connect как у обычных запросов, readTimeout = 0 — паузы генерации не обрываем.
-                val call = OkHttpClient.Builder()
-                    .connectTimeout(15, TimeUnit.SECONDS)
-                    .readTimeout(0, TimeUnit.MILLISECONDS)
-                    .build()
-                    .newCall(request)
-                chatStreamCall = call
+                // Стрим: общий streamClient, readTimeout = 0 — паузы генерации не обрываем.
+                val call = streamClient.newCall(request)
+                handle.call = call
                 call.execute().use { response ->
                     when {
                         response.code == 401 -> {
@@ -506,19 +547,22 @@ class ArtelRepository(private val store: CredentialsStore) {
                     ApiResult.Success(Unit)
                 }
             } catch (e: CancellationException) {
-                chatStreamCall?.cancel()
+                handle.call?.cancel()
                 throw e
             } catch (e: ApiError.Unauthorized) {
                 usedToken?.let { store.clearTokenIf(it) }
+                invalidateAll()
                 ApiResult.Failure(e)
             } catch (e: ApiError) {
                 ApiResult.Failure(e)
             } catch (e: java.io.IOException) {
                 // OkHttp cancel бьёт чтение сокета IOException("Canceled …") — это команда
                 // «Остановить», а не сетевой сбой: незакрытый partial остаётся в UI.
-                if (chatStreamCall?.isCanceled() == true) ApiResult.Success(Unit) else ApiResult.Failure(ApiError.Network(e))
+                if (handle.call?.isCanceled() == true) ApiResult.Success(Unit) else ApiResult.Failure(ApiError.Network(e))
             } catch (e: Exception) {
                 ApiResult.Failure(ApiError.Network(e))
+            } finally {
+                handle.call = null
             }
         }
 
@@ -594,18 +638,16 @@ class ArtelRepository(private val store: CredentialsStore) {
         k: Int?,
         llm: String?,
         noRag: Boolean,
+        handle: StreamHandle = StreamHandle(),
         onEvent: (EvoluteEvent) -> Unit,
     ): ApiResult<Unit> {
         val body = ApiFactory.json.encodeToString(
             EvoluteAgentRequest.serializer(),
             EvoluteAgentRequest(query, history, k, llm, noRag),
         )
-        return sseStream("api/evolute/agent", body) { raw -> TgSseParser.parseEvolute(raw)?.let(onEvent) }
-    }
-
-    /** «Остановить» для evolute-стрима: тот же generic SSE-cancel. */
-    fun cancelEvoluteStream() {
-        cancelSseStream()
+        return sseStream("api/evolute/agent", body, handle) { raw ->
+            TgSseParser.parseEvolute(raw)?.let(onEvent)
+        }
     }
 
     /* ---------- MCP ---------- */
@@ -675,8 +717,8 @@ class ArtelRepository(private val store: CredentialsStore) {
         requireSuccess(api.deleteBlogPost(id), "Не удалось удалить пост")
     }
 
-    suspend fun publishBlogPost(id: Long): ApiResult<PublishPostResponse> = call { api ->
-        api.publishBlogPost(id)
+    suspend fun publishBlogPost(id: Long, force: Boolean = false): ApiResult<PublishPostResponse> = call { api ->
+        api.publishBlogPost(id, PublishBlogPostRequest(force = force))
     }
 
     suspend fun generateBlogPosts(slug: String, request: GeneratePostsRequest): ApiResult<GeneratePostsResponse> =
@@ -696,19 +738,20 @@ class ArtelRepository(private val store: CredentialsStore) {
 
     suspend fun blogNews(request: BlogNewsRequest, onEvent: (BlogStreamEvent.NewsEvent) -> Unit): ApiResult<Unit> {
         val body = ApiFactory.json.encodeToString(BlogNewsRequest.serializer(), request)
-        val buffer = StringBuilder()
+        // sseStream отдаёт уже распакованный JSON-payload (SseParser снял `data:`).
         return sseStream("api/blog/news", body) { raw ->
-            buffer.append(raw).append("\n\n")
-            BlogSseParser.drainNews(buffer, onEvent)
+            BlogSseParser.parseNews(raw, onEvent)
         }
+    }
+
+    suspend fun createPostFromNews(request: NewsPostCreateRequest): ApiResult<NewsPostCreateResponse> = call { api ->
+        api.createPostFromNews(request)
     }
 
     suspend fun blogScout(request: BlogScoutRequest, onEvent: (BlogStreamEvent.ScoutEvent) -> Unit): ApiResult<Unit> {
         val body = ApiFactory.json.encodeToString(BlogScoutRequest.serializer(), request)
-        val buffer = StringBuilder()
         return sseStream("api/blog/scout", body) { raw ->
-            buffer.append(raw).append("\n\n")
-            BlogSseParser.drainScout(buffer, onEvent)
+            BlogSseParser.parseScout(raw, onEvent)
         }
     }
 
@@ -730,6 +773,22 @@ class ArtelRepository(private val store: CredentialsStore) {
 
     suspend fun putBlogSchedule(slug: String, request: PutBlogScheduleRequest): ApiResult<PutBlogScheduleResponse> =
         call { api -> api.putBlogSchedule(slug, request) }
+
+    suspend fun blogOneOffs(slug: String): ApiResult<BlogOneOffResponse> = call { api ->
+        api.blogOneOffs(slug)
+    }
+
+    suspend fun createBlogOneOff(
+        slug: String,
+        request: BlogOneOffCreateRequest,
+    ): ApiResult<BlogOneOffCreateResponse> = call { api ->
+        api.createBlogOneOff(slug, request)
+    }
+
+    suspend fun deleteBlogOneOff(slug: String, id: Long): ApiResult<Unit> = call { api ->
+        requireSuccess(api.deleteBlogOneOff(slug, id), "Не удалось удалить разовый пост")
+        Unit
+    }
 
     /* ---------- SYS ---------- */
 

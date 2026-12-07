@@ -43,6 +43,39 @@ export const chatSendSchema = z.object({
 });
 export type ChatSendInput = z.infer<typeof chatSendSchema>;
 
+// POST /api/joke/session — шутник (llm жёстко local на сервере, поле не принимается).
+export const jokeSendSchema = z.object({
+  text: z.string().trim().min(1, 'Введите сообщение').max(8000, 'Слишком длинное сообщение'),
+  temperature: z.coerce.number().min(0.3, 'temp: 0.3..1.2').max(1.2, 'temp: 0.3..1.2').optional(),
+});
+export type JokeSendInput = z.infer<typeof jokeSendSchema>;
+
+// PATCH /api/joke/session — сброс истории.
+export const jokeResetSchema = z.object({
+  reset: z.boolean().optional(),
+});
+export type JokeResetInput = z.infer<typeof jokeResetSchema>;
+
+// POST /api/todos/[id] — действие над задачей.
+export const todoActionSchema = z.object({
+  action: z.enum(['complete', 'dismiss', 'delete']),
+});
+export type TodoActionInput = z.infer<typeof todoActionSchema>;
+
+// POST /api/evolute/agent — RAG-ответ по чату Evolute (SSE).
+const evoluteHistoryItemSchema = z.object({
+  role: z.enum(['user', 'assistant']),
+  content: z.string().max(8000, 'Слишком длинная реплика в истории'),
+});
+export const evoluteAgentSchema = z.object({
+  query: z.string().trim().min(1, 'Введите вопрос').max(2000, 'Слишком длинный запрос'),
+  history: z.array(evoluteHistoryItemSchema).max(20, 'Слишком длинная история').optional(),
+  k: z.coerce.number().int().min(1).max(8).optional(),
+  llm: z.enum(['local', 'cloud']).optional(),
+  noRag: z.boolean().optional(),
+});
+export type EvoluteAgentInput = z.infer<typeof evoluteAgentSchema>;
+
 // POST /api/chat — создать сессию.
 export const chatSessionCreateSchema = z.object({
   strategy: strategyNameSchema.optional(),
@@ -85,10 +118,18 @@ export const branchActionSchema = z.object({
 export type BranchActionInput = z.infer<typeof branchActionSchema>;
 
 // POST /api/chat/[sessionId]/profile
+// B3: имя профиля — имя файла; режем path traversal на границе (core проверяет ещё раз).
+const profileNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(64)
+  .regex(/^[\p{L}\p{N}_-]+$/u, 'Имя профиля: только буквы, цифры, "_" и "-" (до 64 символов)');
+
 export const profileActionSchema = z.object({
   action: z.enum(['use', 'edit', 'new', 'copy', 'delete', 'reset', 'note']),
-  name: z.string().trim().min(1).max(100).optional(),
-  base: z.string().trim().min(1).max(100).optional(),
+  name: profileNameSchema.optional(),
+  base: profileNameSchema.optional(),
   instruction: z.string().trim().min(1).max(2000).optional(),
   text: z.string().trim().min(1).max(2000).optional(),
   llm: z.enum(['local', 'cloud']).optional(),
@@ -169,8 +210,19 @@ export const newsOptsSchema = z.object({
   forIndex: z.coerce.number().int().min(0).optional(),
   llm: z.enum(['local', 'cloud']).optional(),
   blog: z.string().trim().min(1).max(100).optional(),
+  // Тема для ранжирования (полный конвейер: тема разведки scout → news).
+  // Пользовательский ввод → промпт: роут санитизирует clean() до передачи в core.
+  topic: z.string().trim().min(1).max(200).optional(),
 });
 export type NewsOptsInput = z.infer<typeof newsOptsSchema>;
+
+// POST /api/blog/news/from-item — пост по уже выбранной новости из топ-списка.
+export const newsFromItemSchema = z.object({
+  newsId: z.coerce.number().int().positive('newsId обязателен'),
+  llm: z.enum(['local', 'cloud']).optional(),
+  blog: z.string().trim().min(1).max(100).optional(),
+});
+export type NewsFromItemInput = z.infer<typeof newsFromItemSchema>;
 
 // PATCH /api/blog/posts/[id] — обновить контент поста.
 export const postUpdateSchema = z.object({
@@ -215,18 +267,81 @@ export const pipelineActionSchema = z
   });
 export type PipelineActionInput = z.infer<typeof pipelineActionSchema>;
 
+// X/Twitter handle: 1..15 символов, только латиница/цифры/подчёркивание, без '@'.
+// Нормализация (снятие '@', lowercase) — на границе route/core, не в схеме:
+// transform усложнил бы тип ScoutOptsInput для клиента.
+export const TWEET_HANDLE_RE = /^[A-Za-z0-9_]{1,15}$/;
+
 // POST /api/blog/scout (SSE) — opts для runSourceAgents. enableTelegram по умолчанию
-// выключен на уровне route (MTProto/TG_SESSION — credential-тяжёлый путь); Forum — вкл.
+// выключен на уровне route (MTProto/TG_SESSION — credential-тяжёлый путь); соцсети/форумы — вкл.
+// X/Twitter: live-таймлайн по блогерам (до 5 handle'ов), окно по умолчанию 3 дня.
 export const scoutOptsSchema = z.object({
   hours: z.coerce.number().int().min(1, 'hours: 1..168').max(168).optional(),
   topK: z.coerce.number().int().min(1, 'topK: 1..10').max(10).optional(),
   query: z.string().trim().max(500).optional(),
   enableTelegram: z.boolean().optional(),
   enableForum: z.boolean().optional(),
+  enableTwitter: z.boolean().optional(),
+  twitterHandles: z
+    .array(z.string().trim().regex(TWEET_HANDLE_RE, 'Handle: 1..15 символов, латиница/цифры/_, без @'))
+    .max(5, 'Блогеров X — не больше 5')
+    .optional(),
+  twitterRefresh: z.boolean().optional(),
+  twitterRanking: z.enum(['popularity', 'authorHype']).optional(),
+  twitterWindowDays: z.coerce.number().int().min(1).max(30).optional(),
   llm: z.enum(['local', 'cloud']).optional(),
   blog: z.string().trim().min(1).max(100).optional(),
 });
 export type ScoutOptsInput = z.infer<typeof scoutOptsSchema>;
+
+// --- Twitter-источник статистических постов (блогеры → ранжирование → пост Антонова) ---
+
+// POST /api/blog/tweets/ingest — ингест твита: по URL/ID (fxtwitter) или manual (author+text).
+export const tweetIngestSchema = z
+  .object({
+    url: z.string().trim().max(300, 'URL/ID — до 300 символов').optional(),
+    author: z.string().trim().max(15, 'handle — до 15 символов').optional(),
+    name: z.string().trim().max(120).optional(),
+    text: z.string().trim().max(4000, 'Текст — до 4000 символов').optional(),
+    date: z.string().trim().max(40).optional(),
+    likes: z.coerce.number().int().min(0).optional(),
+    retweets: z.coerce.number().int().min(0).optional(),
+    replies: z.coerce.number().int().min(0).optional(),
+    quotes: z.coerce.number().int().min(0).optional(),
+    views: z.coerce.number().int().min(0).optional(),
+    bookmarks: z.coerce.number().int().min(0).optional(),
+    blog: z.string().trim().min(1).max(100).optional(),
+  })
+  .refine((d) => Boolean(d.url) || Boolean(d.author && d.text), {
+    message: 'Нужен url/ID твита или author+text (manual)',
+  });
+export type TweetIngestInput = z.infer<typeof tweetIngestSchema>;
+
+// GET /api/blog/tweets — ранжирование твитов за окно (дни): popularity|discussion|recent.
+export const tweetListSchema = z.object({
+  author: z.string().trim().max(15).optional(),
+  window: z.coerce.number().min(0.01, 'window: >0 дней').max(3650).optional(),
+  sort: z.enum(['popularity', 'discussion', 'recent']).optional(),
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+  blog: z.string().trim().min(1).max(100).optional(),
+});
+export type TweetListInput = z.infer<typeof tweetListSchema>;
+
+// GET /api/blog/tweets/authors — активность авторов за окно (кол-во твитов).
+export const tweetAuthorsSchema = z.object({
+  window: z.coerce.number().min(0.01, 'window: >0 дней').max(3650).optional(),
+});
+export type TweetAuthorsInput = z.infer<typeof tweetAuthorsSchema>;
+
+// POST /api/blog/tweets/post — пост в стиле Антонова из сохранённого твита.
+export const tweetPostSchema = z.object({
+  tweet: z.string().trim().min(1, 'Укажите id или URL твита').max(300),
+  blog: z.string().trim().min(1).max(100).optional(),
+  llm: z.enum(['local', 'cloud']).optional(),
+  factCheck: z.boolean().optional(),
+  chart: z.string().trim().max(2000, 'Описание графика — до 2000 символов').optional(),
+});
+export type TweetPostInput = z.infer<typeof tweetPostSchema>;
 
 // --- P5: MCP admin + agent + summary + settings ---
 
@@ -297,6 +412,9 @@ export type RagIndexTgInput = z.infer<typeof ragIndexTgSchema>;
 export const tgPublishSchema = z.object({
   text: z.string().trim().min(1, 'Текст обязателен').max(4096, 'TG: до 4096 символов'),
   parseMode: z.enum(['HTML', 'none']).optional(),
+  // S5: slug блога — сервер сам резолвит blogs.tg_chat_id (chat_id из тела
+  // клиента — никогда: адресация отправки только из БД).
+  blog: z.string().trim().min(1).max(64).optional(),
 });
 export type TgPublishInput = z.infer<typeof tgPublishSchema>;
 
@@ -435,7 +553,17 @@ export const blogScheduleEntrySchema = z.object({
     .regex(/^(cloud|local):\S+$/, 'Модель: формат cloud:<id> или local:<id>')
     .nullable()
     .optional(),
+  // null = наследовать automation_rules.auto_publish; undefined = сохранить
+  // прежнее значение слота (старые Android/web-клиенты при полной замене).
   autoPublish: z.boolean().nullable().optional(),
+  // Мобильный explicit-режим: explicitNulls=false не умеет отправлять null,
+  // поэтому inherit/draft/publish передаётся строкой (undefined = preserve).
+  autoPublishMode: z.enum(['inherit', 'draft', 'publish']).optional(),
+  // Стабильный id угла; ''/null = auto, undefined = сохранить прежний.
+  angle: z
+    .union([z.enum(['human', 'short', 'reflection']), z.literal('')])
+    .nullable()
+    .optional(),
 });
 export const blogScheduleSchema = z.object({
   entries: z.array(blogScheduleEntrySchema).max(14, 'Расписание: не больше 14 слотов'),
@@ -446,6 +574,7 @@ export type BlogScheduleUpdateInput = z.infer<typeof blogScheduleSchema>;
 // POST /api/blogs/[slug]/schedule — создание задачи расписания (v2).
 // title обязателен; instructions/topic/timezone/model/variants/enabled/autoPublish
 // опциональны (дефолты защищает core). Модель — только формат, allowlist — сервер.
+// presetKey клиенту недоступен (server-managed, zod strip).
 export const blogScheduleTaskCreateSchema = z.object({
   title: z.string().trim().min(1, 'Название обязательно').max(50, 'Название: до 50 символов'),
   instructions: z.string().max(8000, 'Инструкции: до 8000 символов').optional(),
@@ -500,6 +629,37 @@ export type BlogScheduleTaskPatchInput = z.infer<typeof blogScheduleTaskPatchSch
 // (auth + UI-подтверждение; confirmToken оператор живёт внутри /api/operator).
 export const blogScheduleRunSchema = z.object({});
 export type BlogScheduleRunInput = z.infer<typeof blogScheduleRunSchema>;
+
+// POST /api/blogs/[slug]/one-off-posts — разовый праздничный пост на дату.
+// runDate — локальная дата YYYY-MM-DD в таймзоне; core отклоняет прошлое и дубль.
+export const blogOneOffCreateSchema = z.object({
+  runDate: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Дата: строго YYYY-MM-DD'),
+  timeLocal: z
+    .string()
+    .trim()
+    .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Время: строго HH:MM'),
+  timezone: z.string().trim().min(1).max(64).optional(),
+  topic: z.string().trim().min(3, 'Тема: минимум 3 символа').max(500, 'Тема: до 500 символов'),
+  comment: z.string().trim().max(1000, 'Комментарий: до 1000 символов').optional(),
+  variants: z.number().int().min(1).max(3).optional(),
+  autoPublish: z.boolean().optional(),
+  angle: z
+    .union([z.enum(['human', 'short', 'reflection']), z.literal('')])
+    .nullable()
+    .optional(),
+  enabled: z.boolean().optional(),
+});
+export type BlogOneOffCreateInput = z.infer<typeof blogOneOffCreateSchema>;
+
+// POST /api/blog/posts/[id]/publish — force только для осознанного повтора
+// после ambiguous/сетевого таймаута (владелец проверил канал).
+export const blogPostPublishSchema = z.object({
+  force: z.boolean().optional(),
+});
+export type BlogPostPublishInput = z.infer<typeof blogPostPublishSchema>;
 
 // --- Day 36: admin-auth ---
 
@@ -635,6 +795,39 @@ export function noteFileError(name: string, size: number): string | null {
   return null;
 }
 
+// --- number-draft (S4 «Инпуты»): строковый state числовых полей форм ---
+
+// Границы зеркалят zod-схемы выше (newsOptsSchema hours/top/forIndex,
+// scoutOptsSchema hours/topK/twitterWindowDays, ragQuerySchema/ragChatSendSchema k);
+// zod — авторитет, пин синхронности — test/unit/forms.spec.ts. forIndex без max
+// (≥0). Без server-only — импортируется клиентом.
+export const NUMBER_FIELD_LIMITS = {
+  hours: { min: 1, max: 168 },
+  top: { min: 1, max: 50 },
+  topK: { min: 1, max: 10 },
+  forIndex: { min: 0 },
+  k: { min: 1, max: 20 },
+  twitterWindowDays: { min: 1, max: 30 },
+} as const;
+
+/**
+ * null = значение ок ИЛИ пусто (пустое поле не уходит в body — дефолт сервера);
+ * иначе — человекочитаемая причина (единый источник текстов, канон noteFileError).
+ */
+export function intFieldError(
+  raw: string,
+  opts: { min: number; max?: number; label: string },
+): string | null {
+  if (raw.trim() === '') return null;
+  const n = Number(raw);
+  const range = opts.max !== undefined ? `${opts.min}–${opts.max}` : `от ${opts.min}`;
+  if (!Number.isFinite(n) || !Number.isInteger(n)) return `${opts.label}: ожидается целое число ${range}`;
+  if (n < opts.min || (opts.max !== undefined && n > opts.max)) {
+    return `${opts.label}: ожидается целое число ${range}`;
+  }
+  return null;
+}
+
 // --- Token estimate: POST /api/tokens/estimate ---
 
 // Грубая оценка токенов по UTF-8-байтам (bytes / 4) — без токенизатора.
@@ -747,7 +940,19 @@ export type InboundHookCreateInput = z.infer<typeof inboundHookCreateSchema>;
 export const inboundEventSchema = z.object({
   title: z.string().trim().min(1, 'title обязателен').max(200),
   body: z.string().trim().max(2000).optional(),
-  href: z.string().trim().max(500).optional(),
+  // B10: в href только внутренний путь или http(s); `javascript:`/`data:` — 400.
+  href: z
+    .string()
+    .trim()
+    .max(500)
+    .refine(
+      (v) =>
+        v === '' ||
+        (!v.includes('\\') &&
+          (/^https?:\/\//i.test(v) || (v.startsWith('/') && !v.startsWith('//')))),
+      'href должен быть внутренним путём или http(s)-ссылкой',
+    )
+    .optional(),
 });
 export type InboundEventInput = z.infer<typeof inboundEventSchema>;
 

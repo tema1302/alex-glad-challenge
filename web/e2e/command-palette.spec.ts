@@ -49,7 +49,7 @@ test.describe('Командная палитра — админ', () => {
     }).toPass({ timeout: 90_000 });
 
     await page.locator(INPUT).fill('дайджест');
-    await expect(page.getByRole('option', { name: /дайджест/ })).toBeVisible();
+    await expect(page.getByRole('option', { name: /дайджест/i })).toBeVisible();
     await page.keyboard.press('Enter');
 
     await expect(page).toHaveURL(/\/blog\/digest$/);

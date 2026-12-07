@@ -7,6 +7,7 @@
 package ru.memo7.artel.ui.screens.blog
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -17,16 +18,21 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -50,10 +56,17 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -63,14 +76,19 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import ru.memo7.artel.core.UiState
 import ru.memo7.artel.data.api.BlogCreateRequest
 import ru.memo7.artel.data.api.BlogDto
+import ru.memo7.artel.data.api.BlogOneOffCreateRequest
+import ru.memo7.artel.data.api.BlogOneOffDto
+import ru.memo7.artel.data.api.BlogOneOffResponse
 import ru.memo7.artel.data.api.BlogPipelineDto
 import ru.memo7.artel.data.api.BlogScheduleEntryDto
 import ru.memo7.artel.data.api.BlogScheduleResponse
 import ru.memo7.artel.data.api.DigestResponse
 import ru.memo7.artel.data.api.GeneratePostsResponse
+import ru.memo7.artel.data.api.NewsPostDto
 import ru.memo7.artel.data.api.PostListItemDto
 import ru.memo7.artel.data.api.PostTgDto
 import ru.memo7.artel.data.api.PublishedOutcomeDto
+import ru.memo7.artel.data.api.ScoutAgentDto
 import ru.memo7.artel.data.api.StyleSampleDto
 import ru.memo7.artel.data.api.blogGeneralPatchJson
 import ru.memo7.artel.di.AppContainer
@@ -79,6 +97,7 @@ import ru.memo7.artel.ui.components.PillBadge
 import ru.memo7.artel.ui.components.StateContainer
 import ru.memo7.artel.ui.screens.projects.formatRuDate
 import ru.memo7.artel.ui.theme.ArtelShapes
+import java.time.LocalDate
 
 /* ---------- Лимиты полей (зеркало zod-схем сервера) ---------- */
 
@@ -93,8 +112,12 @@ private const val MAX_SOURCES_COUNT = 20
 private const val MAX_SCHEDULE_ENTRIES = 14
 private const val MAX_TRANSITION_DETAIL_LENGTH = 500
 private const val DEFAULT_POSTS_LIMIT = 20
+private const val MAX_TWITTER_HANDLES = 5
+private const val MAX_TWITTER_HANDLES_INPUT = 160
 
 private val TIME_LOCAL_REGEX = Regex("""^([01]\d|2[0-3]):[0-5]\d$""")
+private val LOCAL_DATE_REGEX = Regex("""^\d{4}-\d{2}-\d{2}$""")
+private val TWITTER_HANDLE_REGEX = Regex("""^[A-Za-z0-9_]{1,15}$""")
 private val DAY_NAMES = listOf("Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб")
 
 /** Разделы меню блога — входы из хаба. */
@@ -340,11 +363,11 @@ private fun BlogCreateDialog(
     onClose: () -> Unit,
     onCreate: (BlogCreateRequest) -> Unit,
 ) {
-    var name by remember { mutableStateOf("") }
-    var slug by remember { mutableStateOf("") }
+    var name by rememberSaveable { mutableStateOf("") }
+    var slug by rememberSaveable { mutableStateOf("") }
     var slugTouched by remember { mutableStateOf(false) }
-    var profile by remember { mutableStateOf("") }
-    var tgChatId by remember { mutableStateOf("") }
+    var profile by rememberSaveable { mutableStateOf("") }
+    var tgChatId by rememberSaveable { mutableStateOf("") }
     var stylePreset by remember { mutableStateOf("default") }
     var localError by remember { mutableStateOf<String?>(null) }
 
@@ -505,6 +528,7 @@ private fun BlogMenuScreen(container: AppContainer, blog: BlogDto, onBack: () ->
 private fun BlogPostsScreen(container: AppContainer, blog: BlogDto, onBack: () -> Unit) {
     val vm = blogViewModel(container, "posts", blog.slug)
     val posts by vm.posts.collectAsStateWithLifecycle()
+    val postsHasMore by vm.postsHasMore.collectAsStateWithLifecycle()
     var openPostId by remember { mutableStateOf<Long?>(null) }
 
     LaunchedEffect(Unit) { vm.loadPosts(DEFAULT_POSTS_LIMIT) }
@@ -533,6 +557,17 @@ private fun BlogPostsScreen(container: AppContainer, blog: BlogDto, onBack: () -
             ) {
                 items(list, key = { it.id }) { post ->
                     PostRowCard(post, onClick = { openPostId = post.id })
+                }
+                if (postsHasMore) {
+                    item {
+                        Button(
+                            onClick = { vm.showMorePosts() },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = ArtelShapes.pill,
+                        ) {
+                            Text("Показать ещё")
+                        }
+                    }
                 }
             }
         }
@@ -581,8 +616,9 @@ private fun BlogPostDetailScreen(container: AppContainer, postId: Long, onBack: 
     val delete by vm.deletePost.collectAsStateWithLifecycle()
     val publish by vm.publishPost.collectAsStateWithLifecycle()
     var editing by remember { mutableStateOf(false) }
-    var editContent by remember { mutableStateOf("") }
+    var editContent by rememberSaveable { mutableStateOf("") }
     var confirmPublish by remember { mutableStateOf(false) }
+    var confirmForcePublish by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { vm.loadPost(postId) }
@@ -675,6 +711,14 @@ private fun BlogPostDetailScreen(container: AppContainer, postId: Long, onBack: 
                         }
                         OpStateText(save)
                         OpStateText(publish)
+                        if (publish is OpState.Failed) {
+                            TextButton(
+                                onClick = { confirmForcePublish = true },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Опубликовать заново (проверил канал)")
+                            }
+                        }
                         OpStateText(delete)
                     }
                 }
@@ -714,7 +758,10 @@ private fun BlogPostDetailScreen(container: AppContainer, postId: Long, onBack: 
             onDismissRequest = { confirmPublish = false },
             title = { Text("Опубликовать пост?") },
             text = {
-                Text("Пост будет отправлен в Telegram-канал блога. Каждый вызов переотправляет пост — повторная публикация создаст ещё одно сообщение.")
+                Text(
+                    "Пост будет отправлен в Telegram-канал блога. Повтор того же текста " +
+                        "не создаст второе сообщение; изменённый текст — новая публикация.",
+                )
             },
             confirmButton = {
                 TextButton(
@@ -726,6 +773,30 @@ private fun BlogPostDetailScreen(container: AppContainer, postId: Long, onBack: 
             },
             dismissButton = {
                 TextButton(onClick = { confirmPublish = false }) { Text("Отмена") }
+            },
+        )
+    }
+    if (confirmForcePublish) {
+        AlertDialog(
+            onDismissRequest = { confirmForcePublish = false },
+            title = { Text("Опубликовать заново?") },
+            text = {
+                Text(
+                    "Повтор нужен только если вы проверили канал и сообщения там нет " +
+                        "(таймаут/неизвестный ответ Telegram). Если сообщение уже доставлено, " +
+                        "в канале появится дубль.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmForcePublish = false
+                        vm.publishPost(postId, force = true)
+                    },
+                ) { Text("Опубликовать ещё раз") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmForcePublish = false }) { Text("Отмена") }
             },
         )
     }
@@ -755,8 +826,8 @@ private fun BlogPostDetailScreen(container: AppContainer, postId: Long, onBack: 
 private fun BlogGenerateScreen(container: AppContainer, blog: BlogDto, onBack: () -> Unit) {
     val vm = blogViewModel(container, "generate", blog.slug)
     val generate by vm.generate.collectAsStateWithLifecycle()
-    var topic by remember { mutableStateOf("") }
-    var comment by remember { mutableStateOf("") }
+    var topic by rememberSaveable { mutableStateOf("") }
+    var comment by rememberSaveable { mutableStateOf("") }
     var variants by remember { mutableStateOf(1) }
     var publishNow by remember { mutableStateOf(false) }
     var confirmGenerate by remember { mutableStateOf(false) }
@@ -865,6 +936,8 @@ private fun BlogGenerateScreen(container: AppContainer, blog: BlogDto, onBack: (
 
 @Composable
 private fun GenerateResultCard(response: GeneratePostsResponse, modifier: Modifier = Modifier) {
+    val clipboard = LocalClipboardManager.current
+    var copiedVariant by remember { mutableStateOf<Int?>(null) }
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         response.published?.let { published ->
             BentoCard(modifier = Modifier.fillMaxWidth()) {
@@ -883,6 +956,23 @@ private fun GenerateResultCard(response: GeneratePostsResponse, modifier: Modifi
                         post.angle?.let { angle ->
                             Spacer(Modifier.width(8.dp))
                             PillBadge(angle, MaterialTheme.colorScheme.secondary)
+                        }
+                        Spacer(Modifier.weight(1f))
+                        val isCopied = copiedVariant == post.variant
+                        IconButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(post.content))
+                                copiedVariant = post.variant
+                            },
+                        ) {
+                            Icon(
+                                if (isCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                contentDescription = if (isCopied) {
+                                    "Вариант ${post.variant} скопирован"
+                                } else {
+                                    "Скопировать вариант ${post.variant}"
+                                },
+                            )
                         }
                     }
                     Spacer(Modifier.height(6.dp))
@@ -919,10 +1009,19 @@ private fun PublishedOutcomeText(published: PublishedOutcomeDto, modifier: Modif
 private fun BlogNewsScreen(container: AppContainer, blog: BlogDto, onBack: () -> Unit) {
     val vm = blogViewModel(container, "news", blog.slug)
     val news by vm.news.collectAsStateWithLifecycle()
+    val createNewsPost by vm.createNewsPost.collectAsStateWithLifecycle()
+    val creatingNewsId by vm.creatingNewsId.collectAsStateWithLifecycle()
     var hours by remember { mutableStateOf("24") }
     var top by remember { mutableStateOf("10") }
-    var forIndex by remember { mutableStateOf("") }
+    var forIndex by rememberSaveable { mutableStateOf("") }
     var llm by remember { mutableStateOf("cloud") }
+    var openPostId by remember { mutableStateOf<Long?>(null) }
+
+    val postId = openPostId
+    if (postId != null) {
+        BlogPostDetailScreen(container, postId, onBack = { openPostId = null })
+        return
+    }
 
     Column(Modifier.fillMaxSize()) {
         BlogHeader("Новости", blog.name, onBack)
@@ -1000,7 +1099,15 @@ private fun BlogNewsScreen(container: AppContainer, blog: BlogDto, onBack: () ->
                         Text(state.stage, style = MaterialTheme.typography.labelMedium)
                     }
                 }
-                is StreamState.Done -> item(key = "result") { NewsResultCard(state.result) }
+                is StreamState.Done -> item(key = "result") {
+                    NewsResultCard(
+                        result = state.result,
+                        createState = createNewsPost,
+                        creatingNewsId = creatingNewsId,
+                        onCreatePost = { newsId -> vm.createPostFromNews(newsId, llm) },
+                        onOpenPost = { openPostId = it },
+                    )
+                }
                 is StreamState.Failed -> item(key = "error") {
                     Text(
                         state.message,
@@ -1015,7 +1122,14 @@ private fun BlogNewsScreen(container: AppContainer, blog: BlogDto, onBack: () ->
 }
 
 @Composable
-private fun NewsResultCard(result: NewsResult, modifier: Modifier = Modifier) {
+private fun NewsResultCard(
+    result: NewsResult,
+    createState: ActionState<NewsPostDto>,
+    creatingNewsId: Long?,
+    onCreatePost: (Long) -> Unit,
+    onOpenPost: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         result.notice?.let { notice ->
             BentoCard(modifier = Modifier.fillMaxWidth()) {
@@ -1042,6 +1156,43 @@ private fun NewsResultCard(result: NewsResult, modifier: Modifier = Modifier) {
                     Text("Пост сохранён (№${post.id})", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(6.dp))
                     Text(post.content, style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = { onOpenPost(post.id) },
+                        shape = ArtelShapes.pill,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Открыть и править")
+                    }
+                }
+            }
+        }
+        if (createState is ActionState.Failed) {
+            Text(
+                createState.message,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        if (createState is ActionState.Done) {
+            val created = createState.result
+            BentoCard(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(18.dp)) {
+                    Text("Пост по новости создан (№${created.id})", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(6.dp))
+                    Text(created.content, style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = { onOpenPost(created.id) },
+                        shape = ArtelShapes.pill,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Открыть и править")
+                    }
                 }
             }
         }
@@ -1049,8 +1200,21 @@ private fun NewsResultCard(result: NewsResult, modifier: Modifier = Modifier) {
             BentoCard(modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Топ новостей", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Нажмите на новость — создам отдельный пост по ней.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    val busy = createState is ActionState.Busy
                     result.topNews.forEach { item ->
-                        Column {
+                        val newsId = item.id
+                        val enabled = newsId != null && !busy
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = enabled) { newsId?.let(onCreatePost) }
+                                .padding(vertical = 4.dp),
+                        ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     item.title,
@@ -1066,6 +1230,17 @@ private fun NewsResultCard(result: NewsResult, modifier: Modifier = Modifier) {
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
+                            if (newsId != null) {
+                                Text(
+                                    if (creatingNewsId == newsId) "Пишу пост…" else "создать пост →",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (enabled) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -1076,16 +1251,55 @@ private fun NewsResultCard(result: NewsResult, modifier: Modifier = Modifier) {
 
 /* ---------- Scout (SSE) ---------- */
 
+/** "a, @b a" → ["a","b"]: сервер ждёт handles без @; дедуп без учёта регистра,
+ *  сохраняем первое написание (в X handle регистронезависим). */
+private fun parseTwitterHandles(raw: String): List<String> {
+    val seen = mutableSetOf<String>()
+    return raw.split(',', ' ', '\n', '\t')
+        .map { it.trim().removePrefix("@").trim() }
+        .filter { it.isNotEmpty() }
+        .filter { seen.add(it.lowercase()) }
+}
+
+/** null — handles валидны; иначе текст inline-ошибки под полем. */
+private fun twitterHandlesError(handles: List<String>): String? = when {
+    handles.isEmpty() -> "Добавьте хотя бы одного блогера"
+    handles.size > MAX_TWITTER_HANDLES -> "Блогеров X — не больше $MAX_TWITTER_HANDLES"
+    else -> handles.firstOrNull { !TWITTER_HANDLE_REGEX.matches(it) }?.let {
+        "«$it»: 1–15 символов, латиница, цифры и _, без @"
+    }
+}
+
+/** raw-имя агента сервера → человекочитаемое. */
+private fun scoutAgentLabel(agent: String): String = when (agent) {
+    "rss" -> "RSS"
+    "forum" -> "Форумы"
+    "telegram" -> "Telegram"
+    "twitter" -> "X (Twitter)"
+    else -> agent
+}
+
+/** Ссылки scout (RSS/LLM/соцсети) — только абсолютные http(s); иначе кнопку не показываем. */
+private fun String?.asHttpUrlOrNull(): String? =
+    this?.trim()?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+
 @Composable
 private fun BlogScoutScreen(container: AppContainer, blog: BlogDto, onBack: () -> Unit) {
     val vm = blogViewModel(container, "scout", blog.slug)
     val scout by vm.scout.collectAsStateWithLifecycle()
     var hours by remember { mutableStateOf("24") }
     var topK by remember { mutableStateOf("5") }
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     var enableTelegram by remember { mutableStateOf(false) }
     var enableForum by remember { mutableStateOf(true) }
+    var enableTwitter by remember { mutableStateOf(false) }
+    var twitterHandles by rememberSaveable { mutableStateOf("") }
+    var twitterRefresh by remember { mutableStateOf(true) }
+    var agentsDialog by remember { mutableStateOf<List<ScoutAgentDto>?>(null) }
     var llm by remember { mutableStateOf("cloud") }
+
+    val twitterHandleList = remember(twitterHandles) { parseTwitterHandles(twitterHandles) }
+    val twitterError = if (enableTwitter) twitterHandlesError(twitterHandleList) else null
 
     Column(Modifier.fillMaxSize()) {
         BlogHeader("Scout", blog.name, onBack)
@@ -1140,6 +1354,44 @@ private fun BlogScoutScreen(container: AppContainer, blog: BlogDto, onBack: () -
                             )
                             Switch(checked = enableForum, onCheckedChange = { enableForum = it })
                         }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "X (Twitter) — просмотры за 3 дня vs среднее блогера",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Switch(checked = enableTwitter, onCheckedChange = { enableTwitter = it })
+                        }
+                        if (enableTwitter) {
+                            OutlinedTextField(
+                                value = twitterHandles,
+                                onValueChange = { twitterHandles = it.take(MAX_TWITTER_HANDLES_INPUT) },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text("Блогеры X через запятую") },
+                                singleLine = true,
+                                isError = twitterError != null,
+                                supportingText = {
+                                    Text(
+                                        twitterError
+                                            ?: "Без @, до $MAX_TWITTER_HANDLES. Например: markrstats, FabrizioRomano",
+                                    )
+                                },
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Ascii,
+                                    imeAction = ImeAction.Done,
+                                    capitalization = KeyboardCapitalization.None,
+                                    autoCorrectEnabled = false,
+                                ),
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "Обновить из X перед прогоном",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Switch(checked = twitterRefresh, onCheckedChange = { twitterRefresh = it })
+                            }
+                        }
                         Spacer(Modifier.height(8.dp))
                         FieldLabel("Модель")
                         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -1154,6 +1406,7 @@ private fun BlogScoutScreen(container: AppContainer, blog: BlogDto, onBack: () -
                         Spacer(Modifier.height(10.dp))
                         Button(
                             onClick = {
+                                agentsDialog = null
                                 vm.runScout(
                                     hours = hours.toIntOrNull(),
                                     topK = topK.toIntOrNull(),
@@ -1161,9 +1414,12 @@ private fun BlogScoutScreen(container: AppContainer, blog: BlogDto, onBack: () -
                                     enableTelegram = enableTelegram,
                                     enableForum = enableForum,
                                     llm = llm,
+                                    enableTwitter = enableTwitter,
+                                    twitterHandles = if (enableTwitter) twitterHandleList else emptyList(),
+                                    twitterRefresh = twitterRefresh,
                                 )
                             },
-                            enabled = scout !is StreamState.Running,
+                            enabled = scout !is StreamState.Running && twitterError == null,
                             shape = ArtelShapes.pill,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -1182,7 +1438,12 @@ private fun BlogScoutScreen(container: AppContainer, blog: BlogDto, onBack: () -
                         Text(state.stage, style = MaterialTheme.typography.labelMedium)
                     }
                 }
-                is StreamState.Done -> item(key = "result") { ScoutResultCard(state.result) }
+                is StreamState.Done -> item(key = "result") {
+                    ScoutResultCard(
+                        result = state.result,
+                        onOpenAgents = { agentsDialog = state.result.agents },
+                    )
+                }
                 is StreamState.Failed -> item(key = "error") {
                     Text(
                         state.message,
@@ -1194,10 +1455,18 @@ private fun BlogScoutScreen(container: AppContainer, blog: BlogDto, onBack: () -
             }
         }
     }
+
+    agentsDialog?.let { agents ->
+        ScoutAgentsDialog(agents = agents, onDismiss = { agentsDialog = null })
+    }
 }
 
 @Composable
-private fun ScoutResultCard(result: ScoutResult, modifier: Modifier = Modifier) {
+private fun ScoutResultCard(
+    result: ScoutResult,
+    onOpenAgents: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val uriHandler = LocalUriHandler.current
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (result.ranked.isNotEmpty()) {
@@ -1226,7 +1495,7 @@ private fun ScoutResultCard(result: ScoutResult, modifier: Modifier = Modifier) 
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            item.url?.let { url ->
+                            item.url.asHttpUrlOrNull()?.let { url ->
                                 TextButton(onClick = { uriHandler.openUri(url) }) { Text("Открыть источник") }
                             }
                         }
@@ -1235,13 +1504,29 @@ private fun ScoutResultCard(result: ScoutResult, modifier: Modifier = Modifier) 
             }
         }
         if (result.agents.isNotEmpty()) {
-            BentoCard(modifier = Modifier.fillMaxWidth()) {
+            BentoCard(onClick = onOpenAgents, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Агенты-источники", style = MaterialTheme.typography.titleMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Агенты-источники",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            Icons.Rounded.ChevronRight,
+                            contentDescription = "Подробнее",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        "подробнее — темы и ошибки по каждому агенту",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     result.agents.forEach { agent ->
                         Text(
-                            agent.error?.let { "${agent.agent}: ошибка — $it" }
-                                ?: "${agent.agent}: тем найдено — ${agent.count}",
+                            agent.error?.let { "${scoutAgentLabel(agent.agent)}: ошибка — $it" }
+                                ?: "${scoutAgentLabel(agent.agent)}: кандидатов — ${agent.count}",
                             style = MaterialTheme.typography.bodyMedium,
                             color = if (agent.error != null) {
                                 MaterialTheme.colorScheme.error
@@ -1254,6 +1539,75 @@ private fun ScoutResultCard(result: ScoutResult, modifier: Modifier = Modifier) 
             }
         }
     }
+}
+
+/** Полноразмерный список тем по агентам: AlertDialog + вертикальный скролл. */
+@Composable
+private fun ScoutAgentsDialog(agents: List<ScoutAgentDto>, onDismiss: () -> Unit) {
+    val uriHandler = LocalUriHandler.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Агенты-источники") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                agents.forEach { agent ->
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                scoutAgentLabel(agent.agent),
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            PillBadge("кандидатов — ${agent.count}", MaterialTheme.colorScheme.tertiary)
+                        }
+                        agent.error?.let { error ->
+                            Text(
+                                "Ошибка: $error",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        if (agent.topics.isEmpty()) {
+                            Text(
+                                "темы не переданы",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            agent.topics.forEach { topic ->
+                                Column {
+                                    Text(topic.title, style = MaterialTheme.typography.bodyMedium)
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (topic.source.isNotBlank()) {
+                                            PillBadge(topic.source, MaterialTheme.colorScheme.secondary)
+                                        }
+                                        topic.url.asHttpUrlOrNull()?.let { url ->
+                                            TextButton(onClick = { uriHandler.openUri(url) }) { Text("Открыть") }
+                                        }
+                                    }
+                                }
+                            }
+                            if (agent.topics.size < agent.count) {
+                                Text(
+                                    "показаны первые ${agent.topics.size} из ${agent.count}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Закрыть") }
+        },
+    )
 }
 
 /* ---------- Дайджест ---------- */
@@ -1354,7 +1708,7 @@ private fun BlogStyleScreen(container: AppContainer, blog: BlogDto, onBack: () -
     val vm = blogViewModel(container, "style", blog.slug)
     val samples by vm.styleSamples.collectAsStateWithLifecycle()
     val addState by vm.addStyle.collectAsStateWithLifecycle()
-    var text by remember { mutableStateOf("") }
+    var text by rememberSaveable { mutableStateOf("") }
 
     LaunchedEffect(Unit) { vm.loadStyle() }
 
@@ -1451,7 +1805,7 @@ private fun BlogPipelineScreen(container: AppContainer, onBack: () -> Unit) {
     val vm = blogViewModel(container, "pipeline", null)
     val pipeline by vm.pipeline.collectAsStateWithLifecycle()
     val op by vm.pipelineOp.collectAsStateWithLifecycle()
-    var detail by remember { mutableStateOf("") }
+    var detail by rememberSaveable { mutableStateOf("") }
 
     LaunchedEffect(Unit) { vm.loadPipeline() }
 
@@ -1534,32 +1888,63 @@ private fun PipelineStateCard(data: BlogPipelineDto, modifier: Modifier = Modifi
 /* ---------- Расписание ---------- */
 
 @Composable
+private fun runToneColor(tone: RunTone): Color = when (tone) {
+    RunTone.OK -> MaterialTheme.colorScheme.primary
+    RunTone.ERR -> MaterialTheme.colorScheme.error
+    RunTone.WARN -> MaterialTheme.colorScheme.tertiary
+    RunTone.DIM -> MaterialTheme.colorScheme.onSurfaceVariant
+}
+
+@Composable
 private fun BlogScheduleScreen(container: AppContainer, blog: BlogDto, onBack: () -> Unit) {
     val vm = blogViewModel(container, "schedule", blog.slug)
     val schedule by vm.schedule.collectAsStateWithLifecycle()
     val putState by vm.putSchedule.collectAsStateWithLifecycle()
+    val oneOffs by vm.oneOffs.collectAsStateWithLifecycle()
+    val oneOffOp by vm.oneOffOp.collectAsStateWithLifecycle()
 
-    LaunchedEffect(Unit) { vm.loadSchedule() }
+    LaunchedEffect(Unit) {
+        vm.loadSchedule()
+        vm.loadOneOffs()
+    }
 
     Column(Modifier.fillMaxSize()) {
         BlogHeader("Расписание", blog.name, onBack)
         StateContainer(
             state = schedule,
-            onRetry = vm::loadSchedule,
+            onRetry = {
+                vm.loadSchedule()
+                vm.loadOneOffs()
+            },
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
         ) { data ->
-            ScheduleContent(data, putState, onSave = vm::putSchedule)
+            ScheduleContent(
+                data = data,
+                putState = putState,
+                oneOffs = oneOffs,
+                oneOffOp = oneOffOp,
+                onSave = vm::putSchedule,
+                onCreateOneOff = vm::createOneOff,
+                onDeleteOneOff = vm::deleteOneOff,
+                onReloadOneOffs = vm::loadOneOffs,
+            )
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ScheduleContent(
     data: BlogScheduleResponse,
     putState: OpState,
+    oneOffs: UiState<BlogOneOffResponse>,
+    oneOffOp: OpState,
     onSave: (List<BlogScheduleEntryDto>) -> Unit,
+    onCreateOneOff: (BlogOneOffCreateRequest) -> Unit,
+    onDeleteOneOff: (Long) -> Unit,
+    onReloadOneOffs: () -> Unit,
 ) {
     var entries by remember(data) {
         mutableStateOf(
@@ -1570,6 +1955,14 @@ private fun ScheduleContent(
                     timezone = it.timezone,
                     topic = it.topic,
                     variants = it.variants,
+                    autoPublishMode = when (it.autoPublish) {
+                        null -> "inherit"
+                        false -> "draft"
+                        true -> "publish"
+                    },
+                    // "" = явный auto: explicitNulls=false не отправит null,
+                    // иначе сервер сохранил бы прежний угол.
+                    angle = it.angle ?: "",
                     enabled = it.enabled,
                 )
             },
@@ -1577,9 +1970,34 @@ private fun ScheduleContent(
     }
     var error by remember { mutableStateOf<String?>(null) }
 
+    var oneOffDate by remember { mutableStateOf(LocalDate.now().toString()) }
+    var oneOffTime by remember { mutableStateOf("09:00") }
+    var oneOffTz by remember { mutableStateOf("Europe/Moscow") }
+    var oneOffTopic by rememberSaveable { mutableStateOf("") }
+    var oneOffComment by rememberSaveable { mutableStateOf("") }
+    var oneOffVariants by remember { mutableStateOf(1) }
+    var oneOffPublish by remember { mutableStateOf(true) }
+    var oneOffAngle by remember { mutableStateOf<String?>(null) }
+    var oneOffError by remember { mutableStateOf<String?>(null) }
+    var oneOffDeleteTarget by remember { mutableStateOf<BlogOneOffDto?>(null) }
+
+    LaunchedEffect(oneOffOp) {
+        if (oneOffOp is OpState.Done) {
+            oneOffTopic = ""
+            oneOffComment = ""
+            oneOffError = null
+        }
+    }
+
     fun updateEntry(index: Int, transform: (BlogScheduleEntryDto) -> BlogScheduleEntryDto) {
         entries = entries.mapIndexed { i, entry -> if (i == index) transform(entry) else entry }
     }
+
+    val publishOptions: List<Pair<String, String>> = listOf(
+        "как у блога" to "inherit",
+        "только черновик" to "draft",
+        "публиковать" to "publish",
+    )
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1654,6 +2072,29 @@ private fun ScheduleContent(
                             }
                         }
                     }
+                    FieldLabel("Угол публикации (первый вариант)")
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        BLOG_ANGLE_OPTIONS.forEach { option ->
+                            FilterChip(
+                                selected = (entry.angle ?: "") == (option.id ?: ""),
+                                onClick = { updateEntry(index) { it.copy(angle = option.id ?: "") } },
+                                label = { Text(option.label) },
+                            )
+                        }
+                    }
+                    FieldLabel("Публикация")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        publishOptions.forEach { (label, value) ->
+                            FilterChip(
+                                selected = entry.autoPublishMode == value,
+                                onClick = { updateEntry(index) { it.copy(autoPublishMode = value) } },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             "Слот включён",
@@ -1679,6 +2120,8 @@ private fun ScheduleContent(
                                 timezone = null,
                                 topic = null,
                                 variants = 1,
+                                autoPublishMode = "inherit",
+                                angle = "",
                                 enabled = true,
                             )
                         },
@@ -1692,7 +2135,8 @@ private fun ScheduleContent(
                 ActionButton(
                     label = "Сохранить расписание",
                     busy = putState is OpState.Busy,
-                    enabled = entries.isNotEmpty(),
+                    // Пустое расписание — валидное «выключить всё»; сервер удалит слоты.
+                    enabled = true,
                     onClick = {
                         val badTime = entries.firstOrNull { !TIME_LOCAL_REGEX.matches(it.timeLocal) }
                         if (badTime != null) {
@@ -1710,27 +2154,228 @@ private fun ScheduleContent(
                 OpStateText(putState)
             }
         }
+        item(key = "oneoff-title") { FieldLabel("Разовые посты (праздники)") }
+        item(key = "oneoff-form") {
+            BentoCard(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = oneOffDate,
+                            onValueChange = { oneOffDate = it.take(10) },
+                            modifier = Modifier.weight(1f),
+                            label = { Text("Дата (ГГГГ-ММ-ДД)") },
+                            singleLine = true,
+                        )
+                        OutlinedTextField(
+                            value = oneOffTime,
+                            onValueChange = { oneOffTime = it.take(5) },
+                            modifier = Modifier.weight(1f),
+                            label = { Text("Время (ЧЧ:ММ)") },
+                            singleLine = true,
+                        )
+                    }
+                    OutlinedTextField(
+                        value = oneOffTz,
+                        onValueChange = { oneOffTz = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Часовой пояс") },
+                        singleLine = true,
+                    )
+                    OutlinedTextField(
+                        value = oneOffTopic,
+                        onValueChange = { oneOffTopic = it.take(MAX_TOPIC_LENGTH) },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Тема / фокус") },
+                        singleLine = true,
+                    )
+                    OutlinedTextField(
+                        value = oneOffComment,
+                        onValueChange = { oneOffComment = it.take(MAX_COMMENT_LENGTH) },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Комментарий (необязательно)") },
+                        minLines = 2,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Вариантов поста",
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        SingleChoiceSegmentedButtonRow {
+                            listOf(1, 2, 3).forEachIndexed { optionIndex, value ->
+                                SegmentedButton(
+                                    selected = oneOffVariants == value,
+                                    onClick = { oneOffVariants = value },
+                                    shape = SegmentedButtonDefaults.itemShape(index = optionIndex, count = 3),
+                                ) { Text("$value") }
+                            }
+                        }
+                    }
+                    FieldLabel("Угол публикации")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        BLOG_ANGLE_OPTIONS.forEach { option ->
+                            FilterChip(
+                                selected = oneOffAngle == option.id,
+                                onClick = { oneOffAngle = option.id },
+                                label = { Text(option.label) },
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Опубликовать автоматически",
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Switch(
+                            checked = oneOffPublish,
+                            onCheckedChange = { oneOffPublish = it },
+                        )
+                    }
+                    oneOffError?.let {
+                        Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
+                    }
+                    ActionButton(
+                        label = "Запланировать пост",
+                        busy = oneOffOp is OpState.Busy,
+                        onClick = {
+                            when {
+                                !LOCAL_DATE_REGEX.matches(oneOffDate) -> {
+                                    oneOffError = "Дата должна быть в формате ГГГГ-ММ-ДД"
+                                }
+                                !TIME_LOCAL_REGEX.matches(oneOffTime) -> {
+                                    oneOffError = "Время должно быть в формате ЧЧ:ММ"
+                                }
+                                oneOffTopic.trim().length < MIN_TOPIC_LENGTH -> {
+                                    oneOffError = "Тема: минимум $MIN_TOPIC_LENGTH символа"
+                                }
+                                oneOffTz.isBlank() -> {
+                                    oneOffError = "Укажите часовой пояс, например Europe/Moscow"
+                                }
+                                else -> {
+                                    oneOffError = null
+                                    onCreateOneOff(
+                                        BlogOneOffCreateRequest(
+                                            runDate = oneOffDate,
+                                            timeLocal = oneOffTime,
+                                            timezone = oneOffTz.trim(),
+                                            topic = oneOffTopic.trim(),
+                                            comment = oneOffComment.trim().ifBlank { null },
+                                            variants = oneOffVariants,
+                                            autoPublish = oneOffPublish,
+                                            angle = oneOffAngle,
+                                        ),
+                                    )
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OpStateText(oneOffOp)
+                }
+            }
+        }
+        when (val state = oneOffs) {
+            is UiState.Loading -> item(key = "oneoff-loading") {
+                Text(
+                    "Загружаю разовые посты…",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            is UiState.Error -> item(key = "oneoff-error") {
+                Column {
+                    Text(state.message, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = onReloadOneOffs) { Text("Повторить") }
+                }
+            }
+            is UiState.Success -> {
+                if (state.data.oneOffs.isEmpty()) {
+                    item(key = "oneoff-empty") {
+                        Text(
+                            "Разовых постов нет. Праздник появится здесь после планирования.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    items(state.data.oneOffs, key = { "oneoff-${it.id}" }) { item ->
+                        val last = state.data.runs.firstOrNull { it.oneOffId == item.id }
+                        val meta = last?.let { runStatusMeta(it.status) }
+                        val canDelete = last?.status != "success" && last?.status != "running"
+                        BentoCard(modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        "${item.runDate} ${item.timeLocal} · ${item.timezone}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (meta != null) {
+                                        PillBadge(meta.label, runToneColor(meta.tone))
+                                    } else {
+                                        PillBadge("ещё не запускался", MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                                Text(item.topic, style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    listOfNotNull(
+                                        if (item.autoPublish) "публикация вкл" else "только черновик",
+                                        "вариантов ${item.variants}",
+                                        "угол: ${angleLabel(item.angle)}",
+                                        last?.message,
+                                    ).joinToString(" · "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (!canDelete) {
+                                        Text(
+                                            "После запуска удалить нельзя",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    } else {
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                    TextButton(
+                                        onClick = { oneOffDeleteTarget = item },
+                                        enabled = canDelete,
+                                    ) {
+                                        Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Удалить")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if (data.runs.isNotEmpty()) {
             item(key = "runs-title") { FieldLabel("Последние запуски") }
             items(data.runs, key = { "run-${it.id}" }) { run ->
+                val meta = runStatusMeta(run.status)
+                val slot = data.schedules.firstOrNull { it.id == run.scheduleId }
                 BentoCard(modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(18.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                "Слот №${run.scheduleId}",
+                                slot?.let { scheduleSlotLabel(it.dayOfWeek, it.timeLocal) }
+                                    ?: "Слот №${run.scheduleId}",
                                 style = MaterialTheme.typography.labelMedium,
                                 modifier = Modifier.weight(1f),
                             )
-                            PillBadge(
-                                run.status,
-                                if (run.status == "ok") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                            )
+                            PillBadge(meta.label, runToneColor(meta.tone))
                         }
                         run.message?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                         Text(
                             listOfNotNull(
                                 run.startedAt?.let { "Старт: ${formatRuDate(it)}" },
                                 run.finishedAt?.let { "Финиш: ${formatRuDate(it)}" },
+                                run.attempts.takeIf { it > 0 }?.let { "попыток: $it" },
                             ).joinToString(" · "),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1739,6 +2384,30 @@ private fun ScheduleContent(
                 }
             }
         }
+    }
+
+    oneOffDeleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { oneOffDeleteTarget = null },
+            title = { Text("Удалить разовый пост?") },
+            text = {
+                Text(
+                    "«${target.topic}» на ${target.runDate} ${target.timeLocal}. " +
+                        "История попыток удалится, созданный пост останется.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteOneOff(target.id)
+                        oneOffDeleteTarget = null
+                    },
+                ) { Text("Удалить") }
+            },
+            dismissButton = {
+                TextButton(onClick = { oneOffDeleteTarget = null }) { Text("Отмена") }
+            },
+        )
     }
 }
 
@@ -1758,7 +2427,7 @@ private fun BlogPromptsScreen(container: AppContainer, blog: BlogDto, onBack: ()
     val prompts by vm.prompts.collectAsStateWithLifecycle()
     val putState by vm.putPrompt.collectAsStateWithLifecycle()
     var selectedAgent by remember { mutableStateOf<String?>(null) }
-    var draft by remember { mutableStateOf("") }
+    var draft by rememberSaveable { mutableStateOf("") }
     var pendingAgent by remember { mutableStateOf<String?>(null) }
     var resetOpen by remember { mutableStateOf(false) }
 

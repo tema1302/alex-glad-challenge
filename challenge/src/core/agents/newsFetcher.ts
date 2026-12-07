@@ -58,7 +58,11 @@ export class NewsFetcher {
     const instructions = resolved?.prompt
       ? applyPromptVars(resolved.prompt, { topK, priority, channel: blog?.name })
       : `Из списка новостей ниже выбери топ-${topK} самых важных для аудитории канала (приоритет: ${priority}).`;
-    const prompt = `${instructions}
+    const context = blog?.context_prompt?.trim();
+    const contextBlock = context
+      ? `\n\n=== КОНТЕКСТ БЛОГА (аудитория, тон, постоянные факты) ===\n${context}\n`
+      : '';
+    const prompt = `${instructions}${contextBlock}
 
 Новости:
 ${JSON.stringify(payload, null, 2)}

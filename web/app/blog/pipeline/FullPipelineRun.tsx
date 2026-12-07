@@ -9,7 +9,7 @@
 // Оба роута отдают только start → done/error (onProgress внутри агентов нет), поэтому
 // шаги внутри фазы резолвятся одним событием done.
 // Без импортов core/ и server-only (client component); секреты не нужны.
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import type {
   SseBlogNewsDone,
@@ -19,10 +19,11 @@ import type {
   SseBlogScoutError,
   SseBlogScoutEvent,
 } from '../../../lib/shared/sse';
-import { INPUT_CLASS } from '../../components/ui/Field';
+import { INPUT_CLASS, Field } from '../../components/ui/Field';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
+import { IconPlay } from '../../components/ui/icons';
 
 /** Фиксированные параметры прогона — пороги как в дефолтах CLI; формы scout/news не дублируем. */
 const RUN_DEFAULTS = {
@@ -93,12 +94,80 @@ export function FullPipelineRun({ sandbox }: { sandbox: boolean }) {
   const [llm, setLlm] = useState<Llm>('cloud');
   const [scout, setScout] = useState<SseBlogScoutDone | null>(null);
   const [news, setNews] = useState<SseBlogNewsDone | null>(null);
+  /** Тема, переданная в фазу news (топ scout либо запрос); null — легаси-ранжирование. */
+  const [topic, setTopic] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+
+  // S5: конвейер по выбранному блогу — его RSS и голос; без блога — легаси.
+  // Выбор запоминается (localStorage) и поддерживает deep-link ?blog=.
+  interface PipelineBlog {
+    slug: string;
+    name: string;
+    hasProfile: boolean;
+    sourcesCount: number;
+    profile?: string | null;
+    readyForNews?: boolean;
+  }
+  const [blogs, setBlogs] = useState<PipelineBlog[]>([]);
+  const [blogsError, setBlogsError] = useState(false);
+  const [blog, setBlog] = useState('');
+
+  const loadBlogs = useCallback(async () => {
+    setBlogsError(false);
+    try {
+      const r = await fetch('/api/blogs');
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const j = (await r.json()) as { blogs?: PipelineBlog[] };
+      setBlogs(j.blogs ?? []);
+    } catch {
+      setBlogs([]);
+      setBlogsError(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadBlogs();
+  }, [loadBlogs]);
+
+  // Deep-link ?blog= важнее запомненного выбора; сохранённый slug не из списка — сброс.
+  useEffect(() => {
+    const fromQuery = new URLSearchParams(window.location.search).get('blog') ?? '';
+    let saved = '';
+    try {
+      saved = localStorage.getItem('pipeline-blog') ?? '';
+    } catch {
+      /* localStorage недоступен — работаем без запоминания */
+    }
+    setBlog(fromQuery || saved);
+  }, []);
+
+  useEffect(() => {
+    if (blogs.length === 0) return;
+    setBlog((prev) => (prev && !blogs.some((b) => b.slug === prev) ? '' : prev));
+  }, [blogs]);
+
+  const changeBlog = (value: string): void => {
+    setBlog(value);
+    try {
+      if (value) localStorage.setItem('pipeline-blog', value);
+      else localStorage.removeItem('pipeline-blog');
+    } catch {
+      /* localStorage недоступен — выбор живёт до перезагрузки */
+    }
+  };
+
+  const selectedBlog = blogs.find((b) => b.slug === blog) ?? null;
+  // Фаза news для не-default блога требует профиль голоса и RSS — предупреждаем
+  // до запуска (роут вернул бы человекочитаемый 400 уже после старта).
+  const notReady = selectedBlog
+    ? selectedBlog.readyForNews === false || !selectedBlog.hasProfile || selectedBlog.sourcesCount === 0
+    : false;
 
   const run = useCallback(async () => {
     setScout(null);
     setNews(null);
+    setTopic(null);
     setError(null);
     setRunning(true);
     const ac = new AbortController();
@@ -116,6 +185,7 @@ export function FullPipelineRun({ sandbox }: { sandbox: boolean }) {
           enableForum: RUN_DEFAULTS.enableForum,
           enableTelegram: RUN_DEFAULTS.enableTelegram,
           llm,
+          ...(blog ? { blog } : {}),
         },
         ac.signal,
         (ev) => {
@@ -129,8 +199,13 @@ export function FullPipelineRun({ sandbox }: { sandbox: boolean }) {
       setScout(scDone);
 
       // Фаза 2 — news: сбор+ранжирование → агент-автор → фактчекер.
-      // Тема из фазы 1 сюда НЕ передаётся: newsOptsSchema её не принимает (shared/forms),
-      // поэтому news сам ранжирует свежие RSS и пишет про самый хайповый пункт (forIndex=0).
+      // Тема из фазы 1 направляет ранжирование: топ-тема scout (урезана до
+      // лимита схемы 200), fallback — сам запрос владельца (урезан до 200: scout
+      // допускает 500, news — 200, длинный запрос ронял бы фазу 400).
+      // Без темы news ранжирует свежие RSS по хайпу (легаси-режим формы /blog/news).
+      const newsTopic =
+        scDone.ranked[0]?.title.slice(0, 200).trim() || (query.trim().slice(0, 200) || undefined);
+      setTopic(newsTopic ?? null);
       setPhase('news');
       const newsEvents: SseBlogNewsEvent[] = [];
       await postSse<SseBlogNewsEvent>(
@@ -140,6 +215,8 @@ export function FullPipelineRun({ sandbox }: { sandbox: boolean }) {
           top: RUN_DEFAULTS.newsTop,
           forIndex: 0,
           llm,
+          ...(blog ? { blog } : {}),
+          ...(newsTopic ? { topic: newsTopic } : {}),
         },
         ac.signal,
         (ev) => {
@@ -156,13 +233,13 @@ export function FullPipelineRun({ sandbox }: { sandbox: boolean }) {
     } catch (e) {
       // Ошибка фазы или остановка пользователем: чейнінг прерывается, следующая фаза не
       // стартует. Результаты завершённых фаз остаются видимыми как факт прогона.
-      if (e instanceof DOMException && e.name === 'AbortError') setError('Отменено');
+      if (e instanceof DOMException && e.name === 'AbortError') setError('Остановлено');
       else setError(e instanceof Error ? e.message : 'конвейер упал');
     } finally {
       setRunning(false);
       abortRef.current = null;
     }
-  }, [query, llm]);
+  }, [query, llm, blog]);
 
   const stop = (): void => {
     abortRef.current?.abort();
@@ -174,27 +251,34 @@ export function FullPipelineRun({ sandbox }: { sandbox: boolean }) {
         {/* Единственная постоянная строка описания (кнопки и стадии говорят сами). */}
         <p className="text-xs text-dim">RSS → оркестратор → автор → фактчекер · в TG не отправляет</p>
         <div className="mt-3 flex flex-wrap items-end gap-4">
-          <label className="flex-1 min-w-[220px] text-sm">
-            <span className="block text-xs font-medium text-dim">
-              Запрос для разведки
-            </span>
+          {/* Параметры — Field (S4); лейблы «Запрос для разведки»/«LLM» — пины
+              (blog-pipeline-full-run.spec), фикс-параметры прогона — hint. */}
+          <Field id="pipeline-blog" label="блог">
+            <select
+              className={INPUT_CLASS}
+              value={blog}
+              onChange={(e) => changeBlog(e.target.value)}
+              disabled={running}
+            >
+              <option value="">— без блога —</option>
+              {blogs.map((b) => (
+                <option key={b.slug} value={b.slug}>{b.name}</option>
+              ))}
+            </select>
+          </Field>
+          <Field id="pipeline-query" label="Запрос для разведки" className="min-w-[220px] flex-1">
             <input
-              className={`mt-1 w-full ${INPUT_CLASS}`}
+              className={`w-full ${INPUT_CLASS}`}
               type="text"
               placeholder="самые горячие футбольные новости"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               disabled={running}
             />
-            <span className="mt-1 block text-xs text-dim">
-              часов: {RUN_DEFAULTS.hours} · топ разведки: {RUN_DEFAULTS.scoutTopK} · топ новостей:{' '}
-              {RUN_DEFAULTS.newsTop}
-            </span>
-          </label>
-          <label className="text-sm">
-            <span className="block text-xs font-medium text-dim">LLM</span>
+          </Field>
+          <Field id="pipeline-llm" label="LLM">
             <select
-              className={`mt-1 ${INPUT_CLASS}`}
+              className={INPUT_CLASS}
               value={llm}
               onChange={(e) => setLlm(e.target.value as Llm)}
               disabled={running}
@@ -202,16 +286,37 @@ export function FullPipelineRun({ sandbox }: { sandbox: boolean }) {
               <option value="cloud">cloud</option>
               <option value="local">local (Ollama)</option>
             </select>
-          </label>
+          </Field>
           <div className="ml-auto flex gap-2">
-            <Button variant="primary" onClick={run} disabled={running}>
+            <Button variant="primary" icon={<IconPlay />} loading={running} onClick={run} disabled={running || notReady}>
               Запустить весь конвейер
             </Button>
+            {/* «Стоп» — регресс-стоп: активна во время стрима, без loading. */}
             <Button variant="ghost" onClick={stop} disabled={!running}>
               Стоп
             </Button>
           </div>
         </div>
+        <p role="note" className={`mt-2 text-xs ${notReady ? 'text-warn' : 'text-dim'}`}>
+          {blogsError ? (
+            <>
+              Не удалось загрузить блоги —{' '}
+              <button type="button" className="text-accent" onClick={() => void loadBlogs()}>
+                обновить блоги
+              </button>
+            </>
+          ) : notReady && selectedBlog ? (
+            `у блога «${selectedBlog.name}» не хватает RSS-источников или профиля голоса — сначала настройте блог в студии`
+          ) : selectedBlog ? (
+            `по блогу «${selectedBlog.name}»: его RSS (${selectedBlog.sourcesCount}), голос — профиль «${selectedBlog.profile ?? '—'}»`
+          ) : (
+            'без блога: стандартные источники и голос канала'
+          )}
+        </p>
+        <p className="mt-2 text-xs text-dim">
+          часов: {RUN_DEFAULTS.hours} · топ разведки: {RUN_DEFAULTS.scoutTopK} · топ новостей:{' '}
+          {RUN_DEFAULTS.newsTop}
+        </p>
       </Card>
 
       {(phase !== 'idle' || error) && (
@@ -284,6 +389,11 @@ export function FullPipelineRun({ sandbox }: { sandbox: boolean }) {
               <div className="min-w-[200px] flex-1">
                 <div className="flex flex-wrap items-center gap-2 text-sm">
                   <strong className="text-ink">Новостной конвейер (fetch → write → factcheck)</strong>
+                  {topic && (
+                    <span className="text-xs text-dim">
+                      пишем про: <span className="text-ink">{topic}</span>
+                    </span>
+                  )}
                   {running && phase === 'news' && (
                     <span className="flex items-center gap-1 font-mono text-xs text-dim">
                       <span
@@ -347,7 +457,7 @@ export function FullPipelineRun({ sandbox }: { sandbox: boolean }) {
                     <Badge tone="accent">ready to publish</Badge>
                     <span>
                       {sandbox
-                        ? 'черновик сохранён в blog.sqlite, отправка в канал здесь не выполняется'
+                        ? 'черновик готов — он в разделе „Посты“, отправка в канал здесь не выполняется'
                         : 'публикация — отдельно через страницу поста'}
                     </span>
                   </li>

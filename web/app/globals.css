@@ -63,7 +63,7 @@
     --border: 222 208 184;
     --border-strong: 197 180 152;
     --text: 66 53 38;
-    --dim: 122 106 84;
+    --dim: 106 90 70;
     --accent: 148 96 38;
     --accent-ink: 255 251 243;
     --ok: 96 128 56;
@@ -226,6 +226,9 @@
   --lp-line: 230 226 216;
   --lp-panel: 12 17 22; /* тёмные вставки (proof/CTA) — тёмные в обеих темах */
 
+  /* Декоративные aurora-блобы выходят за края секций; clip не создаёт
+     scroll-контейнер и не добавляет горизонтальный скролл на мобиле. */
+  overflow-x: clip;
   color-scheme: light;
   background-color: rgb(var(--lp-bg));
   color: rgb(var(--lp-ink));
@@ -444,5 +447,24 @@
     animation-duration: 0.001ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
+  }
+}
+
+/* Мобильные поля ≥16px: iOS Safari иначе зумит страницу на фокусе и оставляет
+   её увеличенной (text-sm = 14px побеждает по классу, поэтому !important). */
+@media (max-width: 767px) {
+  input:not([type='checkbox']):not([type='radio']):not([type='range']),
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}
+
+/* Тач-таргеты шапки: иконки-кнопки не должны быть меньше 44px на пальце. */
+@media (pointer: coarse) {
+  header button,
+  header a[role='button'] {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
   }
 }

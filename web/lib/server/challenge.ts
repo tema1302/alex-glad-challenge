@@ -10,7 +10,7 @@ import 'server-only';
 
 export { dataPath, DATA_DIR } from '@challenge/core/paths';
 export { BlogDb, DEFAULT_BLOG_SLUG } from '@challenge/core/db';
-export type { NewsRow, PostRow, StyleSampleRow, BlogRow, BlogStats } from '@challenge/core/db';
+export type { NewsRow, PostRow, StyleSampleRow, BlogRow, BlogStats, TweetRow, TweetAuthorRow } from '@challenge/core/db';
 export {
   BLOG_AGENT_IDS,
   BLOG_AGENT_SPECS,
@@ -49,7 +49,7 @@ export type { Constraint, ConstraintType } from '@challenge/core/constraints';
 export { FullHistory, SlidingWindow, StickyFacts, Branching } from '@challenge/core/strategy';
 export type { ContextStrategy } from '@challenge/core/strategy';
 // P2b: sanitize tainted-инструкции (profile-edit) перед передачей в LLM.
-export { clean } from '@challenge/core/sanitize';
+export { clean, safeSlice } from '@challenge/core/sanitize';
 // P3a: RAG-chat каталог + aliases, DialogDb task-state, TG-source filter для Retriever.
 export {
   loadChatTitles,
@@ -64,8 +64,8 @@ export type { SerializedTaskState } from '@challenge/core/dialogDb';
 export type { ChatSourceFilter, ChunkingStrategy } from '@challenge/core/rag/types';
 // P4a: Блог-pipeline (RSS→3 агента→пост) + публикация в TG-канал.
 // publishPost — реальный внешний эффект; route вызывает только при isTelegramConfigured().
-export { runNewsPipeline } from '@challenge/core/agents/pipeline';
-export type { PipelineResult } from '@challenge/core/agents/pipeline';
+export { runNewsPipeline, runPostFromNews } from '@challenge/core/agents/pipeline';
+export type { PipelineResult, PostFromNewsResult } from '@challenge/core/agents/pipeline';
 export { publishPost, isTelegramConfigured } from '@challenge/core/agents/telegram';
 export type { PublishResult } from '@challenge/core/agents/telegram';
 // P4b: FSM pipeline-state (stateMachine) + scout (3 source-агента → оркестратор).
@@ -151,6 +151,50 @@ export { createAutomationRunner } from '@challenge/core/agents/automationRun';
 // Ручной/праздничный пост по теме (без RSS) + варианты подачи.
 export { TopicPostWriter, TOPIC_VARIANTS } from '@challenge/core/agents/topicWriter';
 export type { WrittenTopicPost, TopicVariantSpec } from '@challenge/core/agents/topicWriter';
+// Twitter-источник статистических постов: ингест твитов блогеров (fxtwitter/syndication/
+// manual) + ранжирование (популярность/активность, окна 1/3/7/30/custom) + пост Антонова.
+export {
+  ingestTweet,
+  ingestManualTweet,
+  fetchAuthorTimeline,
+  fetchTwitterTimelines,
+  persistTwitterTimelines,
+  TwitterScannerAgent,
+} from '@challenge/core/agents/twitterSource';
+export type {
+  IngestResult,
+  ManualTweetInput,
+  TwitterFetcher,
+  TwitterScannerOptions,
+  TwitterTimelineOptions,
+  TwitterTimelineResult,
+  TwitterPersistStats,
+} from '@challenge/core/agents/twitterSource';
+export { writePostFromTweet } from '@challenge/core/agents/statsPost';
+export type { TweetPostResult } from '@challenge/core/agents/statsPost';
+export {
+  rankByPopularity,
+  rankByDiscussion,
+  authorActivity,
+  popularityScore,
+  discussionScore,
+  authorViewBaselines,
+  rankByAuthorHype,
+  authorViewHypeScore,
+  windowSinceIso,
+  parseTweetUrl,
+  TWEET_WINDOW_PRESETS,
+} from '@challenge/core/tweets';
+export type {
+  Tweet,
+  TweetAuthor,
+  TweetMedia,
+  AuthorActivity,
+  TweetViewRow,
+  AuthorViewBaseline,
+  AuthorHypeOptions,
+  AuthorHypeStats,
+} from '@challenge/core/tweets';
 // Недельное расписание (Сб/Вс): слоты в таймзоне + идемпотентный прогон.
 export {
   BlogScheduleStore,
@@ -159,6 +203,10 @@ export {
   dueScheduleSlots,
   isValidTimeZone,
   localClock,
+  AUTO_PUBLISH_INHERIT,
+  WEEKEND_SEED_KEY,
+  autoPublishFromColumn,
+  autoPublishToColumn,
 } from '@challenge/core/blogSchedule';
 export type {
   BlogScheduleInput,
@@ -166,7 +214,8 @@ export type {
   BlogScheduleRunRow,
   ScheduleSlot,
 } from '@challenge/core/blogSchedule';
-export { createBlogScheduleRunner } from '@challenge/core/agents/blogScheduleRun';
+export { assertPublishableBlog } from '@challenge/core/agents/blogChannel';
+export { createBlogScheduleRunner, shouldPublishSlot } from '@challenge/core/agents/blogScheduleRun';
 export type {
   BlogScheduleRunner,
   SchedulePublish,
@@ -217,10 +266,8 @@ export type { FaqMatch, SupportTicketRow } from '@challenge/core/supportCenter';
 // Product: ИИ-помощник (контекст).
 export { renderAssistantContext, buildAssistantMessages } from '@challenge/core/assistant';
 export type { AssistantSnapshot } from '@challenge/core/assistant';
-// Product: env-конфиги (Google Calendar / мобильный токен) — наружу только значения,
-// не секреты; потребители маскируют.
-export { getGoogleCalendarConfig, getMobileApiToken } from '@challenge/core/env';
-export type { GoogleCalendarConfig } from '@challenge/core/env';
+// Product: env-конфиги больше не реэкспортируются из chokepoint (B28) —
+// потребители берут их из lib/server/env.ts.
 // Course: база знаний по лекциям курса (I2N Challenge): уроки, таймкодс-секции,
 // курированные выдержки. Импорт — CLI course-import.
 export { CourseDb } from '@challenge/core/courseDb';

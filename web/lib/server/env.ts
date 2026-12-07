@@ -14,9 +14,14 @@ import {
   getEmbedConfig,
   getTgScanConfig,
   getTgBotConfig,
-  getGoogleCalendarConfig,
+  getTgApkDeliveryConfig,
+  getTgBotRuntimeConfig,
+  getGoogleCalendarConfig as readGoogleCalendarConfig,
   getLlmModelAllowlist,
 } from '@challenge/core/env';
+import type { GoogleCalendarConfig } from '@challenge/core/env';
+
+export type { GoogleCalendarConfig } from '@challenge/core/env';
 
 loadEnvUpward();
 
@@ -45,6 +50,12 @@ export interface KeysStatus {
   /** Bot API (публикация/уведомления): configured + маскированная метка канала
    *  для confirm-диалогов (-100…7890). Полные значения NEVER. */
   botApi: { configured: boolean; channelLabel: string | null };
+  /** Чат «ЧЕЛСИ черновик» (TG_APK_CHAT_ID, fallback TG_CHAT_ID): только флаг
+   *  и маскированная метка — полный chat_id наружу не отдаётся. */
+  apkChat: { configured: boolean; channelLabel: string | null };
+  /** Рантайм-бот «Медиум» (TG_BOT_*): только флаги и счётчики, без токена.
+   *  configured = токен + непустой allow-list (fail-closed, как в tg-bot). */
+  mediumBot: { configured: boolean; allowChats: number; ownerConfigured: boolean };
   /** Активная модель для dashboard: cloud приоритет, иначе local. null если ничего. */
   activeModel: string | null;
   activeProvider: string | null;
@@ -93,6 +104,17 @@ export function getKeysStatus(): KeysStatus {
     configured: botCfg !== null,
     channelLabel: botCfg ? maskChannelId(botCfg.chatId) : null,
   };
+  const apkCfg = getTgApkDeliveryConfig();
+  const apkChat = {
+    configured: apkCfg !== null,
+    channelLabel: apkCfg ? maskChannelId(apkCfg.chatId) : null,
+  };
+  const mediumCfg = getTgBotRuntimeConfig();
+  const mediumBot = {
+    configured: mediumCfg !== null && mediumCfg.allowChats.size > 0,
+    allowChats: mediumCfg?.allowChats.size ?? 0,
+    ownerConfigured: Boolean(mediumCfg?.ownerChatId),
+  };
 
   return {
     cloud,
@@ -100,6 +122,8 @@ export function getKeysStatus(): KeysStatus {
     embed,
     mtproto,
     botApi,
+    apkChat,
+    mediumBot,
     activeModel: cloud.model ?? local.model ?? null,
     activeProvider: cloud.provider ?? (local.configured ? 'Local LLM' : null),
   };
@@ -130,9 +154,28 @@ export function isMcpAuthConfigured(): boolean {
 // (оттуда её же видит middleware — поэтому НЕ здесь). Наружу только Boolean.
 export { isAdminAuthConfigured } from '../auth';
 
+/** Google Calendar OAuth: единый chokepoint env (B28). */
+export function getGoogleCalendarConfig(): GoogleCalendarConfig | null {
+  return readGoogleCalendarConfig();
+}
+
 /** Google Calendar OAuth: наружу только configured-флаг (значения секретов никогда). */
 export function getGoogleCalendarStatus(): { configured: boolean } {
-  return { configured: getGoogleCalendarConfig() !== null };
+  return { configured: readGoogleCalendarConfig() !== null };
+}
+
+/** Планировщик автоматизации (web/instrumentation.ts, AUTOMATION_ENABLED=1):
+ *  наружу только флаг — правда ли, что тики ходят, пока запущен web-сервер. */
+export function isAutomationSchedulerEnabled(): boolean {
+  return process.env.AUTOMATION_ENABLED === '1';
+}
+
+/** Имена локальных моделей без доступа к process.env из бизнес-кода (B27). */
+export function getLocalModelNames(): { base: string | null; tuned: string | null } {
+  const base = process.env.LOCAL_LLM_MODEL?.trim() || null;
+  const tunedRaw = process.env.LOCAL_LLM_TUNED_MODEL?.trim() || null;
+  const tuned = tunedRaw && tunedRaw !== base ? tunedRaw : null;
+  return { base, tuned };
 }
 
 // Church-tasks v2 (план §3.4/§4.7, D14): флаг новых мутаций расписания.

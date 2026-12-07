@@ -33,6 +33,8 @@ export class FactChecker {
     private opts: {
       channel?: string;
       topic?: string;
+      /** Постоянный контекст блога: аудитория, тон, факты. */
+      context?: string;
       /** per-blog overrides: заменяют роль/чек-лист, JSON-контракт остаётся. */
       reasoningPrompt?: string | null;
       verdictPrompt?: string | null;
@@ -43,6 +45,9 @@ export class FactChecker {
     const channel = this.opts.channel ?? 'Иди на факты глянь';
     const topicSuffix = this.opts.topic ? ` (${this.opts.topic})` : '';
     const vars = { channel, topic: this.opts.topic ?? '' };
+    const contextBlock = this.opts.context?.trim()
+      ? `\n\n=== КОНТЕКСТ БЛОГА (аудитория, тон, постоянные факты) ===\n${this.opts.context.trim()}\n`
+      : '';
     // --- Шаг 1: reasoning (chain-of-thought). ---
     // Агент проходит по типам фактов и записывает свои наблюдения.
     // Без жёсткого формата — здесь важен именно «разговор с собой».
@@ -51,7 +56,7 @@ export class FactChecker {
       : `Ты строгий редактор-фактчекер Telegram-канала «${channel}»${topicSuffix}.
 Твоя задача сейчас — НЕ выносить финальный вердикт, а расписать рассуждения
 по шагам, проверяя каждое утверждение поста против источника.`;
-    const reasoningPrompt = `${reasoningIntro}
+    const reasoningPrompt = `${reasoningIntro}${contextBlock}
 
 === ИСТОЧНИК (НОВОСТЬ) ===
 Заголовок: ${news.title}
@@ -86,7 +91,7 @@ ${post}
       : `Ты строгий редактор-фактчекер Telegram-канала «${channel}»${topicSuffix}.
 Только что ты провёл пошаговый анализ поста против источника. Ниже — твои
 собственные рассуждения. Прими финальное решение.`;
-    const verdictPrompt = `${verdictIntro}
+    const verdictPrompt = `${verdictIntro}${contextBlock}
 
 === ИСТОЧНИК (НОВОСТЬ) ===
 Заголовок: ${news.title}

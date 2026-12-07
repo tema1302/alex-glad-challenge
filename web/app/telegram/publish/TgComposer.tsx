@@ -25,6 +25,7 @@ import {
   IconWarning,
 } from '../../components/ui/icons';
 import { tgVisibleText } from '../../../lib/shared/tg-html';
+import { formatDateTime } from '../../../lib/shared/format';
 
 const MAX = 4096;
 const WARN_AT = 3800;
@@ -52,6 +53,12 @@ const SOURCE_TONE: Record<HistoryItem['source'], 'accent' | 'dim' | 'warn'> = {
   manual: 'accent',
   blog: 'dim',
   summary: 'warn',
+};
+
+const SOURCE_LABEL: Record<HistoryItem['source'], string> = {
+  manual: 'вручную',
+  blog: 'из блога',
+  summary: 'сводка',
 };
 
 // Панель-помощник: обёртка выделения или вставка пары тегов в курсор.
@@ -378,13 +385,13 @@ export function TgComposer({
                     <span aria-hidden="true" className={`shrink-0 text-dim transition-transform duration-fast ${expanded ? 'rotate-0' : '-rotate-90'}`}>
                       <IconChevronDown />
                     </span>
-                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-dim">{h.created_at}</span>
-                    <Badge tone={SOURCE_TONE[h.source]}>{h.source}</Badge>
+                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-dim">{formatDateTime(h.created_at)}</span>
+                    <Badge tone={SOURCE_TONE[h.source]}>{SOURCE_LABEL[h.source]}</Badge>
                     <span className="min-w-0 flex-1 truncate text-sm text-ink">
                       {tgVisibleText(h.text).replace(/\s+/g, ' ').trim() || '(пусто)'}
                     </span>
                     <span className="shrink-0 font-mono text-[11px] tabular-nums text-dim">
-                      {h.message_id !== null ? `msg ${h.message_id}` : '—'}
+                      {h.message_id !== null ? `сообщение ${h.message_id}` : '—'}
                     </span>
                     {h.status === 'ok' ? <Badge tone="ok">ok</Badge> : <Badge tone="err">error</Badge>}
                   </button>

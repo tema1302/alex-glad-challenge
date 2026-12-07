@@ -28,12 +28,35 @@ export interface TopicPostResult {
 
 export type WriteTopicPost = (blog: BlogRow, req: TopicPostRequest) => Promise<TopicPostResult>;
 
+export interface ScheduleTopicPostRequest {
+  readonly runDate: string;
+  readonly timeLocal: string;
+  readonly topic: string;
+  readonly comment?: string;
+  readonly variants: number;
+  readonly autoPublish: boolean;
+}
+
+export interface ScheduleTopicPostResult {
+  readonly id: number;
+  readonly runDate: string;
+  readonly timeLocal: string;
+  readonly autoPublish: boolean;
+}
+
+export type ScheduleTopicPost = (
+  blog: BlogRow,
+  req: ScheduleTopicPostRequest,
+) => Promise<ScheduleTopicPostResult>;
+
 export interface BotAutomationDeps {
   readonly automation: AutomationCommandsSource;
   readonly blogs: BlogListSource;
   readonly send: (chatId: string, text: string, replyTo?: number) => Promise<unknown>;
   /** Генерация поста по теме (общий LlmClient и BlogDb из createTgAutomationRunner). */
   readonly postTopic?: WriteTopicPost;
+  /** Разовый праздничный пост на дату (общий schedule.sqlite). */
+  readonly scheduleTopicPost?: ScheduleTopicPost;
 }
 
 const AUTO_USAGE = 'Формат: /авто <блог> on|off|status|run (блог — slug или id; список: /блоги)';
@@ -41,6 +64,16 @@ const AUTO_ACTIONS = ['on', 'off', 'status', 'run'] as const;
 const POST_USAGE =
   'Формат: /пост <блог> [publish] <тема> [| комментарий]\n' +
   'publish — сразу отправить в TG; без него создаётся черновик. Список блогов: /блоги';
+const SCHEDULE_USAGE =
+  'Формат: /отложить <блог> <ГГГГ-ММ-ДД> <ЧЧ:ММ> [draft] <тема> [| комментарий]\n' +
+  'draft — оставить черновиком; без него пост опубликуется в канал блога. Список: /блоги';
+
+function isCalendarDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [y, m, d] = value.split('-').map(Number);
+  const t = new Date(Date.UTC(y, m - 1, d));
+  return t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d;
+}
 
 export class BotAutomationCommands {
   constructor(private readonly d: BotAutomationDeps) {}
@@ -102,7 +135,8 @@ export class BotAutomationCommands {
           await this.d.send(chatId, `⚠️ «${blog.name}»: запуск упал — ${redactRunError(reason)}`, replyTo);
           return;
         }
-        const icon = result.status === 'success' ? '✅' : '⚠️';
+        const icon =
+          result.status === 'success' ? '✅' : result.status === 'skipped' ? '⏭' : '⚠️';
         await this.d.send(
           chatId,
           `${icon} «${blog.name}»: ${redactRunError(result.message)}`,
@@ -176,6 +210,78 @@ export class BotAutomationCommands {
       await this.d.send(
         chatId,
         `⚠️ «${blog.name}»: не удалось создать пост — ${redactRunError(reason)}`,
+        replyTo,
+      );
+    }
+  }
+
+  /**
+   * /отложить <блог> <ГГГГ-ММ-ДД> <ЧЧ:ММ> [draft] <тема> [| комментарий] —
+   * разовый праздничный пост. Хранится в общем schedule.sqlite и срабатывает
+   * в web-планировщике; дату/время валидирует core.
+   */
+  async cmdSchedule(args: string, chatId: string, replyTo?: number): Promise<void> {
+    const words = args.trim().split(/\s+/).filter(Boolean);
+    if (words.length < 4) {
+      await this.d.send(chatId, SCHEDULE_USAGE, replyTo);
+      return;
+    }
+    const blogRef = words.shift()!;
+    const runDate = words.shift()!;
+    const timeLocal = words.shift()!;
+    if (!isCalendarDate(runDate) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(timeLocal)) {
+      await this.d.send(chatId, SCHEDULE_USAGE, replyTo);
+      return;
+    }
+    let autoPublish = true;
+    if (['draft', 'черновик'].includes((words[0] ?? '').toLowerCase())) {
+      autoPublish = false;
+      words.shift();
+    }
+    const rest = words.join(' ').trim();
+    const sep = rest.indexOf('|');
+    const topic = (sep >= 0 ? rest.slice(0, sep) : rest).trim();
+    const comment = sep >= 0 ? rest.slice(sep + 1).trim() : '';
+    if (topic.length < 3) {
+      await this.d.send(chatId, SCHEDULE_USAGE, replyTo);
+      return;
+    }
+
+    const blog = this.resolveBlog(blogRef);
+    if (!blog) {
+      await this.d.send(chatId, `Блог «${blogRef}» не найден. Список: /блоги`, replyTo);
+      return;
+    }
+    if (!this.d.scheduleTopicPost) {
+      await this.d.send(chatId, 'Планирование не сконфигурировано.', replyTo);
+      return;
+    }
+
+    await this.d.send(
+      chatId,
+      `Планирую «${topic}» для «${blog.name}» на ${runDate} ${timeLocal}…`,
+      replyTo,
+    );
+    try {
+      const result = await this.d.scheduleTopicPost(blog, {
+        runDate,
+        timeLocal,
+        topic,
+        ...(comment ? { comment } : {}),
+        variants: 1,
+        autoPublish,
+      });
+      await this.d.send(
+        chatId,
+        `✅ «${blog.name}»: разовый пост на ${result.runDate} ${result.timeLocal} создан (#${result.id}). ` +
+          (result.autoPublish ? 'Опубликуется автоматически.' : 'Останется черновиком.'),
+        replyTo,
+      );
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : 'schedule failed';
+      await this.d.send(
+        chatId,
+        `⚠️ «${blog.name}»: не удалось запланировать — ${redactRunError(reason)}`,
         replyTo,
       );
     }

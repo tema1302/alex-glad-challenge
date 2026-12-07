@@ -16,9 +16,17 @@ import { loadEnvUpward } from '@challenge/core/env';
 
 loadEnvUpward();
 
-export const SESSION_COOKIE = 'admin_session';
+export const SESSION_COOKIE =
+  process.env.NODE_ENV === 'production' ? '__Host-admin_session' : 'admin_session';
+// B5: принимаем и старое имя, чтобы после деплоя не разлогинивать всех разом.
+export const SESSION_COOKIE_LEGACY = 'admin_session';
 export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 дней
 export const SESSION_MAX_AGE_S = SESSION_TTL_MS / 1000; // maxAge cookie в секундах
+
+/** Secure обязателен в production; в dev/prod-совместимом режиме false (http://). */
+export function isSecureCookieEnabled(): boolean {
+  return process.env.NODE_ENV === 'production';
+}
 
 function getAuthSecret(): string | null {
   const s = process.env.WEB_AUTH_SECRET?.trim();
@@ -72,7 +80,9 @@ export function isValidSession(value: string | undefined | null): boolean {
 
 /** Второй auth-слой для деструктивных роутов: null = пропустить, ответ = вернуть 401. */
 export function requireAuth(req: NextRequest): NextResponse | null {
-  if (isValidSession(req.cookies.get(SESSION_COOKIE)?.value)) return null;
+  const value =
+    req.cookies.get(SESSION_COOKIE)?.value ?? req.cookies.get(SESSION_COOKIE_LEGACY)?.value;
+  if (isValidSession(value)) return null;
   return NextResponse.json(
     { error: 'unauthorized' },
     { status: 401, headers: { 'Cache-Control': 'no-store' } },
@@ -107,9 +117,27 @@ export function isMobileAuthed(req: NextRequest): boolean {
 
 /** Второй auth-слой для API: cookie-сессия ИЛИ мобильный Bearer-токен. */
 export function requireApiAuth(req: NextRequest): NextResponse | null {
-  if (isValidSession(req.cookies.get(SESSION_COOKIE)?.value) || isMobileAuthed(req)) return null;
+  const value =
+    req.cookies.get(SESSION_COOKIE)?.value ?? req.cookies.get(SESSION_COOKIE_LEGACY)?.value;
+  if (isValidSession(value) || isMobileAuthed(req)) return null;
   return NextResponse.json(
     { error: 'unauthorized' },
     { status: 401, headers: { 'Cache-Control': 'no-store' } },
   );
+}
+
+/**
+ * Ключ rate-limit — только проверенный credential. Иначе валидный Bearer с
+ * мусорной cookie создавал бы новый bucket и обходил лимит.
+ */
+export function validatedAuthKey(req: NextRequest): string | null {
+  const cookie =
+    req.cookies.get(SESSION_COOKIE)?.value ?? req.cookies.get(SESSION_COOKIE_LEGACY)?.value;
+  if (isValidSession(cookie)) return `cookie:${cookie}`;
+  const match = /^Bearer\s+(.+)$/i.exec(req.headers.get('authorization') ?? '');
+  const token = match?.[1]?.trim();
+  if (token && (isValidSession(token) || isValidMobileToken(token))) {
+    return `bearer:${token}`;
+  }
+  return null;
 }

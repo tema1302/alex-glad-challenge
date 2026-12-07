@@ -7,13 +7,13 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { navGroups } from '../../data/nav';
 
-const core = navGroups.find((g) => g.tag === 'core') ?? navGroups[0];
+const core = navGroups[0];
 
 export function NavCoreLinks() {
   const pathname = usePathname();
   return (
-    <nav aria-label="Основные разделы" className="hidden items-center gap-1 sm:flex">
-      {core.items.map((it) => {
+    <nav aria-label="Основные разделы" className="hidden items-center gap-1 lg:flex">
+      {core.items.slice(0, 3).map((it) => {
         const active = pathname === it.href;
         return (
           <Link

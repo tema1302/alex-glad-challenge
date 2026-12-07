@@ -3,16 +3,12 @@
 // server-only: импорт core/ только через web/lib/server/* chokepoint.
 import 'server-only';
 import { NextRequest, NextResponse } from 'next/server';
-import { z } from 'zod';
 
+import { todoActionSchema } from '../../../../lib/shared/forms';
 import { getTodoDb, getGamificationDb, withDb } from '../../../../lib/server/db';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-
-const actionSchema = z.object({
-  action: z.enum(['complete', 'dismiss', 'delete']),
-});
 
 // Next 15: params — Promise.
 export async function POST(
@@ -24,7 +20,7 @@ export async function POST(
   if (!Number.isFinite(id)) {
     return NextResponse.json({ error: 'bad id' }, { status: 400 });
   }
-  const parsed = actionSchema.safeParse(await req.json().catch(() => ({})));
+  const parsed = todoActionSchema.safeParse(await req.json().catch(() => ({})));
   if (!parsed.success) {
     return NextResponse.json(
       { error: parsed.error.issues[0]?.message ?? 'invalid action' },

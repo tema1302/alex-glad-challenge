@@ -4,15 +4,18 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useParams } from 'next/navigation';
-import Link from 'next/link';
+import { useParams, usePathname } from 'next/navigation';
 import type { SseEvent, SseUsage } from '../../../lib/shared/sse';
 import type { StrategyName } from '../../../lib/shared/forms';
+import { CANCEL_NOTICE, classifyChatFailure } from '../../../lib/shared/chat-feedback';
 import { useModelPrefDefault } from '../../../lib/shared/use-model-pref';
+import { useStreamBuffer } from '../../../lib/shared/use-stream-buffer';
 import { MemoryPanel } from './panels/MemoryPanel';
 import { BranchesPanel } from './panels/BranchesPanel';
 import { ProfilePanel } from './panels/ProfilePanel';
 import { ConstraintsPanel } from './panels/ConstraintsPanel';
+import { BackButton } from '../../components/ui/BackButton';
+import { useSpaHistory } from '../../components/ui/useSpaHistory';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { Tabs } from '../../components/ui/Tabs';
@@ -49,6 +52,10 @@ const STRATEGY_OPTIONS: Array<{ value: StrategyName; label: string }> = [
 export default function ChatSessionPage() {
   const params = useParams<{ sessionId: string }>();
   const sessionId = params.sessionId;
+  const pathname = usePathname();
+
+  // S2 «Back&scroll»: отметка SPA-истории (детальная гасит флаг возврата).
+  useSpaHistory(pathname);
 
   const [config, setConfig] = useState<SessionConfig | null>(null);
   const [messages, setMessages] = useState<SessionMessage[]>([]);
@@ -56,6 +63,8 @@ export default function ChatSessionPage() {
   const [input, setInput] = useState('');
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Текст упавшей отправки: возвращается в поле и доступен кнопкой «Повторить».
+  const [failedText, setFailedText] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   // Редактируемый system (локальный draft; сохраняется в сессию по кнопке).
@@ -68,6 +77,20 @@ export default function ChatSessionPage() {
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  // Автоскролл только пока пользователь у конца истории (не мешаем читать выше).
+  const stickRef = useRef(true);
+
+  // Дельты SSE копятся в буфере и применяются одним setMessages на кадр.
+  const appendStream = useCallback((chunk: string): void => {
+    setMessages((p) => {
+      if (p.length === 0) return p;
+      const next = p.slice();
+      const last = next[next.length - 1];
+      next[next.length - 1] = { ...last, content: last.content + chunk };
+      return next;
+    });
+  }, []);
+  const { push: pushStream, flush: flushStream, reset: resetStream } = useStreamBuffer(appendStream);
 
   // --- load session on mount / sessionId change ---
   useEffect(() => {
@@ -96,10 +119,10 @@ export default function ChatSessionPage() {
     return () => { cancelled = true; };
   }, [sessionId]);
 
-  // --- autoscroll ---
+  // --- autoscroll (только если пользователь у нижней кромки) ---
   useEffect(() => {
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (el && stickRef.current) el.scrollTop = el.scrollHeight;
   }, [messages]);
 
   const patchConfig = useCallback(async (patch: Partial<SessionConfig>): Promise<void> => {
@@ -114,12 +137,15 @@ export default function ChatSessionPage() {
     setSystemDraft(data.session.system);
   }, [sessionId]);
 
-  const send = useCallback(async (): Promise<void> => {
-    const text = input.trim();
+  const send = useCallback(async (override?: string): Promise<void> => {
+    const text = (override ?? input).trim();
     if (!text || running) return;
     setError(null);
+    setFailedText(null);
     setRunning(true);
     setInput('');
+    // Отправка — явное намерение следовать за ответом: взводим автоскролл.
+    stickRef.current = true;
 
     const userMsg: SessionMessage = { role: 'user', content: text, ts: new Date().toISOString() };
     const assistantMsg: SessionMessage = { role: 'assistant', content: '', ts: new Date().toISOString() };
@@ -138,6 +164,9 @@ export default function ChatSessionPage() {
       if (!resp.ok || !resp.body) {
         const txt = await resp.text().catch(() => '');
         setError(`HTTP ${resp.status}: ${txt.slice(0, 200)}`);
+        setInput(text); // не терять набранное: ошибка не должна стирать вопрос
+        setFailedText(text);
+        resetStream(); // кадр не должен дописать текст в предыдущий баббл
         setMessages((p) => p.slice(0, -1)); // откатить пустую assistant-реплику
         return;
       }
@@ -162,38 +191,47 @@ export default function ChatSessionPage() {
             continue;
           }
           if (ev.type === 'token') {
-            setMessages((p) => {
-              const next = p.slice();
-              next[next.length - 1] = { ...next[next.length - 1], content: next[next.length - 1].content + ev.delta };
-              return next;
-            });
+            pushStream(ev.delta);
           } else if (ev.type === 'done') {
             if (typeof ev.answer === 'string') {
+              // Авторитетный финал: выбрасываем недофлашенный хвост, чтобы не задублировать.
+              resetStream();
               setMessages((p) => {
                 const next = p.slice();
                 next[next.length - 1] = { ...next[next.length - 1], content: ev.answer as string };
                 return next;
               });
+            } else {
+              flushStream(); // весь текст пришёл токенами
             }
             if (ev.usage) setUsage(ev.usage);
           } else if (ev.type === 'error') {
             setError(ev.message);
+            setInput(text);
+            setFailedText(text);
+            resetStream();
             setMessages((p) => p.slice(0, -1));
           }
         }
       }
     } catch (e) {
-      if (e instanceof DOMException && e.name === 'AbortError') {
-        setError('Отменено');
+      const failure = classifyChatFailure(e);
+      flushStream(); // сохранить уже полученный частичный текст
+      setError(failure.message);
+      if (failure.cancelled) {
+        // Отмена — нормальное действие пользователя, не сбой: текст уже отправлен.
+        setFailedText(null);
       } else {
-        setError(e instanceof Error ? e.message : 'request failed');
+        setInput(text);
+        setFailedText(text);
         setMessages((p) => p.slice(0, -1));
       }
     } finally {
+      flushStream(); // стрим кончился без done — показать остаток до setRunning(false)
       setRunning(false);
       abortRef.current = null;
     }
-  }, [input, running, sessionId, llm]);
+  }, [input, running, sessionId, llm, flushStream, resetStream, pushStream]);
 
   const cancel = (): void => { abortRef.current?.abort(); };
   const [resetOpen, setResetOpen] = useState(false);
@@ -218,7 +256,7 @@ export default function ChatSessionPage() {
     return (
       <div className="space-y-4">
         <p className="text-sm text-err">Сессия не загружена: {loadError}</p>
-        <Link href="/chat" className="text-sm text-accent hover:underline">← к списку сессий</Link>
+        <BackButton fallbackHref="/chat" />
       </div>
     );
   }
@@ -233,11 +271,16 @@ export default function ChatSessionPage() {
         code="chat · session"
         title="Chat-агент"
         description={<span className="font-mono text-xs">{config.id}</span>}
-        actions={<Link href="/chat" className="text-sm text-accent hover:underline">сессии</Link>}
+        actions={<BackButton fallbackHref="/chat" label="сессии" />}
       />
 
-      {/* Панель управления */}
+      {/* Панель управления: свёрнута, чтобы диалог был первым на экране. */}
       <Card label="Параметры">
+        <details>
+          <summary className="cursor-pointer text-sm font-medium text-dim">
+            Настройки сессии: стратегия, LLM, память, system-промпт
+          </summary>
+          <div className="mt-3">
         <div className="flex flex-wrap items-end gap-4">
           <label className="text-sm">
             <span className="block text-xs font-medium text-dim">Стратегия</span>
@@ -310,6 +353,8 @@ export default function ChatSessionPage() {
             {savingSystem ? 'сохраняю…' : 'сохранить system'}
           </Button>
         </div>
+          </div>
+        </details>
       </Card>
 
       {/* Панели P2b: memory / branches / profile / constraints. Опциональные, не блокируют чат. */}
@@ -334,7 +379,15 @@ export default function ChatSessionPage() {
       {/* История — chat-bubbles (assistant bg-surface, user bg-surface-2, без side-tab) */}
       <section
         ref={scrollRef}
-        className="h-[40vh] space-y-3 overflow-y-auto rounded-md border border-line bg-bg p-4"
+        role="log"
+        aria-live="polite"
+        aria-busy={running}
+        aria-label="История чата"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+        }}
+        className="h-[52vh] space-y-3 overflow-y-auto rounded-md border border-line bg-bg p-4"
       >
         {messages.length === 0 && (
           <p className="text-sm text-dim">История пуста. Отправьте сообщение ниже.</p>
@@ -350,15 +403,22 @@ export default function ChatSessionPage() {
       </section>
 
       {error && (
-        <Card tone="danger">
-          <p className="text-sm text-err">{error}</p>
+        <Card tone={error === CANCEL_NOTICE ? 'default' : 'danger'}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className={`text-sm ${error === CANCEL_NOTICE ? 'text-dim' : 'text-err'}`}>{error}</p>
+            {failedText && !running && (
+              <Button variant="ghost" onClick={() => void send(failedText)}>
+                Повторить
+              </Button>
+            )}
+          </div>
         </Card>
       )}
 
       {/* Ввод */}
-      <section className="flex gap-2">
+      <section className="sticky bottom-0 z-10 -mx-2 flex flex-col gap-2 rounded-md bg-bg/95 p-2 backdrop-blur sm:flex-row">
         <textarea
-          className={`flex-1 resize-none ${INPUT_CLASS}`}
+          className={`w-full flex-1 resize-none ${INPUT_CLASS}`}
           rows={2}
           placeholder="Сообщение… (Enter — отправить, Shift+Enter — перенос)"
           value={input}
@@ -368,11 +428,11 @@ export default function ChatSessionPage() {
           }}
           disabled={running}
         />
-        <div className="flex flex-col gap-1">
-          <Button variant="primary" onClick={() => void send()} disabled={running || !input.trim()}>
+        <div className="flex flex-row gap-1 sm:flex-col">
+          <Button variant="primary" onClick={() => void send()} disabled={running || !input.trim()} className="flex-1 sm:flex-none">
             {running ? '…' : 'Отправить'}
           </Button>
-          <Button variant="ghost" onClick={cancel} disabled={!running}>
+          <Button variant="ghost" onClick={cancel} disabled={!running} className="flex-1 sm:flex-none">
             Отмена
           </Button>
         </div>

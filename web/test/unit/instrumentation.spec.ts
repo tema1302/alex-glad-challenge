@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => {
     serviceImports: 0,
     dbImports: 0,
     scheduleImports: 0,
+    retentionImports: 0,
   };
   return {
     state,
@@ -19,6 +20,7 @@ const mocks = vi.hoisted(() => {
     getAutomation: vi.fn(),
     withDb: vi.fn((fn: () => unknown) => fn()),
     runDueSchedules: vi.fn(async (): Promise<void> => {}),
+    runRetentionIfDue: vi.fn(() => ({ skipped: true })),
   };
 });
 
@@ -42,6 +44,11 @@ vi.mock('../../lib/server/db', () => {
 vi.mock('../../lib/server/blog-schedule-service', () => {
   mocks.state.scheduleImports += 1;
   return { runDueSchedules: mocks.runDueSchedules };
+});
+
+vi.mock('../../lib/server/retention', () => {
+  mocks.state.retentionImports += 1;
+  return { runRetentionIfDue: mocks.runRetentionIfDue };
 });
 
 import { register } from '../../instrumentation';
@@ -93,6 +100,7 @@ beforeEach(() => {
   mocks.withDb.mockClear();
   mocks.runDueSchedules.mockReset();
   mocks.runDueSchedules.mockResolvedValue(undefined);
+  mocks.runRetentionIfDue.mockClear();
   importsBaseline = { ...mocks.state };
 });
 
@@ -159,18 +167,22 @@ describe('instrumentation register', () => {
       expect(mocks.state.serviceImports).toBeGreaterThan(0);
       expect(mocks.state.dbImports).toBeGreaterThan(0);
       expect(mocks.state.scheduleImports).toBeGreaterThan(0);
+      expect(mocks.state.retentionImports).toBeGreaterThan(0);
       expect(mocks.AutomationScheduler).toHaveBeenCalledTimes(1);
       expect(instance.start).toHaveBeenCalledTimes(1);
 
-      // Проводка тика: runDue из конструктора дергает getAutomation().runDue() через withDb.
+      // Проводка тика: runDue из конструктора дергает getAutomation().runDue() напрямую.
       const ctorOpts = mocks.AutomationScheduler.mock.calls[0]?.[0] as
         | { runDue: () => Promise<unknown> }
         | undefined;
       expect(typeof ctorOpts?.runDue).toBe('function');
       await ctorOpts?.runDue();
+      // automation.runDue идёт без withDb (иначе deadlock с publish),
+      // withDb остаётся только у retention.
       expect(mocks.withDb).toHaveBeenCalledTimes(1);
       expect(runDue).toHaveBeenCalledTimes(1);
       expect(mocks.runDueSchedules).toHaveBeenCalledTimes(1);
+      expect(mocks.runRetentionIfDue).toHaveBeenCalledTimes(1);
 
       // Обработчик зарегистрирован поверх существующих.
       expect(process.listenerCount(signal)).toBe(signalSnapshot[signal].length + 1);

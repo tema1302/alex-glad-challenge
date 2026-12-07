@@ -34,7 +34,7 @@ export type {
 export { STYLE_PRESETS, resolveStylePreset, stylePresetLabel, presetSystemPrompt, ANTONOV_SYSTEM_PROMPT } from './stylePreset.js';
 export type { StylePreset } from './stylePreset.js';
 export { DialogDb } from './dialogDb.js';
-export type { ChatRow, MessageRow, SerializedTaskState, PastQaRow } from './dialogDb.js';
+export type { ChatRow, MessageRow, DialogStats, SerializedTaskState, PastQaRow } from './dialogDb.js';
 export { McpStdioClient } from './mcp.js';
 export type { McpTool, McpServerInfo, McpInitResult } from './mcp.js';
 export { McpStdioServer } from './mcpServer.js';

@@ -23,4 +23,19 @@ class NormalizeBaseUrlTest {
     fun `keeps existing trailing slash single`() {
         assertEquals("http://127.0.0.1:3000/", normalizeBaseUrl("http://127.0.0.1:3000/"))
     }
+
+    @Test
+    fun `defaults remote host without scheme to https`() {
+        // B9: http остаётся только для локальной разработки.
+        assertEquals("https://artel.example.com/", normalizeBaseUrl("artel.example.com"))
+        assertEquals("https://192.168.1.50:3000/", normalizeBaseUrl("192.168.1.50:3000"))
+    }
+
+    @Test
+    fun `cleartext allowed only for local hosts`() {
+        assertEquals(true, isCleartextAllowedFor("http://localhost:3000"))
+        assertEquals(true, isCleartextAllowedFor("http://10.0.2.2:3000"))
+        assertEquals(true, isCleartextAllowedFor("https://artel.example.com"))
+        assertEquals(false, isCleartextAllowedFor("http://artel.example.com"))
+    }
 }

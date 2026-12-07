@@ -5,22 +5,36 @@ import { NextRequest } from 'next/server';
 
 process.env.WEB_AUTH_SECRET = 'test-secret-for-vitest';
 process.env.WEB_ADMIN_PASSWORD = 'test-password';
+// schedulerEnabled детерминирован: dotenv не перезаписывает уже заданные ключи.
+process.env.AUTOMATION_ENABLED = '0';
 
-const mocks = vi.hoisted(() => ({
-  listBlogs: vi.fn(),
-  listRules: vi.fn(),
-  listRuns: vi.fn(),
-  upsertRule: vi.fn(),
-  runNow: vi.fn(),
-  award: vi.fn(),
-  notifyAdd: vi.fn(),
-}));
+const mocks = vi.hoisted(() => {
+  const withDbState = { depth: 0 };
+  return {
+    withDbState,
+    listBlogs: vi.fn(),
+    getBlog: vi.fn(),
+    listRules: vi.fn(),
+    listRuns: vi.fn(),
+    upsertRule: vi.fn(),
+    runNow: vi.fn(),
+    award: vi.fn(),
+    notifyAdd: vi.fn(),
+  };
+});
 
 vi.mock('../../lib/server/db', () => ({
-  getBlogDb: vi.fn(() => ({ listBlogs: mocks.listBlogs })),
+  getBlogDb: vi.fn(() => ({ listBlogs: mocks.listBlogs, getBlog: mocks.getBlog })),
   getGamificationDb: vi.fn(() => ({ award: mocks.award })),
   getNotificationDb: vi.fn(() => ({ add: mocks.notifyAdd })),
-  withDb: vi.fn((fn: () => unknown) => fn()),
+  withDb: vi.fn(async (fn: () => unknown) => {
+    mocks.withDbState.depth += 1;
+    try {
+      return await fn();
+    } finally {
+      mocks.withDbState.depth -= 1;
+    }
+  }),
 }));
 
 vi.mock('../../lib/server/automation-service', () => ({
@@ -30,6 +44,12 @@ vi.mock('../../lib/server/automation-service', () => ({
     upsertRule: mocks.upsertRule,
     runNow: mocks.runNow,
   })),
+}));
+
+// Граница замокана (канон route-спеков): чистый детектор архива без core-БД.
+vi.mock('../../lib/server/blogs', () => ({
+  blogArchivedError: (blog: { archived_at: string | null } | null) =>
+    blog?.archived_at ? 'Блог «X» в архиве — верните его из архива' : null,
 }));
 
 let GET: (req: NextRequest) => Promise<Response>;
@@ -43,6 +63,8 @@ beforeAll(async () => {
 
 beforeEach(() => {
   mocks.listBlogs.mockReset().mockReturnValue([{ id: 1, slug: 'main', name: 'Главный', style_preset: 'antonov' }]);
+  // Блог не найден → гард молчит, upsertRule сам бросает «blog not found».
+  mocks.getBlog.mockReset().mockReturnValue(null);
   mocks.listRules.mockReset().mockReturnValue([
     {
       blog_id: 1,
@@ -73,7 +95,7 @@ beforeEach(() => {
     },
   ]);
   mocks.upsertRule.mockReset();
-  mocks.runNow.mockReset().mockResolvedValue({ status: 'success', message: 'Пост создан' });
+  mocks.runNow.mockReset().mockResolvedValue({ status: 'success', message: 'Пост создан', postId: 12 });
   mocks.award.mockReset();
   mocks.notifyAdd.mockReset();
 });
@@ -111,6 +133,7 @@ describe('GET /api/automation', () => {
     expect(res.status).toBe(200);
     await expect(res.json()).resolves.toEqual({
       ok: true,
+      schedulerEnabled: false,
       rules: [
         {
           blogId: 1,
@@ -173,23 +196,56 @@ describe('POST /api/automation', () => {
     await expect(res.json()).resolves.toMatchObject({ error: 'Блог 42 не найден' });
   });
 
-  it('400: тело не подходит ни под configure, ни под run (intervalMinutes < 5)', async () => {
+  it('configure: архивный блог → 400 «архив», upsertRule не зван', async () => {
+    mocks.getBlog.mockReturnValue({ id: 1, archived_at: '2026-01-01T00:00:00.000Z' });
+    const res = await POST(
+      postReq({ action: 'configure', blogId: 1, enabled: false, intervalMinutes: 60, autoPublish: false }),
+    );
+    expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toMatchObject({ error: expect.stringMatching(/архив/i) });
+    expect(mocks.upsertRule).not.toHaveBeenCalled();
+  });
+
+  it('400: тело не подходит под configure (intervalMinutes < 5) — ошибка configure, не run', async () => {
     const res = await POST(postReq({ action: 'configure', blogId: 1, intervalMinutes: 1 }));
     expect(res.status).toBe(400);
+    const body = (await res.json()) as { error: string };
+    // zod-сообщение min(5) из configure-схемы; главное — не `expected "run"`.
+    expect(body.error).toMatch(/greater than or equal to 5/);
+    expect(body.error).not.toMatch(/expected "run"/);
     expect(mocks.upsertRule).not.toHaveBeenCalled();
     expect(mocks.runNow).not.toHaveBeenCalled();
   });
 
-  it('400: неизвестный action', async () => {
+  it('400: без action — понятная ошибка про configure/run, моки не званы', async () => {
+    const res = await POST(postReq({ blogId: 1 }));
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toContain('configure');
+    expect(body.error).toContain('run');
+    expect(body.error).not.toContain('expected "run"');
+    expect(mocks.upsertRule).not.toHaveBeenCalled();
+    expect(mocks.runNow).not.toHaveBeenCalled();
+  });
+
+  it('400: неизвестный action — та же ошибка про configure/run, моки не званы', async () => {
     const res = await POST(postReq({ action: 'delete', blogId: 1 }));
     expect(res.status).toBe(400);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toBe('action: ожидается "configure" или "run"');
+    expect(mocks.upsertRule).not.toHaveBeenCalled();
     expect(mocks.runNow).not.toHaveBeenCalled();
   });
 
   it('run → 200 со статусом прогона; award + уведомление «успех»', async () => {
     const res = await POST(postReq({ action: 'run', blogId: 1 }));
     expect(res.status).toBe(200);
-    await expect(res.json()).resolves.toEqual({ ok: true, status: 'success', message: 'Пост создан' });
+    await expect(res.json()).resolves.toEqual({
+      ok: true,
+      status: 'success',
+      message: 'Пост создан',
+      postId: 12,
+    });
 
     expect(mocks.runNow).toHaveBeenCalledWith(1);
     expect(mocks.award).toHaveBeenCalledWith('automation_run', '1');
@@ -209,6 +265,32 @@ describe('POST /api/automation', () => {
     expect(mocks.notifyAdd).toHaveBeenCalledWith(
       expect.objectContaining({ title: 'Автоматизация: ошибка' }),
     );
+  });
+
+  it('run не держит withDb вокруг runNow (publish снова зовёт withDb)', async () => {
+    mocks.runNow.mockImplementation(async () => {
+      if (mocks.withDbState.depth > 0) throw new Error('nested withDb deadlock');
+      return { status: 'success', message: 'Пост создан', postId: 12 };
+    });
+    const res = await POST(postReq({ action: 'run', blogId: 1 }));
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toMatchObject({ status: 'success' });
+  });
+
+  it('run skipped (аренда занята) → 200 без награды и уведомления', async () => {
+    mocks.runNow.mockResolvedValue({
+      status: 'skipped',
+      message: 'Прогон уже выполняется',
+      postId: null,
+    });
+    const res = await POST(postReq({ action: 'run', blogId: 1 }));
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toMatchObject({
+      status: 'skipped',
+      message: 'Прогон уже выполняется',
+    });
+    expect(mocks.award).not.toHaveBeenCalled();
+    expect(mocks.notifyAdd).not.toHaveBeenCalled();
   });
 
   it('run: runNow бросает → 500 safeMessage', async () => {

@@ -23,7 +23,49 @@
 // без nonce — это не HTML, CSP им не нужен. Fail-closed: env не задан → сессий
 // не бывает → всё кроме публичного уводит на /login.
 import { NextRequest, NextResponse } from 'next/server';
-import { SESSION_COOKIE, isValidSession, isMobileAuthed } from './lib/auth';
+import {
+  SESSION_COOKIE,
+  SESSION_COOKIE_LEGACY,
+  isValidSession,
+  isMobileAuthed,
+} from './lib/auth';
+import { getConfiguredPublicOrigin } from './lib/public-origin';
+
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+/**
+ * B5: CSRF-защита для мутирующих /api/*. Браузер шлёт Origin (fetch/form POST)
+ * и Sec-Fetch-Site; чужой Origin или cross-site → 403. Запросы без Origin
+ * (curl, Android-клиент, серверные скрипты) не ослабляют cookie-сессию: они
+ * не могут прочитать cookie, а CSRF требует именно браузерного контекста.
+ */
+function isTrustedMutation(request: NextRequest): boolean {
+  if (request.headers.get('sec-fetch-site') === 'cross-site') return false;
+  const origin = request.headers.get('origin');
+  if (!origin) return true;
+  let originHost: string;
+  try {
+    originHost = new URL(origin).host;
+  } catch {
+    return false;
+  }
+  const expectedHost =
+    request.headers.get('x-forwarded-host') ??
+    request.headers.get('host') ??
+    request.nextUrl.host;
+  // Same-origin по фактическому Host — основной случай (локально/за прокси).
+  if (originHost === expectedHost) return true;
+  const envOrigin = getConfiguredPublicOrigin();
+  if (envOrigin) {
+    try {
+      // Публичный origin нужен, когда Host внутри прокси не совпадает с браузерным.
+      return new URL(envOrigin).host === originHost;
+    } catch {
+      // некорректный env — остаёмся на проверке по Host
+    }
+  }
+  return false;
+}
 
 // Публичные пути: точное совпадение pathname (префиксы не открываем). /jira, /demo и их
 // API открыты одновременно — иначе гость получает 401/редирект вместо формы.
@@ -71,6 +113,9 @@ export function middleware(request: NextRequest) {
 
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set('x-nonce', nonce);
+  // Pathname для server-layout: layout в App Router не получает pathname, а лендингу
+  // нужен full-bleed (без admin-контейнера) даже когда его смотрит админ.
+  requestHeaders.set('x-pathname', request.nextUrl.pathname);
   requestHeaders.set('Content-Security-Policy', csp);
 
   const response = NextResponse.next({
@@ -80,7 +125,22 @@ export function middleware(request: NextRequest) {
 
   // --- Admin-auth гейт (day 36) ---
   const { pathname } = request.nextUrl;
-  const cookieAuthed = isValidSession(request.cookies.get(SESSION_COOKIE)?.value);
+
+  if (
+    pathname.startsWith('/api') &&
+    MUTATING_METHODS.has(request.method) &&
+    !isTrustedMutation(request)
+  ) {
+    return NextResponse.json(
+      { error: 'cross-origin request blocked' },
+      { status: 403, headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
+
+  const cookieAuthed = isValidSession(
+    request.cookies.get(SESSION_COOKIE)?.value ??
+      request.cookies.get(SESSION_COOKIE_LEGACY)?.value,
+  );
   // Мобильный клиент: Bearer (session-токен из /api/mobile/login или статический
   // MOBILE_API_TOKEN автоматизации) даёт доступ к /api/*, но не к страницам.
   const apiMobileAuthed = pathname.startsWith('/api') && isMobileAuthed(request);
@@ -107,8 +167,7 @@ export function middleware(request: NextRequest) {
     const proto =
       request.headers.get('x-forwarded-proto') ??
       (rawHost && (rawHost.startsWith('localhost:') || rawHost.startsWith('127.')) ? 'http' : 'https');
-    const envOrigin = process.env.WEB_PUBLIC_ORIGIN?.trim();
-    const base = envOrigin || (rawHost ? `${proto}://${rawHost}` : request.url);
+    const envOrigin = getConfiguredPublicOrigin();    const base = envOrigin || (rawHost ? `${proto}://${rawHost}` : request.url);
     return NextResponse.redirect(
       new URL(`/login?next=${encodeURIComponent(pathname)}`, base),
       302,
@@ -123,17 +182,15 @@ export const config = {
   // уважает и топ-левел `export const runtime` (см. комментарий в шапке).
   runtime: 'nodejs',
   matcher: [
-    // Всё, кроме API, статики, картинок next/image, favicon. Prefetch-запросы пропускаем.
-    {
-      source: '/((?!api|_next/static|_next/image|favicon.ico).*)',
-      missing: [
-        { type: 'header', key: 'next-router-prefetch' },
-        { type: 'header', key: 'purpose', value: 'prefetch' },
-      ],
-    },
-    // API — отдельным entry БЕЗ prefetch-исключения: крафтовый next-router-prefetch-хедер
-    // не должен обходить auth для /api/*. Prefetch-утечка страниц невозможна: все роуты
-    // динамические (layout await headers()), prefetch динамических страниц payload не отдаёт.
+    // Всё, кроме API, статики, картинок next/image, favicon.
+    //
+    // Prefetch-исключения здесь НЕТ и не должно быть. `missing` пропускает entry,
+    // если любой из хедеров пришёл с запросом; `Purpose: prefetch` Next App Router
+    // не использует, но крафтовый заголовок отключал middleware и отдавал
+    // SSR-контент защищённых страниц без cookie. Все страницы force-dynamic,
+    // выигрыш от пропуска prefetch близок к нулю — fail-closed важнее.
+    { source: '/((?!api|_next/static|_next/image|favicon.ico).*)' },
+    // API — отдельным entry. Auth здесь безусловный.
     { source: '/api/:path*' },
   ],
 };

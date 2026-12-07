@@ -2,7 +2,9 @@
 // instructions (8000), model select из /api/models (null = «По умолчанию»),
 // еженедельные день/время + collapsible «Дополнительно» (timezone, variants,
 // enabled, autoPublish). Сохранение: POST create / PATCH по id (не PUT).
-// presetKey read-only (server-managed) — не редактируется и не отправляется.
+// presetKey read-only (server-managed) — не редактируется и не отправляется;
+// у храмового пресета variants зафиксирован 1 (verbatim, ротация углов не
+// применяется — R13). Угол подачи в v2-модалке отложен (issue), не редактируется.
 // Ошибки — inline в модалке (400/404/409/503 из {error}), не toast-only.
 'use client';
 
@@ -93,7 +95,8 @@ export function ScheduleTaskDialog({
     setDayOfWeek(task?.dayOfWeek ?? 6);
     setTimeLocal(task?.timeLocal ?? '10:00');
     setTimezone(task?.timezone ?? 'Europe/Moscow');
-    setVariants(task?.variants ?? 1);
+    // R13: preset — verbatim-режим, вариантов всегда 1; сервер (seed) держит то же.
+    setVariants(task?.presetKey ? 1 : task?.variants ?? 1);
     setEnabled(task?.enabled ?? true);
     setAutoPublish(task ? (task.autoPublish === null ? '' : task.autoPublish ? '1' : '0') : '');
     setAdvancedOpen(false);
@@ -150,7 +153,7 @@ export function ScheduleTaskDialog({
     }
 
     // presetKey/topic/id не отправляются: presetKey — server-managed, topic —
-    // legacy-поле (PATCH absent → без изменений).
+    // legacy-поле (PATCH absent → без изменений). У пресета variants фиксирован 1.
     const body = {
       title: cleanTitle,
       instructions,
@@ -158,7 +161,7 @@ export function ScheduleTaskDialog({
       timeLocal,
       timezone: cleanTimezone,
       model: model === '' ? null : model,
-      variants,
+      variants: isPreset ? 1 : variants,
       enabled,
       autoPublish: autoPublish === '' ? null : autoPublish === '1',
     };
@@ -187,6 +190,7 @@ export function ScheduleTaskDialog({
     }
   };
 
+  const isPreset = task?.presetKey != null;
   const defaultOptionLabel = defaultLabel ? `По умолчанию (${defaultLabel})` : 'По умолчанию';
   // Текущая модель задачи могла выпасть из allowlist — показываем её, чтобы
   // select не сбрасывал значение молча (сервер всё равно проверит membership).
@@ -209,7 +213,15 @@ export function ScheduleTaskDialog({
       }
     >
       <div className="space-y-3">
-        {task?.presetKey ? <Badge tone="accent">храмовый пресет</Badge> : null}
+        {isPreset ? (
+          <div className="space-y-1">
+            <Badge tone="accent">храмовый пресет</Badge>
+            <p className="text-xs leading-relaxed text-dim">
+              Инструкции выполняются дословно (verbatim), без шапки канала и угла подачи;
+              вариантов всегда 1 — пресет задан сервером.
+            </p>
+          </div>
+        ) : null}
         <div>
           <Field id="schedule-task-title" label="Название задачи">
             <input
@@ -278,8 +290,17 @@ export function ScheduleTaskDialog({
                   disabled={saving}
                 />
               </Field>
-              <Field id="schedule-task-variants" label="Вариантов поста">
-                <select className={INPUT_CLASS} value={variants} onChange={(e) => setVariants(Number(e.target.value))} disabled={saving}>
+              <Field
+                id="schedule-task-variants"
+                label="Вариантов поста"
+                hint={isPreset ? 'Храмовый пресет: всегда 1 вариант (verbatim).' : undefined}
+              >
+                <select
+                  className={INPUT_CLASS}
+                  value={isPreset ? 1 : variants}
+                  onChange={(e) => setVariants(Number(e.target.value))}
+                  disabled={saving || isPreset}
+                >
                   <option value={1}>1</option>
                   <option value={2}>2</option>
                   <option value={3}>3</option>

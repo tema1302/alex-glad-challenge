@@ -7,7 +7,17 @@ import kotlinx.coroutines.flow.map
 sealed interface Session {
     data object Loading : Session
     data object Disconnected : Session
+
+    /** Токен стёрт серверным 401 — экран входа должен объяснить, почему. */
+    data object Expired : Session
     data class Connected(val credentials: Credentials) : Session
+}
+
+/** Чистое правило состояния: credentials важнее флага (после повторного входа — Connected). */
+internal fun resolveSession(credentials: Credentials?, expired: Boolean): Session = when {
+    credentials != null -> Session.Connected(credentials)
+    expired -> Session.Expired
+    else -> Session.Disconnected
 }
 
 /**
@@ -16,9 +26,6 @@ sealed interface Session {
 class SessionManager(private val store: CredentialsStore) {
 
     val session: Flow<Session> = store.settings.map { settings ->
-        when (val credentials = settings.credentials) {
-            null -> Session.Disconnected
-            else -> Session.Connected(credentials)
-        }
+        resolveSession(settings.credentials, settings.sessionExpired)
     }
 }

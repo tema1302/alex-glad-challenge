@@ -13,6 +13,8 @@ import type { ScheduleTask } from '../../app/blog/settings/[slug]/ScheduleTaskDi
 let search = '';
 vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(search),
+  usePathname: () => '/blog/settings/nevsky-hram',
+  useRouter: () => ({ push: vi.fn(), back: vi.fn() }),
 }));
 
 afterEach(() => {
@@ -235,9 +237,11 @@ describe('Расписание v2 — карточки задач', () => {
     expect(sat.getByText('включена')).toBeInTheDocument();
     expect(sun.getByText('выключена')).toBeInTheDocument();
     expect(sat.getAllByText('храмовый пресет')).toHaveLength(1);
-    // Последний прогон (id DESC) — error; более старый success не показывается.
-    expect(sat.getByText('error')).toBeInTheDocument();
+    // Последний прогон (id DESC) — error (main RUN_STATUS_META: «ошибка» в
+    // локальном времени, без сырого кода/UTC ISO); старый success не показывается.
+    expect(sat.getByText('ошибка')).toBeInTheDocument();
     expect(sat.queryByText('success')).toBeNull();
+    expect(sat.queryByText('2026-12-06T10:00:00Z')).toBeNull();
     expect(sun.getByText('запусков не было')).toBeInTheDocument();
     expect(sun.getByRole('button', { name: 'Выполнить сейчас' })).toBeDisabled();
   });
@@ -280,13 +284,16 @@ describe('Модалка задачи', () => {
     expect(d.getByLabelText('День недели')).toHaveValue('0');
     expect(d.getByLabelText('Время')).toHaveValue('10:00');
     expect(d.getByText('храмовый пресет')).toBeInTheDocument();
+    expect(d.getByText(/Инструкции выполняются дословно/)).toBeInTheDocument();
     expect(d.getByText('Еженедельно')).toBeInTheDocument();
 
     // «Дополнительно» свёрнуто: полей нет; раскрытие показывает tri-state autoPublish.
     expect(d.queryByLabelText('Таймзона (IANA)')).toBeNull();
     await user.click(d.getByRole('button', { name: 'Дополнительно' }));
     expect(d.getByLabelText('Таймзона (IANA)')).toHaveValue('Europe/Moscow');
+    // R13: у храмового пресета variants зафиксирован 1, контрол disabled.
     expect(d.getByLabelText('Вариантов поста')).toHaveValue('1');
+    expect(d.getByLabelText('Вариантов поста')).toBeDisabled();
     expect(d.getByLabelText('Задача включена')).not.toBeChecked();
     expect(d.getByLabelText('Автопубликация')).toHaveValue('');
     expect(d.getByRole('option', { name: 'Наследовать правило блога' })).toBeInTheDocument();
@@ -452,11 +459,15 @@ describe('Выполнить сейчас / Удалить', () => {
       expect(bodyOf(calls[0])).toEqual({});
     });
     expect(await screen.findByText(/создан черновик/)).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'пост #88' })).toHaveAttribute('href', '/blog/posts/88');
+    // Ссылка на пост есть и в outcome-баннере, и в last-run карточки (merged):
+    // проверяем, что обе ведут на созданный пост, не фиксируя количество.
+    const postLinks = screen.getAllByRole('link', { name: 'пост #88' });
+    expect(postLinks.length).toBeGreaterThanOrEqual(1);
+    expect(postLinks.every((a) => a.getAttribute('href') === '/blog/posts/88')).toBe(true);
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     // runs обновлены повторным GET расписания (первичный load + refresh).
     expect(callsTo(fn, `${BASE}/schedule`, 'GET').length).toBeGreaterThanOrEqual(2);
-    expect(within(screen.getByTestId('schedule-task-11')).getByText('success')).toBeInTheDocument();
+    expect(within(screen.getByTestId('schedule-task-11')).getByText('готово')).toBeInTheDocument();
   });
 
   it('error-run (fail-closed календарь) виден честно, без поста', async () => {

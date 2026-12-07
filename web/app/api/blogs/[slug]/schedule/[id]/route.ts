@@ -8,11 +8,16 @@ import { NextRequest } from 'next/server';
 import { requireApiAuth } from '../../../../../../lib/auth';
 import { blogScheduleTaskPatchSchema } from '../../../../../../lib/shared/forms';
 import { getBlogScheduleStore } from '../../../../../../lib/server/blog-schedule-service';
-import { ScheduleConflictError, ScheduleNotFoundError } from '../../../../../../lib/server/challenge';
+import {
+  autoPublishFromColumn,
+  ScheduleConflictError,
+  ScheduleNotFoundError,
+} from '../../../../../../lib/server/challenge';
 import { getBlogDb, withDb } from '../../../../../../lib/server/db';
 import { getModelAllowlist, isBlogTasksV2Enabled } from '../../../../../../lib/server/env';
 import { jsonError, jsonOk } from '../../../../../../lib/server/http';
 import { safeMessage } from '../../../../../../lib/server/safe-message';
+import { humanizeBlogError } from '../../../../../../lib/shared/blog-errors';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -28,8 +33,9 @@ interface BlogScheduleTaskDto {
   timezone: string;
   topic: string;
   variants: number;
-  enabled: boolean;
   autoPublish: boolean | null;
+  angle: string | null;
+  enabled: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -50,8 +56,9 @@ function toDto(r: {
   model: string | null;
   preset_key: string | null;
   variants: number;
+  auto_publish: number;
+  angle: string | null;
   enabled: number;
-  auto_publish: number | null;
   created_at: string;
   updated_at: string;
 }): BlogScheduleTaskDto {
@@ -66,20 +73,21 @@ function toDto(r: {
     timezone: r.timezone,
     topic: r.topic,
     variants: r.variants,
+    autoPublish: autoPublishFromColumn(r.auto_publish),
+    angle: r.angle ?? null,
     enabled: r.enabled === 1,
-    autoPublish: r.auto_publish === null ? null : r.auto_publish === 1,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
 }
 
 // Типизированные ошибки core → коды контракта (§3.4): конфликт 409, not-found 404,
-// RangeError/zod и прочее → 400 (fallback как сегодня). Наружу — safeMessage.
+// RangeError/zod и прочее → 400 (humanize — как в main). Наружу — safeMessage.
 function scheduleError(e: unknown): Response {
   const message = safeMessage(e instanceof Error ? e.message : 'schedule request failed');
   if (e instanceof ScheduleConflictError) return jsonError(message, 409);
   if (e instanceof ScheduleNotFoundError) return jsonError(message, 404);
-  return jsonError(message, 400);
+  return jsonError(humanizeBlogError(message), 400);
 }
 
 function parseId(raw: string): number | null {

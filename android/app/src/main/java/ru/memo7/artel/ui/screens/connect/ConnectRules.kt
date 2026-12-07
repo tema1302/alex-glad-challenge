@@ -8,6 +8,9 @@ object ConnectRules {
     fun validate(serverUrl: String, password: String): String? {
         if (serverUrl.trim().isEmpty()) return "Введите адрес сервера"
         if (password.trim().isEmpty()) return "Введите пароль"
+        if (!ru.memo7.artel.data.isCleartextAllowedFor(serverUrl)) {
+            return "Незащищённый http:// разрешён только для localhost/10.0.2.2. Для сервера укажите https://"
+        }
         return null
     }
 

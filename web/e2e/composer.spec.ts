@@ -43,11 +43,17 @@ test.describe('TG-компоузер (админ)', () => {
   });
 
   test('confirm показывает канал и предупреждение; Esc отменяет — БЕЗ отправки', async ({ page }) => {
+    const settings = (await (await page.request.get('/api/settings')).json()) as {
+      botChannelLabel?: string | null;
+    };
+    test.skip(!settings.botChannelLabel, 'TG-бот не настроен в .env');
     const textarea = page.getByPlaceholder('Текст поста (HTML-разметка разрешена)…');
     // Литеральные уголки рядом с разметкой: превью (tgVisibleText) обязано
     // сохранить «5 < 10 > 3» как видимый текст, а не вырезать «< 10 >» как тег.
     await textarea.fill('<b>e2e</b> confirm: 5 < 10 > 3');
-    await page.getByRole('button', { name: /^Опубликовать$/ }).click();
+    const publish = page.getByRole('button', { name: /^Опубликовать$/ });
+    await expect(publish).toBeEnabled();
+    await publish.click();
 
     const dialog = page.getByRole('dialog');
     await expect(dialog).toContainText('Отправить в канал?');

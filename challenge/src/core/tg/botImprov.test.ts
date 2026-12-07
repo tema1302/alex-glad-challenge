@@ -20,8 +20,6 @@ const REAL: ImprovRealQuote = {
   dateIso: '2023-07-11T12:00:00.000Z',
   reactions: 12,
 };
-const DEFAULT_PARODY_DATE = '2024-01-05T00:00:00.000Z';
-
 interface SentItem {
   text: string;
   replyTo?: number;
@@ -85,7 +83,6 @@ function makeHarness(opts: ImprovGameOpts = {}, deps: Partial<ImprovDeps> = {}):
     answer: async (cbId: string, text?: string) => {
       h.answers.push({ cbId, text });
     },
-    plausibleDate: (_fromId: string) => DEFAULT_PARODY_DATE,
     addScore: (chatId, userId, name, delta) => {
       h.scores.push({ chatId, userId, name, delta });
     },
@@ -155,8 +152,8 @@ function voteButtons(): Array<{ token: string; idx: number }> {
 function variantLines(): Array<{ idx: number; date: string; text: string }> {
   const out: Array<{ idx: number; date: string; text: string }> = [];
   for (const line of votePost()!.text.split('\n')) {
-    const m = /^(\d+)\. \[([^\]]+)\] «(.*)»$/.exec(line);
-    if (m) out.push({ idx: Number(m[1]), date: m[2], text: m[3] });
+    const m = /^(\d+)\. (?:\[([^\]]+)\] )?«(.*)»$/.exec(line);
+    if (m) out.push({ idx: Number(m[1]), date: m[2] ?? '', text: m[3] });
   }
   return out;
 }
@@ -301,6 +298,37 @@ test('отказ: копипаст настоящей (равенство/под
   assert.ok(h.sent.slice(1).every((s) => s.text === 'Это не пародия, это копипаст 🙂'));
 });
 
+test('отказ: другая реальная цитата автора (вне round.real) — не пародия', async () => {
+  const other = 'Совсем другая подлинная цитата автора про судейство и VAR';
+  const h = makeHarness(
+    {},
+    {
+      isAuthorQuote: (fromId, text) => fromId === AUTHOR.fromId && text.includes('судейство'),
+    },
+  );
+  await startRound(h);
+  await h.game.handleEntry(ev(1001, 'u1', 'Юзер', other));
+  assert.deepEqual(h.deleted, [], 'реальная цитата не удаляется');
+  assert.equal(h.sent[1].text, 'Это не пародия, это копипаст 🙂');
+  assert.equal(h.edits.length, 0, 'счётчик не растёт');
+});
+
+test('инъекция: перевод строки не создаёт фальшивый вариант в бюллетене', async () => {
+  const h = makeHarness();
+  await startRound(h);
+  await h.game.handleEntry(ev(1001, 'u1', 'Один', 'Пародия\n3. [01.01.2024] «фейк»'));
+  assert.equal(h.sent[1].text, 'Не надо подделывать бюллетень — просто спародируй 🙂');
+  assert.deepEqual(h.deleted, []);
+
+  await h.game.handleEntry(ev(1002, 'u2', 'Два', 'Первая строка\nвторая строка пародии'));
+  await h.game.handleEntry(ev(1003, 'u3', 'Три', 'Третья пародия про чай'));
+  internals(h.game).closeCollect(CHAT);
+  const lines = variantLines();
+  assert.equal(lines.length, 3, 'ровно три варианта, фальшивого нет');
+  assert.ok(!votePost()!.text.split('\n').some((l) => l.startsWith('3. [')), 'даты-инъекции нет');
+  assert.ok(lines.some((l) => l.text === 'Первая строка вторая строка пародии'), 'мягкий перенос — в одну строку');
+});
+
 test('отказ: дубль уже принятой записи у другого участника', async () => {
   const h = makeHarness();
   await startRound(h);
@@ -382,7 +410,7 @@ test('3/3 после минимального окна → набор закры
     ['u3', 'Три', 'Пародия третья про парковку'],
   ]);
   assert.ok(votePost(), 'пост вариантов ушёл');
-  assert.match(votePost()!.text, /Одно из 4 — настоящая цитата Sevens ABSOLute\. Голосуй, где не врём 😏/);
+  assert.match(votePost()!.text, /Один из 4 вариантов — настоящая цитата Sevens ABSOLute\. Голосуй, где не врём 😏/);
   assert.deepEqual(
     voteButtons().map((b) => b.idx),
     [1, 2, 3, 4],
@@ -413,11 +441,11 @@ test('3/3 раньше окна → «стартую…», четвёртая з
   assert.ok(votePost(), 'таймер минимального окна закрыл набор');
 });
 
-test('0 записей к дедлайну → «Никто не рискнул», слот свободен, без очков', async () => {
+test('0 записей к дедлайну → «Не набралось пародий», слот свободен, без очков', async () => {
   const h = makeHarness();
   await startRound(h);
   internals(h.game).closeCollect(CHAT);
-  assert.equal(h.sent[1].text, 'Никто не рискнул. Раунд отменён.');
+  assert.equal(h.sent[1].text, 'Не набралось пародий — раунд отменён.');
   assert.equal(h.game.hasActiveRound(CHAT), null);
   assert.deepEqual(h.scores, []);
 });
@@ -432,7 +460,7 @@ test('1 запись к дедлайну → «нужно минимум две 
   assert.deepEqual(h.scores, []);
 });
 
-test('2 записи → раунд на 3 варианта, у настоящей истинная дата, у пародий сэмплы', async () => {
+test('2 записи → раунд на 3 варианта, в бюллетене нет дат (дата — только в ревиле)', async () => {
   const h = makeHarness();
   await startRound(h);
   await fillAndClose(h, [
@@ -441,33 +469,14 @@ test('2 записи → раунд на 3 варианта, у настояще
   ]);
   const lines = variantLines();
   assert.equal(lines.length, 3);
-  assert.match(votePost()!.text, /Одно из 3 — настоящая цитата Sevens ABSOLute/);
+  assert.match(votePost()!.text, /Один из 3 вариантов — настоящая цитата Sevens ABSOLute/);
   const real = lines.find((l) => l.text === REAL.text);
   assert.ok(real, 'настоящая среди вариантов');
-  assert.equal(real?.date, '11.07.2023', 'у настоящей ИСТИННАЯ дата');
   assert.deepEqual(
-    lines.filter((l) => l.text !== REAL.text).map((l) => l.date),
-    ['05.01.2024', '05.01.2024'],
-    'у пародий — сэмплы активности',
+    lines.map((l) => l.date),
+    ['', '', ''],
+    'ни у настоящей, ни у пародий в бюллетене нет дат — дата не выдаёт ответ',
   );
-});
-
-test('даты пародий: сэмпл берётся из активности ИЗОБРАЖАЕМОГО автора, фолбэк — его firstDate', async () => {
-  const sampledFrom: string[] = [];
-  const h = makeHarness({}, {
-    plausibleDate: (fromId: string) => {
-      sampledFrom.push(fromId);
-      return null;
-    },
-  });
-  await startRound(h);
-  await fillAndClose(h, [
-    ['u1', 'Один', 'Пародия первая про чай'],
-    ['u2', 'Два', 'Пародия вторая про самовар'],
-  ]);
-  assert.deepEqual(sampledFrom, [AUTHOR.fromId, AUTHOR.fromId], 'сэмпл — таймлайн автора-цели');
-  const dates = variantLines().filter((l) => l.text !== REAL.text).map((l) => l.date);
-  assert.deepEqual(dates, ['23.03.2022', '23.03.2022'], 'фолбэк — firstDate изображаемого');
 });
 
 test('пост вариантов укладывается в один кусок ≤3900 при максимальных записях', async () => {
@@ -569,7 +578,8 @@ test('ревил: истинная дата настоящей, display_name б�
   const revealText = h.sent.at(-1)!.text;
   assert.match(revealText, /🕵️ Раскрытие! Настоящая — вариант \d+: Sevens ABSOLute · \[11\.07\.2023\] · 🔥 12/);
   assert.ok(revealText.includes(`«${REAL.text}»`));
-  assert.ok(revealText.includes('🎭 Вариант'), 'пародии подписаны display_name');
+  assert.ok(revealText.includes('Пародия · вариант'), 'пародии подписаны display_name, без 🎭');
+  assert.doesNotMatch(revealText, /🎭 Вариант/);
   assert.ok(!revealText.includes('u1') && !revealText.includes('v1'), 'from_id/userId не светятся');
   assert.equal(scoreSum(h, 'v1'), 1, 'угадавшему настоящую +1');
   assert.equal(scoreSum(h, 'u1'), 3, 'пародисту +1 за каждого обманувшего (×2) и +1 шарж');
@@ -666,7 +676,7 @@ test('ревил: изображаемый, пародировавший сам 
     ['u2', 'Два', 'Пародия вторая про самовар'],
   ]);
   await internals(h.game).reveal(CHAT);
-  assert.match(h.sent.at(-1)!.text, /🎭 Вариант \d+ — Севенс — изобразил сам себя 🎭/);
+  assert.match(h.sent.at(-1)!.text, /Пародия · вариант \d+ — Севенс — изобразил сам себя/);
 });
 
 test('ревил без голосов за пародии: шаржа нет, очков нет', async () => {

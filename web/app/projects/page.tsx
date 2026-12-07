@@ -37,22 +37,34 @@ export default function ProjectsPage() {
   const [dueAt, setDueAt] = useState('');
 
   const loadProjects = useCallback(async () => {
+    setError(null);
     try {
       const r = await fetch('/api/workspace/projects');
-      const data = (await r.json()) as { projects: Project[] };
-      setProjects(data.projects);
+      if (!r.ok) {
+        setError(`не удалось загрузить проекты (HTTP ${r.status})`);
+        return;
+      }
+      const data = (await r.json()) as { projects?: Project[] };
+      setProjects(Array.isArray(data.projects) ? data.projects : []);
     } catch {
       setError('не удалось загрузить проекты');
     }
   }, []);
 
   const loadItems = useCallback(async (projectId: number) => {
+    setError(null);
     try {
       const r = await fetch(`/api/workspace/items?projectId=${projectId}`);
-      const data = (await r.json()) as { items: Item[] };
-      setItems(data.items);
+      if (!r.ok) {
+        setError(`не удалось загрузить элементы (HTTP ${r.status})`);
+        setItems([]);
+        return;
+      }
+      const data = (await r.json()) as { items?: Item[] };
+      setItems(Array.isArray(data.items) ? data.items : []);
     } catch {
       setError('не удалось загрузить элементы');
+      setItems([]);
     }
   }, []);
 
@@ -92,22 +104,40 @@ export default function ProjectsPage() {
   };
 
   const toggle = async (item: Item) => {
-    await fetch('/api/workspace/items/' + item.id, {
+    const r = await fetch('/api/workspace/items/' + item.id, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id: item.id, done: !item.done }),
     });
+    if (!r.ok) {
+      setError(`не удалось обновить задачу (HTTP ${r.status})`);
+      return;
+    }
     if (active != null) await loadItems(active);
   };
 
   return (
     <div className="space-y-6">
       <SectionHead code="product · workspace" title="Проекты и папки" description="Рабочие проекты: задачи, заметки и ссылки с дедлайнами для календаря." />
-      {error ? <p className="text-sm text-err">{error}</p> : null}
+      {error ? (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm text-err">{error}</p>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              void loadProjects();
+              if (active != null) void loadItems(active);
+            }}
+          >
+            Повторить
+          </Button>
+        </div>
+      ) : null}
 
       <Card label="Новый проект">
         <div className="flex gap-2">
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Название проекта" className={INPUT_CLASS} />
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Название проекта" aria-label="Название проекта" className={INPUT_CLASS} />
           <Button variant="primary" onClick={createProject}>Создать</Button>
         </div>
       </Card>
@@ -116,8 +146,10 @@ export default function ProjectsPage() {
         {projects.map((p) => (
           <button
             key={p.id}
+            type="button"
+            aria-pressed={active === p.id}
             onClick={() => setActive(p.id)}
-            className={`rounded-xl border p-4 text-left transition-colors ${
+            className={`rounded-xl border p-4 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-dim ${
               active === p.id ? 'border-accent bg-surface-2' : 'border-line bg-surface hover:bg-surface-2'
             }`}
           >
@@ -131,13 +163,13 @@ export default function ProjectsPage() {
       {active != null ? (
         <Card label="Элементы">
           <div className="mb-3 flex flex-wrap gap-2">
-            <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Что сделать" className={`flex-1 ${INPUT_CLASS}`} />
-            <select value={kind} onChange={(e) => setKind(e.target.value as 'note' | 'task' | 'link')} className={INPUT_CLASS}>
+            <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Что сделать" aria-label="Что сделать" className={`flex-1 ${INPUT_CLASS}`} />
+            <select value={kind} onChange={(e) => setKind(e.target.value as 'note' | 'task' | 'link')} aria-label="Тип элемента" className={INPUT_CLASS}>
               <option value="task">задача</option>
               <option value="note">заметка</option>
               <option value="link">ссылка</option>
             </select>
-            <input type="date" value={dueAt} onChange={(e) => setDueAt(e.target.value)} className={INPUT_CLASS} />
+            <input type="date" value={dueAt} onChange={(e) => setDueAt(e.target.value)} aria-label="Дедлайн" className={INPUT_CLASS} />
             <Button variant="primary" onClick={createItem}>+</Button>
           </div>
           {items.length === 0 ? (
@@ -146,7 +178,7 @@ export default function ProjectsPage() {
             <ul className="space-y-2">
               {items.map((it) => (
                 <li key={it.id} className="flex items-center gap-3 rounded-lg border border-line bg-surface px-3 py-2">
-                  <input type="checkbox" checked={it.done} onChange={() => toggle(it)} className="h-4 w-4 accent-accent" />
+                  <input type="checkbox" checked={it.done} onChange={() => toggle(it)} aria-label={`Выполнено: ${it.title}`} className="h-4 w-4 accent-accent" />
                   <div className="min-w-0 flex-1">
                     <p className={`truncate text-sm ${it.done ? 'text-dim line-through' : 'text-ink'}`}>{it.title}</p>
                     {it.dueAt ? <p className="text-xs text-dim">до {it.dueAt.slice(0, 10)}</p> : null}

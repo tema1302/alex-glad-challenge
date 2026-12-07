@@ -11,15 +11,28 @@ class BlogSseParserTest {
     private fun drainNews(text: String): Pair<List<BlogStreamEvent.NewsEvent>, String> {
         val buffer = StringBuilder(text)
         val events = mutableListOf<BlogStreamEvent.NewsEvent>()
-        BlogSseParser.drainNews(buffer) { events += it }
+        SseParser.drain(buffer) { payload -> BlogSseParser.parseNews(payload) { events += it } }
         return events to buffer.toString()
     }
 
     private fun drainScout(text: String): Pair<List<BlogStreamEvent.ScoutEvent>, String> {
         val buffer = StringBuilder(text)
         val events = mutableListOf<BlogStreamEvent.ScoutEvent>()
-        BlogSseParser.drainScout(buffer) { events += it }
+        SseParser.drain(buffer) { payload -> BlogSseParser.parseScout(payload) { events += it } }
         return events to buffer.toString()
+    }
+
+    @Test
+    fun `payload от generic sseStream без data-префикса декодируется`() {
+        val events = mutableListOf<BlogStreamEvent.ScoutEvent>()
+        val ok = BlogSseParser.parseScout(
+            "{\"type\":\"done\",\"ranked\":[],\"agents\":[{\"agent\":\"rss\",\"count\":1,\"error\":null}]}",
+        ) { events += it }
+        assertTrue(ok)
+        assertEquals(
+            listOf(BlogStreamEvent.ScoutEvent.Done(emptyList(), listOf(ScoutAgentDto("rss", 1, null)))),
+            events,
+        )
     }
 
     @Test
@@ -33,7 +46,7 @@ class BlogSseParserTest {
                 BlogStreamEvent.NewsEvent.Stage("start"),
                 BlogStreamEvent.NewsEvent.Done(
                     post = null,
-                    topNews = listOf(TopNewsDto("Гол", 9.5, "топ")),
+                    topNews = listOf(TopNewsDto(title = "Гол", score = 9.5, why = "топ")),
                     verdict = "ok",
                     notice = null,
                 ),
@@ -112,6 +125,38 @@ class BlogSseParserTest {
             events,
         )
         assertEquals("", remainder)
+    }
+
+    @Test
+    fun `scout done декодирует topics агентов`() {
+        val (events, remainder) = drainScout(
+            "data: {\"type\":\"done\",\"ranked\":[],\"agents\":[" +
+                "{\"agent\":\"twitter\",\"count\":2,\"error\":null,\"topics\":[" +
+                "{\"title\":\"Пост о хайпе\",\"url\":\"https://x.com/markrstats/status/1\",\"source\":\"twitter/markrstats\"}," +
+                "{\"title\":\"Без ссылки\",\"url\":null,\"source\":\"twitter/other\"}]}]}\n\n",
+        )
+        val done = events.single() as BlogStreamEvent.ScoutEvent.Done
+        assertEquals(
+            listOf(
+                ScoutAgentTopicDto(
+                    title = "Пост о хайпе",
+                    url = "https://x.com/markrstats/status/1",
+                    source = "twitter/markrstats",
+                ),
+                ScoutAgentTopicDto(title = "Без ссылки", url = null, source = "twitter/other"),
+            ),
+            done.agents.single().topics,
+        )
+        assertEquals("", remainder)
+    }
+
+    @Test
+    fun `scout done без topics даёт пустой список`() {
+        val (events, _) = drainScout(
+            "data: {\"type\":\"done\",\"ranked\":[],\"agents\":[{\"agent\":\"rss\",\"count\":1,\"error\":null}]}\n\n",
+        )
+        val done = events.single() as BlogStreamEvent.ScoutEvent.Done
+        assertEquals(emptyList<ScoutAgentTopicDto>(), done.agents.single().topics)
     }
 
     @Test

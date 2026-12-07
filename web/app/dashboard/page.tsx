@@ -12,6 +12,7 @@ import type { ComponentType, ReactNode } from 'react';
 import { getBlogDb, getDialogDb, getRagStore, getTgStore, withDb } from '../../lib/server/db';
 import { getKeysStatus } from '../../lib/server/env';
 import { readBlogPulse } from '../../lib/server/blogs';
+import { getWebSessionStore } from '../../lib/server/web-session-store';
 import { BlogPulse } from './BlogPulse';
 import { SectionHead } from '../components/ui/SectionHead';
 import { SectionLabel } from '../components/ui/SectionLabel';
@@ -67,7 +68,7 @@ async function readStats(): Promise<DashboardStats> {
     const tg = getTgStore();
     const dialog = getDialogDb();
     const tgStats = tg.stats();
-    const chats = dialog.listChats(2000);
+    const dialogStats = dialog.stats();
     return {
       blogs: blog.listBlogs().filter((b) => b.archived_at === null).length,
       news: blog.newsCount(),
@@ -79,8 +80,8 @@ async function readStats(): Promise<DashboardStats> {
       tgMessages: tgStats.messages,
       tgTopics: tgStats.topics,
       tgChats: tgStats.chats,
-      dialogChats: chats.length,
-      dialogMessages: chats.reduce((sum, c) => sum + c.msg_count, 0),
+      dialogChats: dialogStats.chats,
+      dialogMessages: dialogStats.messages,
     };
   });
 }
@@ -132,7 +133,7 @@ const CAPABILITY_GROUPS: Array<{
         href: '/blog/scout',
         icon: IconRss,
         title: 'Скаут тем',
-        desc: 'Три агента прочёсывают RSS, форумы и Telegram и сводят найденное в топ лучших тем по вашему запросу.',
+        desc: 'RSS, форумы, Telegram и X (Twitter) собирают темы, оркестратор сводит их в топ по вашему запросу.',
       },
       {
         href: '/blog/news',
@@ -302,11 +303,16 @@ const CAPABILITY_GROUPS: Array<{
   },
 ];
 
+async function readRecentChats(): Promise<Array<{ id: string; title: string; preview: string; updatedAt: string }>> {
+  return withDb(() => getWebSessionStore().listSessions('s-').slice(0, 3));
+}
+
 export default async function DashboardPage() {
-  const [stats, keys, pulse] = await Promise.all([
+  const [stats, keys, pulse, recentChats] = await Promise.all([
     readStats(),
     Promise.resolve(getKeysStatus()),
     readBlogPulse(),
+    readRecentChats(),
   ]);
   const ragTotal = stats.ragFixed + stats.ragStructure + stats.ragTelegram;
   const deepseekOn = keys.cloud.configured && keys.cloud.provider === 'DeepSeek';
@@ -331,6 +337,24 @@ export default async function DashboardPage() {
         title="Dashboard"
         description="Карта возможностей: что умеет система и куда нажимать. Ключи показаны только как факт настройки — значения секретов не отображаются."
       />
+
+      {/* ── Продолжить: последние диалоги ── */}
+      {recentChats.length > 0 && (
+        <section>
+          <SectionLabel>продолжить</SectionLabel>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {recentChats.map((c) => (
+              <QuickAction
+                key={c.id}
+                href={`/chat/${c.id}`}
+                icon={IconMessages}
+                title={c.title.trim() || 'Новая сессия'}
+                desc={c.preview.trim().slice(0, 90) || 'Продолжить диалог'}
+              />
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* ── Пульс контента: что происходит во всех блогах ── */}
       <BlogPulse totals={pulse.totals} blogs={pulse.blogs} />

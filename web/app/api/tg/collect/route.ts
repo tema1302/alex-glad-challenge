@@ -11,6 +11,7 @@ import { tgCollectSchema } from '../../../../lib/shared/forms';
 import type { SseTgCollectEvent } from '../../../../lib/shared/sse';
 import { executeTgCollect } from '../../../../lib/server/tg-collect-adapter';
 import { safeMessage } from '../../../../lib/server/safe-message';
+import { createSseStream } from '../../../../lib/server/sse';
 import { requireApiAuth } from '../../../../lib/auth';
 
 export const runtime = 'nodejs';
@@ -30,28 +31,15 @@ export async function POST(req: NextRequest): Promise<Response> {
   }
   const { chatRef, topicId, limit, reset } = parsed.data;
 
-  const encoder = new TextEncoder();
-  const body = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      const send = (ev: SseTgCollectEvent): void => {
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify(ev)}\n\n`));
-      };
+  return createSseStream<SseTgCollectEvent>(
+    async (send) => {
       try {
         await executeTgCollect(send, chatRef, topicId, { limit, reset });
       } catch (e) {
         const message = e instanceof Error ? safeMessage(e.message) : 'internal error';
         send({ type: 'error', message });
-      } finally {
-        controller.close();
       }
     },
-  });
-
-  return new Response(body, {
-    headers: {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive',
-    },
-  });
+    { signal: req.signal },
+  );
 }

@@ -12,13 +12,16 @@ export default defineConfig({
   expect: { timeout: 20_000 },
   fullyParallel: false, // общая БД + админ-cookie — сериализуем
   workers: 1,
+  // Один ретрай гасит редкие падения dev-сервера (перезапуск по памяти/сборка).
+  retries: 1,
   use: {
     baseURL: 'http://127.0.0.1:3100',
     navigationTimeout: 90_000,
     ...devices['Desktop Chrome'],
   },
   webServer: {
-    command: 'pnpm run dev:test',
+    // E2E_PROD=1 — production-сервер (лёгкий, без dev-компиляции и memory-restart).
+    command: process.env.E2E_PROD === '1' ? 'pnpm run start:test' : 'pnpm run dev:test',
     url: 'http://127.0.0.1:3100',
     reuseExistingServer: true,
     timeout: 120_000,

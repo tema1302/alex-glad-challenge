@@ -1,5 +1,5 @@
 // E2E: блог — список (таблица/TG-статусы), карточка поста, удаление до confirm
-// (БЕЗ подтверждения удаления — данные не трогаем).
+// (БЕЗ подтверждения удаления — данные не трогаем) + хаб /blog (S1, read-only).
 import { expect, test } from '@playwright/test';
 import { login } from './helpers';
 
@@ -25,8 +25,9 @@ test.describe('Блог (админ)', () => {
 
     await expect(page.getByRole('heading', { name: 'Управление блогами' })).toBeVisible();
     await expect(page.getByText('шпаргалка · как пользоваться')).toBeVisible();
-    await expect(page.getByText('Выберите блог', { exact: true })).toBeVisible();
-    await expect(page.getByText('Задайте расписание')).toBeVisible();
+    // Живые заголовки шагов шпаргалки (тексты синхронизированы с BlogCheatSheet).
+    await expect(page.getByText('Откройте карточку блога')).toBeVisible();
+    await expect(page.getByText('Пост или расписание')).toBeVisible();
 
     const summary = page.getByText('Telegram-команда и частые вопросы');
     await expect(summary).toBeVisible();
@@ -66,13 +67,13 @@ test.describe('Блог (админ)', () => {
     expect(page.url()).toBe(urlBefore);
   });
 
-  test('правка textarea включает Сохранить и Откатить', async ({ page }) => {
+  test('правка textarea включает Сохранить и Отменить правки', async ({ page }) => {
     await page.goto('/blog/posts');
     await page.locator('a[href^="/blog/posts/"]').first().click();
     await page.waitForURL(/\/blog\/posts\/\d+/);
 
     const save = page.getByRole('button', { name: 'Сохранить' });
-    const revert = page.getByRole('button', { name: 'Откатить' });
+    const revert = page.getByRole('button', { name: 'Отменить правки' });
     const textarea = page.locator('textarea');
 
     // Контент загружен в контролируемый textarea
@@ -93,5 +94,29 @@ test.describe('Блог (админ)', () => {
     await expect(textarea).toHaveValue(original);
     await expect(save).toBeDisabled();
     await expect(revert).toBeDisabled();
+  });
+});
+
+test.describe('Блог-хаб /blog', () => {
+  test('заголовок, 6 входов по задачам, пульс (state-tolerant)', async ({ page }) => {
+    await login(page, '/blog');
+
+    await expect(page.getByRole('heading', { name: 'Ваши блоги' })).toBeVisible();
+
+    // Входы по задачам: 6 плиток-ссылок, каждая видима.
+    const hubHrefs = [
+      '/blog/news',
+      '/blog/posts',
+      '/blog/digest',
+      '/blog/pipeline',
+      '/blog/scout',
+      '/blog/settings',
+    ];
+    for (const href of hubHrefs) {
+      await expect(page.locator(`a[href="${href}"]`).first()).toBeVisible();
+    }
+
+    // Пульс state-tolerant: живые блоги (testid BlogPulse) ИЛИ пустое «Блогов пока нет».
+    await expect(page.getByTestId('blog-pulse').or(page.getByText('Блогов пока нет'))).toBeVisible();
   });
 });

@@ -20,9 +20,12 @@ import {
   runNewsPipeline,
   ProfileManager,
   dataPath,
+  DEFAULT_BLOG_SLUG,
+  clean,
   type BlogRow,
 } from '../../../../lib/server/challenge';
 import { safeMessage } from '../../../../lib/server/safe-message';
+import { createSseStream } from '../../../../lib/server/sse';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -35,7 +38,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       { status: 400, headers: { 'Content-Type': 'application/json' } },
     );
   }
-  const { hours, top, forIndex, llm = 'cloud', blog: blogRef } = parsed.data;
+  const { hours, top, forIndex, llm = 'cloud', blog: blogRef, topic } = parsed.data;
 
   // Мульти-блог: blog задан → источники/профиль/штамп этого блога; не задан →
   // легаси-режим (дефолтные фиды, профиль default|первый) для старых вызовов.
@@ -70,19 +73,17 @@ export async function POST(req: NextRequest): Promise<Response> {
     });
   }
   // Блог без своих источников не должен молча получить дефолтные футбольные фиды.
-  if (blog && blogSources(blog).length === 0) {
+  // Исключение — блог по умолчанию: blogs.sources=null для него и в core-пайплайне
+  // означает «легаси-дефолтные футбольные фиды» (см. challenge/src/core/agents/pipeline.ts).
+  if (blog && blog.slug !== DEFAULT_BLOG_SLUG && blogSources(blog).length === 0) {
     return new Response(
-      JSON.stringify({ error: `У блога «${blog.name}» не настроены RSS-источники — задайте их через PATCH /api/blogs/${blog.slug}` }),
+      JSON.stringify({ error: `У блога «${blog.name}» не настроены RSS-источники — добавьте их в настройках блога` }),
       { status: 400, headers: { 'Content-Type': 'application/json' } },
     );
   }
 
-  const encoder = new TextEncoder();
-  const body = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      const send = (ev: SseBlogNewsEvent): void => {
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify(ev)}\n\n`));
-      };
+  return createSseStream<SseBlogNewsEvent>(
+    async (send) => {
       try {
         send({ type: 'stage', step: 'start' });
 
@@ -104,12 +105,15 @@ export async function POST(req: NextRequest): Promise<Response> {
         // withDb удерживает mutex на весь pipeline (sync DatabaseSync-вызовы + LLM).
         // Для 1-юзер локально приемлемо (R4, план §6) — то же, что в /api/rag/query.
         // id вставленного поста — через recentPosts(1) внутри той же блокировки (гонки нет).
+        // topic (тема разведки из полного конвейера) — пользовательский ввод →
+        // промпт: санитизация clean() на границе (§5.3), до core-пайплайна.
         const { result, postId } = await withDb(async () => {
           const r = await runNewsPipeline(getBlogDb(), client, {
             maxAgeHours: hours,
             topK: top,
             writeForIndex: forIndex,
             profile,
+            ...(topic ? { focus: clean(topic, 200) } : {}),
             ...(blog ? { blog } : {}),
             signal: req.signal,
           });
@@ -125,6 +129,7 @@ export async function POST(req: NextRequest): Promise<Response> {
           type: 'done',
           post: result.post ? { id: postId ?? 0, content: result.post.content } : null,
           topNews: result.news.ranked.map((r) => ({
+            id: r.news.id,
             title: r.news.title,
             score: r.score,
             why: r.why,
@@ -138,17 +143,8 @@ export async function POST(req: NextRequest): Promise<Response> {
       } catch (e) {
         const message = e instanceof Error ? safeMessage(e.message) : 'internal error';
         send({ type: 'error', message });
-      } finally {
-        controller.close();
       }
     },
-  });
-
-  return new Response(body, {
-    headers: {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive',
-    },
-  });
+    { signal: req.signal },
+  );
 }

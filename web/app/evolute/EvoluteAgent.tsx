@@ -4,6 +4,7 @@
 // Поиск на сервере жёстко скоупирован на chatKey Evolute (strategy=telegram).
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RagStageStep, SseEvent, SseSource } from '../../lib/shared/sse';
+import { useStreamBuffer } from '../../lib/shared/use-stream-buffer';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { INPUT_CLASS } from '../components/ui/Field';
@@ -43,10 +44,24 @@ export function EvoluteAgent() {
   const [error, setError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  // Автоскролл только пока пользователь у конца истории.
+  const stickRef = useRef(true);
+
+  // Дельты SSE копятся в буфере и применяются одним setMessages на кадр.
+  const appendStream = useCallback((chunk: string): void => {
+    setMessages((p) => {
+      if (p.length === 0) return p;
+      const next = p.slice();
+      const last = next[next.length - 1];
+      next[next.length - 1] = { ...last, content: last.content + chunk };
+      return next;
+    });
+  }, []);
+  const { push: pushStream, flush: flushStream, reset: resetStream } = useStreamBuffer(appendStream);
 
   useEffect(() => {
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (el && stickRef.current) el.scrollTop = el.scrollHeight;
   }, [messages]);
 
   const send = useCallback(async (): Promise<void> => {
@@ -57,6 +72,8 @@ export function EvoluteAgent() {
     setInput('');
     setStages([]);
     setSources([]);
+    // Отправка — явное намерение следовать за ответом: взводим автоскролл.
+    stickRef.current = true;
 
     const history = messages.slice(-10).map((m) => ({ role: m.role, content: m.content }));
     setMessages((p) => [...p, { role: 'user', content: raw }, { role: 'assistant', content: '' }]);
@@ -73,6 +90,7 @@ export function EvoluteAgent() {
       if (!resp.ok || !resp.body) {
         const txt = await resp.text().catch(() => '');
         setError(`HTTP ${resp.status}: ${txt.slice(0, 200)}`);
+        resetStream();
         setMessages((p) => p.slice(0, -1));
         return;
       }
@@ -99,36 +117,38 @@ export function EvoluteAgent() {
           if (ev.type === 'stage') {
             setStages((p) => [...p, { step: ev.step, detail: ev.detail }]);
           } else if (ev.type === 'token') {
-            setMessages((p) => {
-              const next = p.slice();
-              const last = next[next.length - 1];
-              next[next.length - 1] = { ...last, content: last.content + ev.delta };
-              return next;
-            });
+            pushStream(ev.delta);
           } else if (ev.type === 'done') {
             setSources(ev.sources ?? []);
             if (ev.answer != null) {
+              // Авторитетный финал: выбрасываем недофлашенный хвост.
+              resetStream();
               setMessages((p) => {
                 const next = p.slice();
                 const last = next[next.length - 1];
                 next[next.length - 1] = { ...last, content: ev.answer ?? last.content };
                 return next;
               });
+            } else {
+              flushStream();
             }
           } else if (ev.type === 'error') {
+            flushStream();
             setError(ev.message);
           }
         }
       }
     } catch (e) {
+      flushStream();
       if ((e as Error).name !== 'AbortError') {
         setError(e instanceof Error ? e.message : 'network error');
       }
     } finally {
+      flushStream(); // остаток — до setRunning(false)
       setRunning(false);
       abortRef.current = null;
     }
-  }, [input, running, messages, llm, noRag]);
+  }, [input, running, messages, llm, noRag, flushStream, resetStream, pushStream]);
 
   const stop = useCallback((): void => {
     abortRef.current?.abort();
@@ -165,6 +185,10 @@ export function EvoluteAgent() {
       >
         <div
           ref={scrollRef}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+          }}
           className="max-h-[420px] space-y-3 overflow-y-auto rounded-lg border border-line/60 bg-surface-2/40 p-3"
         >
           {messages.length === 0 && (

@@ -3,11 +3,12 @@
 // PATCH /api/blogs/[slug] {status}. Детальная настройка — /blog/settings/[slug].
 'use client';
 
-import Link from 'next/link';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePathname } from 'next/navigation';
 
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
+import { LinkButton } from '../../components/ui/LinkButton';
 import { Card } from '../../components/ui/Card';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { Dialog } from '../../components/ui/Dialog';
@@ -16,6 +17,13 @@ import { SectionHead } from '../../components/ui/SectionHead';
 import { Textarea } from '../../components/ui/Textarea';
 import { useToast } from '../../components/ui/Toast';
 import { BLOG_AGENT_IDS } from '../../../lib/shared/forms';
+import { useIsomorphicLayoutEffect, useSpaHistory } from '../../components/ui/useSpaHistory';
+import {
+  consumeReturnFlag,
+  readListSnapshot,
+  readScroll,
+  saveListSnapshot,
+} from '../../../lib/shared/spaHistory';
 import { BlogCheatSheet } from './BlogCheatSheet';
 
 interface BlogCounts {
@@ -102,8 +110,18 @@ function Readiness({ blog }: { blog: BlogSummary }) {
   );
 }
 
+// Ключ снапшота/якоря этой страницы (S2 «Back&scroll»).
+const LIST_PATH = '/blog/settings';
+
+/** Снапшот хаба: и карточки, и профили для селекта создания. */
+interface HubSnapshot {
+  readonly blogs: BlogSummary[];
+  readonly profiles: string[];
+}
+
 export default function BlogHubPage() {
   const { toast } = useToast();
+  const pathname = usePathname();
   const [blogs, setBlogs] = useState<BlogSummary[]>([]);
   const [profiles, setProfiles] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
@@ -122,6 +140,16 @@ export default function BlogHubPage() {
   const [sourcesText, setSourcesText] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
 
+  // S2 «Back&scroll»: отметка SPA-истории + throttled scroll-якорь (список).
+  useSpaHistory(pathname, { list: true });
+
+  // Возврат через popstate: высота после коммита данных; ref переживает
+  // StrictMode double-mount (см. useSpaHistory).
+  const pendingScrollRef = useRef<number | null>(null);
+  // Снапшот применён на mount → mount-fetch пропускаем (мутации зовут load
+  // напрямую — их refetch/re-save не зависят от этого флага).
+  const fromSnapshotRef = useRef(false);
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -131,6 +159,12 @@ export default function BlogHubPage() {
       if (!resp.ok) throw new Error(data.error ?? `HTTP ${resp.status}`);
       setBlogs(data.blogs ?? []);
       setProfiles(data.profiles ?? []);
+      // Снапшот для мгновенного возврата «← назад» из карточки блога (TTL 60 c;
+      // create/archive рефетчат через load и перезаписывают его).
+      saveListSnapshot(LIST_PATH, {
+        blogs: data.blogs ?? [],
+        profiles: data.profiles ?? [],
+      });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Не удалось загрузить блоги');
     } finally {
@@ -138,9 +172,31 @@ export default function BlogHubPage() {
     }
   }, []);
 
+  // Mount (до paint): свежий снапшот → мгновенный рендер без fetch.
+  useIsomorphicLayoutEffect(() => {
+    const snap = readListSnapshot<HubSnapshot>(LIST_PATH);
+    const savedY = consumeReturnFlag() ? readScroll(LIST_PATH) : null;
+    if (savedY !== null) pendingScrollRef.current = savedY;
+    if (snap && Array.isArray(snap.blogs) && Array.isArray(snap.profiles)) {
+      setBlogs(snap.blogs);
+      setProfiles(snap.profiles);
+      setLoading(false);
+      fromSnapshotRef.current = true;
+    }
+  }, []);
+
   useEffect(() => {
+    if (fromSnapshotRef.current) return;
     void load();
   }, [load]);
+
+  // Возврат: высота восстановлена после коммита данных (снапшот или fetch).
+  useEffect(() => {
+    const y = pendingScrollRef.current;
+    if (y === null || blogs.length === 0) return;
+    pendingScrollRef.current = null;
+    window.scrollTo(0, y);
+  }, [blogs]);
 
   const visible = useMemo(
     () => blogs.filter((b) => includeArchived || b.status === 'active'),
@@ -331,18 +387,20 @@ export default function BlogHubPage() {
                   {blog.profile ?? 'не задан'}
                 </p>
                 <div className="flex flex-wrap gap-2">
-                  <Link
+                  <LinkButton
                     href={`/blog/settings/${encodeURIComponent(blog.slug)}`}
-                    className="inline-flex min-h-[32px] items-center rounded-md border border-line-strong px-2.5 text-xs text-dim transition-colors hover:border-accent-dim hover:text-ink"
+                    variant="ghost"
+                    size="sm"
                   >
                     Обзор и промпты
-                  </Link>
-                  <Link
+                  </LinkButton>
+                  <LinkButton
                     href={`/blog/posts?blog=${encodeURIComponent(blog.slug)}`}
-                    className="inline-flex min-h-[32px] items-center rounded-md border border-line-strong px-2.5 text-xs text-dim transition-colors hover:border-accent-dim hover:text-ink"
+                    variant="ghost"
+                    size="sm"
                   >
                     Посты
-                  </Link>
+                  </LinkButton>
                   <Button size="sm" variant={blog.status === 'archived' ? 'ghost' : 'danger'} onClick={() => setArchiveTarget(blog)}>
                     {blog.status === 'archived' ? 'Вернуть' : 'Архивировать'}
                   </Button>
@@ -405,8 +463,18 @@ export default function BlogHubPage() {
               <input className={`${INPUT_CLASS} w-full`} value={profile} onChange={(e) => setProfile(e.target.value)} placeholder="default" />
             )}
           </Field>
-          <Field id="new-blog-tg" label="Telegram chat_id (необязательно)">
-            <input className={`${INPUT_CLASS} w-full`} value={tgChatId} onChange={(e) => setTgChatId(e.target.value)} placeholder="-1001234567890" />
+          <Field
+            id="new-blog-tg"
+            label="Telegram chat_id (необязательно)"
+            hint="числовой id канала, например -1001234567890 (t.me/c/1234567890 → -1001234567890)"
+          >
+            <input
+              className={`${INPUT_CLASS} w-full`}
+              value={tgChatId}
+              onChange={(e) => setTgChatId(e.target.value)}
+              placeholder="-1001234567890"
+              pattern="-?\d+"
+            />
           </Field>
           <Field id="new-blog-style" label="Пресет стиля">
             <select className={`${INPUT_CLASS} w-full`} value={stylePreset} onChange={(e) => setStylePreset(e.target.value as 'default' | 'antonov')}>
@@ -417,7 +485,7 @@ export default function BlogHubPage() {
           <Field id="new-blog-sources" label="RSS-источники" hint="По одной ссылке в строке. Пусто = источники добавите позже.">
             <Textarea value={sourcesText} onValueChange={setSourcesText} max={6000} rows={3} placeholder="https://example.com/rss" />
           </Field>
-          {formError ? <p className="text-xs text-err">{formError}</p> : null}
+          {formError ? <p role="alert" className="text-xs text-err">{formError}</p> : null}
         </div>
       </Dialog>
 

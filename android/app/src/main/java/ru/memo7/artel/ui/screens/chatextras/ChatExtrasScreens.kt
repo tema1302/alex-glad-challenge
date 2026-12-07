@@ -54,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -205,7 +206,7 @@ fun JokerScreen(
         factory = viewModelFactory { initializer { JokerViewModel(container.repository) } }
     )
     val state by vm.state.collectAsStateWithLifecycle()
-    var input by remember { mutableStateOf("") }
+    var input by rememberSaveable { mutableStateOf("") }
     var confirmReset by remember { mutableStateOf(false) }
     var temperatureMenu by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
@@ -383,7 +384,7 @@ private fun AntonovRewriteTab(
     state: AntonovUiState,
     modifier: Modifier = Modifier,
 ) {
-    var text by remember { mutableStateOf("") }
+    var text by rememberSaveable { mutableStateOf("") }
     var mode by remember { mutableStateOf<String?>("normal") }
     var format by remember { mutableStateOf<String?>("auto") }
     var signature by remember { mutableStateOf(false) }
@@ -456,9 +457,9 @@ private fun AntonovThreadTab(
     state: AntonovUiState,
     modifier: Modifier = Modifier,
 ) {
-    var text by remember { mutableStateOf("") }
-    var author by remember { mutableStateOf("") }
-    var source by remember { mutableStateOf("") }
+    var text by rememberSaveable { mutableStateOf("") }
+    var author by rememberSaveable { mutableStateOf("") }
+    var source by rememberSaveable { mutableStateOf("") }
     var mode by remember { mutableStateOf<String?>("normal") }
     var llm by remember { mutableStateOf<String?>("cloud") }
 
@@ -586,9 +587,9 @@ private fun MemoryPanel(
         onRetry = onRetry,
         modifier = modifier,
     ) { view ->
-        var key by remember { mutableStateOf("") }
-        var value by remember { mutableStateOf("") }
-        var task by remember { mutableStateOf("") }
+        var key by rememberSaveable { mutableStateOf("") }
+        var value by rememberSaveable { mutableStateOf("") }
+        var task by rememberSaveable { mutableStateOf("") }
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -742,7 +743,7 @@ private fun BranchPanel(
         onRetry = onRetry,
         modifier = modifier,
     ) { view ->
-        var label by remember { mutableStateOf("") }
+        var label by rememberSaveable { mutableStateOf("") }
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -810,10 +811,10 @@ private fun ProfilePanel(
         onRetry = onRetry,
         modifier = modifier,
     ) { view ->
-        var newName by remember { mutableStateOf("") }
-        var copyName by remember { mutableStateOf("") }
-        var instruction by remember { mutableStateOf("") }
-        var note by remember { mutableStateOf("") }
+        var newName by rememberSaveable { mutableStateOf("") }
+        var copyName by rememberSaveable { mutableStateOf("") }
+        var instruction by rememberSaveable { mutableStateOf("") }
+        var note by rememberSaveable { mutableStateOf("") }
         var editLlm by remember { mutableStateOf<String?>("local") }
 
         LazyColumn(
@@ -998,8 +999,8 @@ private fun ConstraintsPanel(
         modifier = modifier,
     ) { view ->
         var type by remember { mutableStateOf<String?>("custom") }
-        var title by remember { mutableStateOf("") }
-        var description by remember { mutableStateOf("") }
+        var title by rememberSaveable { mutableStateOf("") }
+        var description by rememberSaveable { mutableStateOf("") }
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),

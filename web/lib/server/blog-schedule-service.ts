@@ -2,7 +2,7 @@
 // Хранилище отдельное (schedule.sqlite): календарные слоты живут независимо от
 // интервальной автоматизации (automation.sqlite). При инициализации store
 // безусловно выполняется идемпотентный seed v2 (core ensureTempleSchedulePresets:
-// Сб+Вс 10:00 Europe/Moscow, черновики auto_publish=0; версия в schedule_meta).
+// Сб+Вс 10:00 Europe/Moscow, черновики auto_publish=0; версия в blog_schedule_meta).
 // Публикация — через publishToTelegram (outbox + человекочитаемые ошибки).
 import 'server-only';
 

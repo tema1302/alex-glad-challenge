@@ -4,6 +4,7 @@
 // переключатель недоступен (switchable:false), override игнорируется.
 // Состояние живёт в памяти процесса: откат = рестарт, либо POST {"model":"base"}.
 import 'server-only';
+import { getLocalModelNames } from './env';
 
 export interface LocalModelState {
   /** Базовая модель из env LOCAL_LLM_MODEL (null если не задана). */
@@ -19,9 +20,7 @@ export interface LocalModelState {
 let override: string | null = null;
 
 function readModels(): { base: string | null; tuned: string | null } {
-  const base = process.env.LOCAL_LLM_MODEL?.trim() || null;
-  const tuned = process.env.LOCAL_LLM_TUNED_MODEL?.trim() || null;
-  return { base, tuned: tuned && tuned !== base ? tuned : null };
+  return getLocalModelNames();
 }
 
 export function getLocalModelState(): LocalModelState {

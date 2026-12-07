@@ -178,6 +178,9 @@ vi.mock('../../lib/server/challenge', async () => {
     clean: sanitize.clean,
     SlidingWindow: strategy.SlidingWindow,
     schedulePayloadHash: blogSchedule.schedulePayloadHash,
+    autoPublishFromColumn: blogSchedule.autoPublishFromColumn,
+    autoPublishToColumn: blogSchedule.autoPublishToColumn,
+    AUTO_PUBLISH_INHERIT: blogSchedule.AUTO_PUBLISH_INHERIT,
     DEFAULT_TIMEZONE: blogSchedule.DEFAULT_TIMEZONE,
     ScheduleConflictError: blogSchedule.ScheduleConflictError,
     ScheduleNotFoundError: blogSchedule.ScheduleNotFoundError,
@@ -206,6 +209,7 @@ const ROW: BlogScheduleRow = {
   variants: 1,
   enabled: 1,
   auto_publish: 0,
+  angle: null,
   created_at: '2026-10-01 10:00:00',
   updated_at: '2026-10-01 10:00:00',
 };

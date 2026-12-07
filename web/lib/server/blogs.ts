@@ -10,6 +10,7 @@ import {
   type BlogStats,
 } from './challenge';
 import { getBlogDb, withDb } from './db';
+import { getOutboxDb } from './outbox';
 
 export interface BlogResolution {
   blog: BlogRow | null;
@@ -122,12 +123,11 @@ export async function readBlogPulse(): Promise<BlogPulseData> {
     const db = getBlogDb();
     const names = new ProfileManager(dataPath('profiles')).list();
     const blogs = db
-      .listBlogs()
+      .listBlogsWithStats()
       .filter((blog) => blog.archived_at === null)
       .map((blog) => {
         const hasProfile = Boolean(blog.profile && names.includes(blog.profile));
         const sourcesCount = blogSources(blog).length;
-        const stats = db.blogStats(blog.id);
         return {
           id: blog.id,
           slug: blog.slug,
@@ -135,9 +135,15 @@ export async function readBlogPulse(): Promise<BlogPulseData> {
           hasProfile,
           sourcesCount,
           readyForNews: hasProfile && sourcesCount > 0,
-          counts: stats,
-          lastPostAt: stats.lastPostAt,
-          agentPromptsCount: db.agentPromptsCount(blog.id),
+          counts: {
+            posts: blog.posts,
+            news: blog.news,
+            styleSamples: blog.styleSamples,
+            postsLast7Days: blog.postsLast7Days,
+            lastPostAt: blog.lastPostAt,
+          },
+          lastPostAt: blog.lastPostAt,
+          agentPromptsCount: blog.agentPromptsCount,
         };
       });
     return {
@@ -151,6 +157,50 @@ export async function readBlogPulse(): Promise<BlogPulseData> {
         customPrompts: blogs.reduce((sum, b) => sum + b.agentPromptsCount, 0),
       },
       blogs,
+    };
+  });
+}
+
+// Внимание хаба /blog: черновики без публикации + последняя отправка TG.
+export interface HubLastSend {
+  status: 'ok' | 'error';
+  error: string | null;
+  createdAt: string;
+  /** Пост отправки (manual/summary-записи без поста — null); error ведёт к посту. */
+  postId: number | null;
+}
+
+export interface HubAttentionData {
+  draftsCount: number;
+  lastSend: HubLastSend | null;
+}
+
+// Черновики: recentPosts(50) × outbox.latestForPost — семантика = /api/blog/posts
+// (join по blog_post_id: пост без записи outbox — черновик без публикации);
+// limit=50 (route: default 20, max 100).
+// Последняя отправка: outbox.recent(1) — как читает /api/telegram/history.
+// Наружу — только safe-поля (без text/source/message_id); один withDb.
+export async function readHubAttention(): Promise<HubAttentionData> {
+  return withDb(() => {
+    const db = getBlogDb();
+    const outbox = getOutboxDb();
+    const recent = db.recentPosts(50);
+    const posted = outbox.postedAmong(recent.map((post) => post.id));
+    const draftsCount = recent.reduce(
+      (sum, post) => sum + (posted.has(post.id) ? 0 : 1),
+      0,
+    );
+    const [last] = outbox.recent(1);
+    return {
+      draftsCount,
+      lastSend: last
+        ? {
+            status: last.status,
+            error: last.error,
+            createdAt: last.created_at,
+            postId: last.blog_post_id,
+          }
+        : null,
     };
   });
 }
@@ -184,7 +234,7 @@ export function loadBlogProfile(blog: BlogRow): ProfileManager | null {
 export function blogProfileMissing(blog: BlogRow): string {
   return blog.profile
     ? `Профиль голоса «${blog.profile}» для блога «${blog.name}» не найден — создайте его в /chat (/profile)`
-    : `У блога «${blog.name}» не настроен профиль голоса — задайте его через /api/blogs/${blog.slug}`;
+    : `У блога «${blog.name}» не настроен профиль голоса — задайте его в настройках блога`;
 }
 
 // blogs.sources — JSON-массив URL RSS; null/битый = [] (пайплайн возьмёт дефолт).

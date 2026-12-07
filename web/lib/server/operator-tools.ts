@@ -9,6 +9,9 @@ import { z } from 'zod';
 
 import {
   assembleSchedulePrompt,
+  autoPublishFromColumn,
+  autoPublishToColumn,
+  AUTO_PUBLISH_INHERIT,
   createChurchCalendarLookup,
   loadChurchCalendar,
   ChurchCalendarError,
@@ -197,7 +200,7 @@ export function toOperatorTaskDto(row: BlogScheduleRow): OperatorTaskDto {
     topic: row.topic,
     variants: row.variants,
     enabled: row.enabled === 1,
-    autoPublish: row.auto_publish === null ? null : row.auto_publish === 1,
+    autoPublish: autoPublishFromColumn(row.auto_publish),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -205,6 +208,7 @@ export function toOperatorTaskDto(row: BlogScheduleRow): OperatorTaskDto {
 
 /** Проекция «станет» для update: tri-state absent→preserve / null→clear / value→apply. */
 function projectUpdate(row: BlogScheduleRow, patch: ScheduleUpdatePatch): BlogScheduleRow {
+  const autoPublish = autoPublishToColumn(patch.autoPublish);
   return {
     ...row,
     day_of_week: patch.dayOfWeek ?? row.day_of_week,
@@ -215,14 +219,7 @@ function projectUpdate(row: BlogScheduleRow, patch: ScheduleUpdatePatch): BlogSc
     model: patch.model !== undefined ? patch.model : row.model,
     variants: patch.variants ?? row.variants,
     enabled: patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : row.enabled,
-    auto_publish:
-      patch.autoPublish !== undefined
-        ? patch.autoPublish === null
-          ? null
-          : patch.autoPublish
-            ? 1
-            : 0
-        : row.auto_publish,
+    auto_publish: autoPublish ?? row.auto_publish,
   };
 }
 
@@ -246,7 +243,8 @@ export function projectDiff(call: ParsedOperatorCall, row: BlogScheduleRow | nul
         instructions: a.instructions ?? '',
         model: a.model ?? null,
         preset_key: null,
-        auto_publish: a.autoPublish === undefined ? null : a.autoPublish ? 1 : 0,
+        auto_publish: autoPublishToColumn(a.autoPublish) ?? AUTO_PUBLISH_INHERIT,
+        angle: null,
         created_at: '',
         updated_at: '',
       };
@@ -317,7 +315,7 @@ export function executeOperatorCall(call: ParsedOperatorCall): string {
           timeLocal: r.time_local,
           timezone: r.timezone,
           enabled: r.enabled === 1,
-          autoPublish: r.auto_publish === null ? null : r.auto_publish === 1,
+          autoPublish: autoPublishFromColumn(r.auto_publish),
           model: r.model,
           presetKey: toPresetKey(r.preset_key),
           instructionsLen: r.instructions.length,

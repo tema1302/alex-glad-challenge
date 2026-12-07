@@ -1,7 +1,7 @@
 // ViewModel шутника (web /joke): единственная серверная сессия, SSE-стрим
 // ответов, температура 0.3..1.2, сброс истории. Отдельная VM — стриминг и
-// отмена не трогают ChatScreen. Отмена («Остановить») идёт через общий
-// repository.cancelSseStream(), как у rag/evolute.
+// отмена не трогают ChatScreen: отмена идёт через собственный StreamHandle
+// (B15), а не общий слот репозитория.
 package ru.memo7.artel.ui.screens.chatextras
 
 import androidx.lifecycle.ViewModel
@@ -47,6 +47,7 @@ class JokerViewModel(
     val state: StateFlow<JokerUiState> = _state.asStateFlow()
 
     private var nextId = 1L
+    private val stream = ArtelRepository.StreamHandle()
 
     init {
         load()
@@ -102,7 +103,7 @@ class JokerViewModel(
                 JokerSendRequest.serializer(),
                 JokerSendRequest(text = trimmed, temperature = _state.value.temperature),
             )
-            val streamResult = repository.sseStream("api/joke/session", body) { raw ->
+            val streamResult = repository.sseStream("api/joke/session", body, stream) { raw ->
                 when (val event = JokerSseParser.parse(raw)) {
                     is JokerStreamEvent.Token -> {
                         accumulated += event.delta
@@ -131,7 +132,7 @@ class JokerViewModel(
 
     /** «Остановить»: обрываем сокет; частичный ответ остаётся в пузыре. */
     fun stop() {
-        repository.cancelSseStream()
+        stream.cancel()
     }
 
     /** PATCH reset:true — сервер чистит историю и usage; локально перечитываем сессию. */

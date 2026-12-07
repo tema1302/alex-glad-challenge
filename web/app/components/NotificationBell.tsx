@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { IconBell } from './ui/icons';
 import { useBrowserNotifications } from './browserNotify';
+import { safeNotificationHref } from '../../lib/shared/notification-href';
 
 interface NotificationItem {
   id: number;
@@ -25,7 +26,7 @@ export function NotificationBell() {
 
   const load = useCallback(async () => {
     try {
-      const r = await fetch('/api/notifications');
+      const r = await fetch('/api/notifications?limit=8');
       if (!r.ok) return;
       const data = (await r.json()) as { unread: number; notifications: NotificationItem[] };
       setUnread(data.unread);
@@ -61,6 +62,21 @@ export function NotificationBell() {
     }
   }, []);
 
+  const markRead = useCallback(async (id: number) => {
+    try {
+      const r = await fetch('/api/notifications', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'markRead', id }),
+      });
+      if (!r.ok) return;
+      setItems((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
+      setUnread((prev) => Math.max(0, prev - 1));
+    } catch {
+      /* вспомогательный UI: не рушим колокольчик из-за сети */
+    }
+  }, []);
+
   return (
     <div className="relative" ref={ref}>
       <button
@@ -77,7 +93,7 @@ export function NotificationBell() {
         ) : null}
       </button>
       {open ? (
-        <div className="absolute right-0 top-10 z-dropdown w-80 rounded-xl border border-line bg-surface p-2 shadow-pop">
+        <div className="absolute right-[-5rem] top-10 z-dropdown w-[calc(100vw-1.5rem)] rounded-xl border border-line bg-surface p-2 shadow-pop sm:right-0 sm:w-80">
           <div className="flex items-center justify-between px-2 py-1">
             <span className="font-sans text-xs font-semibold uppercase tracking-wider text-dim">Уведомления</span>
             {unread > 0 ? (
@@ -90,12 +106,41 @@ export function NotificationBell() {
             {items.length === 0 ? (
               <p className="px-2 py-6 text-center text-xs text-dim">Пока пусто</p>
             ) : (
-              items.map((n) => (
-                <div key={n.id} className={`rounded-md px-2 py-2 ${n.read ? 'opacity-60' : ''}`}>
-                  <p className="text-sm font-medium text-ink">{n.title}</p>
-                  <p className="line-clamp-2 text-xs text-dim">{n.body}</p>
-                </div>
-              ))
+              items.map((n) => {
+                const href = safeNotificationHref(n.href);
+                const className = `block w-full rounded-md px-2 py-2 text-left hover:bg-surface-2 ${
+                  n.read ? 'opacity-60' : ''
+                }`;
+                const onClick = () => {
+                  void markRead(n.id);
+                  setOpen(false);
+                };
+                const content = (
+                  <>
+                    <p className="text-sm font-medium text-ink">{n.title}</p>
+                    <p className="line-clamp-2 text-xs text-dim">{n.body}</p>
+                  </>
+                );
+                if (!href) {
+                  return (
+                    <button key={n.id} type="button" onClick={onClick} className={className}>
+                      {content}
+                    </button>
+                  );
+                }
+                if (href.startsWith('/')) {
+                  return (
+                    <Link key={n.id} href={href} onClick={onClick} className={className}>
+                      {content}
+                    </Link>
+                  );
+                }
+                return (
+                  <a key={n.id} href={href} target="_blank" rel="noreferrer" onClick={onClick} className={className}>
+                    {content}
+                  </a>
+                );
+              })
             )}
           </div>
           {browserNotify.supported ? (

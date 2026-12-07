@@ -9,7 +9,7 @@
 // никаких core/server.
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { Field, INPUT_CLASS } from '../../components/ui/Field';
@@ -65,6 +65,9 @@ interface BlogOption {
   slug: string;
   name: string;
   hasProfile: boolean;
+  // S5: канал блога — сервер резолвит tg_chat_id по slug при отправке.
+  tgChatId?: string | null;
+  tgChatIdSet?: boolean;
 }
 
 export function DigestComposer({
@@ -79,6 +82,7 @@ export function DigestComposer({
   const [phase, setPhase] = useState<Phase>('idle');
   const [days, setDays] = useState<7 | 14>(7);
   const [blogs, setBlogs] = useState<BlogOption[]>([]);
+  const [blogsError, setBlogsError] = useState(false);
   const [blog, setBlog] = useState<string>('');
   const [digest, setDigest] = useState('');
   const [sources, setSources] = useState<DigestSource[]>([]);
@@ -88,19 +92,45 @@ export function DigestComposer({
   const [lastError, setLastError] = useState<LastError | null>(null);
   const [publishedMsgId, setPublishedMsgId] = useState<number | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [clearOpen, setClearOpen] = useState(false);
   const [sending, setSending] = useState(false);
 
   const over = digest.length > MAX;
-  const canPublish = tgConfigured && digest.trim().length > 0 && !over && !sending;
+  // S5: канал назначения виден до отправки — выбранный блог резолвится на
+  // сервере в его blogs.tg_chat_id; без блога — общий канал (легаси).
+  const selectedBlog = blogs.find((b) => b.slug === blog) ?? null;
+  const selectedBlogHasChannel = selectedBlog
+    ? Boolean(selectedBlog.tgChatId) || selectedBlog.tgChatIdSet === true
+    : false;
+  const targetChannelInvalid = selectedBlog !== null && !selectedBlogHasChannel;
+  const targetChannelLabel = selectedBlog
+    ? selectedBlogHasChannel
+      ? `канал: «${selectedBlog.name}» (свой chat_id)`
+      : 'канал: общий — у блога нет своего chat_id'
+    : 'канал: общий';
+  const canPublish = tgConfigured && digest.trim().length > 0 && !over && !sending && !targetChannelInvalid;
   const generating = phase === 'generating';
 
   // Черновик: восстановление при монтировании…
-  useEffect(() => {
-    fetch('/api/blogs')
-      .then((r) => r.json())
-      .then((j: { blogs?: BlogOption[] }) => setBlogs(j.blogs ?? []))
-      .catch(() => setBlogs([]));
+  // Селектор блогов: сбой загрузки виден и повторяем — молчаливый catch
+  // выдавал сетевую ошибку за «блогов нет», а причина disabled кнопки
+  // («нет профиля голоса») не показывалась рядом с ней.
+  const loadBlogs = useCallback(async () => {
+    setBlogsError(false);
+    try {
+      const r = await fetch('/api/blogs');
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const j = (await r.json()) as { blogs?: BlogOption[] };
+      setBlogs(j.blogs ?? []);
+    } catch {
+      setBlogs([]);
+      setBlogsError(true);
+    }
   }, []);
+
+  useEffect(() => {
+    void loadBlogs();
+  }, [loadBlogs]);
 
   useEffect(() => {
     try {
@@ -195,7 +225,7 @@ export function DigestComposer({
       const resp = await fetch('/api/telegram/publish', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: digest.trim(), parseMode: 'none' }),
+        body: JSON.stringify({ text: digest.trim(), parseMode: 'none', ...(blog ? { blog } : {}) }),
       });
       const j = (await resp.json().catch(() => ({}))) as {
         ok?: boolean;
@@ -237,32 +267,37 @@ export function DigestComposer({
         <Card tone="warn">
           <p className="text-sm font-medium text-warn">Telegram не настроен</p>
           <p className="mt-1 text-sm text-warn/80">
-            Сборка и редактирование доступны, отправка выключена. Задайте TG_BOT_TOKEN и TG_CHAT_ID в .env.
+            Сборка и редактирование доступны, отправка выключена — проверьте переменные окружения.
           </p>
         </Card>
       )}
 
       <Card label="сборка">
         <div className="flex flex-wrap items-end gap-3">
-          <label className="text-sm">
-            <span className="block text-xs font-medium text-dim">Блог</span>
+          {/* «— без блога —» первым (S4, канон scout/news): value='' — явная опция,
+              hint объясняет поведение; лейбл «Блог» — пин (blog-selectors-state). */}
+          <Field
+            id="digest-blog"
+            label="Блог"
+            hint={blog === '' ? 'пусто — все новости в голосе канала по умолчанию' : undefined}
+          >
             <select
-              className={`mt-1 min-w-48 ${INPUT_CLASS}`}
+              className={`min-w-48 ${INPUT_CLASS}`}
               value={blog}
               onChange={(e) => setBlog(e.target.value)}
               disabled={generating}
             >
+              <option value="">— без блога —</option>
               {blogs.map((b) => (
                 <option key={b.slug} value={b.slug}>
                   {b.name}
                 </option>
               ))}
             </select>
-          </label>
-          <label className="text-sm">
-            <span className="block text-xs font-medium text-dim">Окно</span>
+          </Field>
+          <Field id="digest-window" label="Окно">
             <select
-              className={`mt-1 ${INPUT_CLASS}`}
+              className={INPUT_CLASS}
               value={days}
               onChange={(e) => setDays(Number(e.target.value) as 7 | 14)}
               disabled={generating}
@@ -270,7 +305,7 @@ export function DigestComposer({
               <option value={7}>7 дней</option>
               <option value={14}>14 дней</option>
             </select>
-          </label>
+          </Field>
           <Button
             variant="primary"
             icon={<IconRss />}
@@ -280,6 +315,29 @@ export function DigestComposer({
           >
             Собрать дайджест
           </Button>
+          {blog !== '' && !blogs.find((b) => b.slug === blog)?.hasProfile && (
+            <p className="w-full text-xs text-warn" role="note">
+              У блога «{blogs.find((b) => b.slug === blog)?.name ?? blog}» профиль голоса
+              не настроен — задайте его на странице блога в /blog/settings.
+            </p>
+          )}
+          {blogsError && (
+            <p className="w-full text-xs text-err">
+              Не удалось загрузить блоги —{' '}
+              <button
+                type="button"
+                className="text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-dim"
+                onClick={() => void loadBlogs()}
+              >
+                обновить блоги
+              </button>
+            </p>
+          )}
+          {!blogsError && blogs.length === 0 && (
+            <p className="w-full text-xs text-dim">
+              Блог не выбран — дайджест соберётся по всем новостям в стандартном голосе канала.
+            </p>
+          )}
           {generating && (
             <p className="w-full text-xs leading-relaxed text-dim" role="status">
               LLM пишет дайджест — обычно 30–120 с…
@@ -370,18 +428,20 @@ export function DigestComposer({
               </Button>
               <Button
                 variant="ghost"
-                onClick={() => {
-                  setDigest('');
-                  setSources([]);
-                  setNewsCount(0);
-                  setTruncated(false);
-                  setPhase('idle');
-                }}
+                onClick={() => setClearOpen(true)}
                 disabled={sending}
               >
                 Очистить
               </Button>
               {!tgConfigured && <span className="text-xs text-warn">отправка выключена — TG не настроен</span>}
+              {tgConfigured && digest.trim().length > 0 ? (
+                <Badge tone={targetChannelInvalid ? 'warn' : 'dim'}>{targetChannelLabel}</Badge>
+              ) : null}
+              {targetChannelInvalid && selectedBlog ? (
+                <span role="note" className="text-xs text-warn">
+                  у блога «{selectedBlog.name}» нет своего канала — задайте chat_id в студии
+                </span>
+              ) : null}
             </div>
           </Card>
 
@@ -432,7 +492,14 @@ export function DigestComposer({
         body={
           <div className="space-y-3">
             <p className="flex items-center gap-2">
-              Канал: <Badge tone="accent">{channelLabel ?? 'TG_CHAT_ID'}</Badge>
+              Канал:{' '}
+              {selectedBlog ? (
+                <Badge tone={targetChannelInvalid ? 'warn' : 'accent'}>{selectedBlog.name}</Badge>
+              ) : channelLabel ? (
+                <Badge tone="accent">{channelLabel}</Badge>
+              ) : (
+                <Badge tone="dim">канал по умолчанию · не настроен</Badge>
+              )}
             </p>
             <p className="rounded-md border border-warn/40 bg-warn/10 p-2 text-xs text-warn">
               Реальная отправка — пост уйдёт подписчикам.
@@ -447,6 +514,37 @@ export function DigestComposer({
               </p>
             </div>
           </div>
+        }
+      />
+
+      {/* Очистка черновика безвозвратна (текст + localStorage-копия) —
+          подтверждение; undo-тост невозможен: у Toast нет action-слота. */}
+      <ConfirmDialog
+        open={clearOpen}
+        onClose={() => setClearOpen(false)}
+        onConfirm={async () => {
+          setDigest('');
+          setSources([]);
+          setNewsCount(0);
+          setTruncated(false);
+          setPhase('idle');
+          // Немедленное удаление локальной копии (канон :232): дебаунс-автосейв
+          // (~500 мс) оставлял окно, в котором закрытие таба воскрешало
+          // «удалённый безвозвратно» черновик.
+          try {
+            localStorage.removeItem(DRAFT_KEY);
+          } catch {
+            /* приватный режим — локальной копии и так нет */
+          }
+        }}
+        title="Очистить черновик дайджеста?"
+        tone="danger"
+        confirmLabel="Очистить"
+        body={
+          <p>
+            Текст и источники черновика удалятся безвозвратно — вместе с локальной копией.
+            Понадобится снова — пересборка займёт 30–120 с.
+          </p>
         }
       />
     </div>

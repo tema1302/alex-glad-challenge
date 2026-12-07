@@ -25,8 +25,15 @@ import {
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
+function clientIp(req: NextRequest): string {
+  const xff = req.headers.get('x-forwarded-for');
+  if (xff) return xff.split(',')[0].trim() || 'unknown';
+  return req.headers.get('x-real-ip') ?? 'unknown';
+}
+
 export async function POST(req: NextRequest): Promise<Response> {
-  if (isRateLimited()) {
+  const ip = clientIp(req);
+  if (isRateLimited(ip)) {
     return NextResponse.json(
       { ok: false, error: 'Слишком много попыток входа. Подождите до конца 15-минутного окна.' },
       { status: 429, headers: { 'Cache-Control': 'no-store', 'Retry-After': String(RETRY_AFTER_S) } },
@@ -54,15 +61,15 @@ export async function POST(req: NextRequest): Promise<Response> {
   }
 
   if (!verifyAdminPassword(parsed.data.password)) {
-    registerFailure();
+    registerFailure(ip);
     return NextResponse.json(
       { ok: false, error: 'Неверный пароль' },
       { status: 401, headers: { 'Cache-Control': 'no-store' } },
     );
   }
 
-  // Успех: сброс окна + выдача session-токена (без Set-Cookie).
-  reset();
+  // Успех: сброс окна IP + выдача session-токена (без Set-Cookie).
+  reset(ip);
 
   const token = createSessionValue();
   // expiresAt — ровно exp из токена, а не второй Date.now().

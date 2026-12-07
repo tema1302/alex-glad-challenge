@@ -33,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,6 +81,7 @@ class ChatViewModel(
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
 
     private var nextId = 1L
+    private val stream = ArtelRepository.StreamHandle()
 
     init {
         load()
@@ -126,7 +128,7 @@ class ChatViewModel(
             var accumulated = ""
             var streamAnswer: String? = null
             var streamFailure: String? = null
-            val streamResult = repository.chatStream(sessionId, trimmed) { event ->
+            val streamResult = repository.chatStream(sessionId, trimmed, stream) { event ->
                 when (event) {
                     is ChatStreamEvent.Token -> {
                         accumulated += event.delta
@@ -154,7 +156,7 @@ class ChatViewModel(
 
     /** «Остановить»: обрываем сокет, сервер по req.signal глушит LLM; partial остаётся в пузыре. */
     fun stop() {
-        repository.cancelChatStream()
+        stream.cancel()
     }
 
     /** PATCH reset:true — сервер чистит историю и usage; локально перечитываем сессию. */
@@ -194,14 +196,16 @@ fun ChatScreen(
         factory = viewModelFactory { initializer { ChatViewModel(container.repository, sessionId) } }
     )
     val state by vm.state.collectAsStateWithLifecycle()
-    var input by remember { mutableStateOf("") }
+    var input by rememberSaveable { mutableStateOf("") }
     var confirmReset by remember { mutableStateOf(false) }
     var showPanels by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     LaunchedEffect(state.messages.size, state.messages.lastOrNull()?.text) {
         if (state.messages.isNotEmpty()) {
-            listState.animateScrollToItem(state.messages.lastIndex)
+            // B36: instant scroll во время стрима — анимация на каждый токен
+            // перерисовывала список и роняла FPS.
+            listState.scrollToItem(state.messages.lastIndex)
         }
     }
 

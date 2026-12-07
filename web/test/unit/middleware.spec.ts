@@ -10,6 +10,11 @@ import type { MiddlewareConfig, NextResponse } from 'next/server';
 
 process.env.WEB_AUTH_SECRET = 'test-secret-for-vitest';
 process.env.WEB_ADMIN_PASSWORD = 'test-password';
+// Детерминизм от machine-.env: WEB_PUBLIC_ORIGIN из корневого .env подтягивается
+// loadEnvUpward() (lib/auth) при импорте middleware и меняет location-пины.
+// dotenv не перекрывает уже существующие ключи — фиксируем пустую строку до
+// импорта (канон: прямое присваивание, vi.stubEnv в репо не используется).
+process.env.WEB_PUBLIC_ORIGIN = '';
 
 let middleware: (request: NextRequest) => NextResponse;
 let config: MiddlewareConfig;
@@ -22,10 +27,14 @@ beforeAll(async () => {
   ({ createSessionValue } = await import('../../lib/auth'));
 });
 
-function req(path: string, init?: { method?: string; cookie?: string; bearer?: string }): NextRequest {
+function req(
+  path: string,
+  init?: { method?: string; cookie?: string; bearer?: string; headers?: Record<string, string> },
+): NextRequest {
   const headers = new Headers({ host: 'localhost:3000' });
   if (init?.cookie) headers.set('cookie', init.cookie);
   if (init?.bearer) headers.set('authorization', `Bearer ${init.bearer}`);
+  for (const [key, value] of Object.entries(init?.headers ?? {})) headers.set(key, value);
   return new NextRequest(`http://localhost:3000${path}`, {
     method: init?.method ?? 'GET',
     headers,
@@ -208,34 +217,38 @@ describe('middleware: config.matcher — source-паттерны матчат р
   });
 });
 
-// --- config.matcher: prefetch-условия (missing) и runtime (#102) ---
+// --- config.matcher: auth fail-closed и runtime (#102, product-audit) ---
 
-// #102: удаление missing из matcher[0] раньше проходило suite — поведение
-// middleware() от missing не зависит, его оценивает сам Next. В Next 15 условия
-// has/missing НЕ компилируются в regexp на билде: рантайм проверяет их per-request
-// (middleware-route-matcher.js → matchHas из prepare-destination.js, там
-// «!missing.some(hasMatch)» — entry пропускается, если ЛЮБОЕ missing-условие
-// совпало с хедерами запроса). Поэтому юнит-пин структуры config здесь достаточен:
-// воспроизводить оценку условий значило бы пере-имплементить матчер фреймворка.
-describe('middleware: config.matcher — prefetch-условия (missing) запинены', () => {
-  it('matcher[0] (страницы) имеет missing с обоими prefetch-хедерами', () => {
+// Next 15 оценивает has/missing per-request (middleware-route-matcher.js →
+// matchHas из prepare-destination.js: entry пропускается, если ЛЮБОЕ missing-
+// условие совпало). Раньше здесь стояли `next-router-prefetch` и
+// `purpose: prefetch`; крафтовый `Purpose: prefetch` отключал middleware и
+// отдавал SSR защищённых страниц без cookie. Исключений больше нет.
+describe('middleware: config.matcher — без prefetch-исключений', () => {
+  it('matcher[0] (страницы) не имеет missing', () => {
     const entries = Array.isArray(config.matcher) ? config.matcher : [];
-    // Ровно два entry: страницы с missing + API без — индексы ниже привязаны к этому.
     expect(entries).toHaveLength(2);
+    // toEqual пинит отсутствие missing: любое условие в expected уронило бы тест.
     expect(entries[0]).toEqual({
       source: '/((?!api|_next/static|_next/image|favicon.ico).*)',
-      // Оба условия из middleware.ts: любой prefetch-хедер пропускает страницы
-      // мимо middleware (next-router-prefetch — любое значение, purpose — ровно prefetch).
-      missing: [
-        { type: 'header', key: 'next-router-prefetch' },
-        { type: 'header', key: 'purpose', value: 'prefetch' },
-      ],
     });
   });
 
-  it('matcher[1] (/api/*) без missing — крафтовый prefetch-хедер не обходит auth для API', () => {
+  it('крафтовые prefetch-хедеры не открывают защищённую страницу без сессии', () => {
+    const headerSets: Array<Record<string, string>> = [
+      { purpose: 'prefetch' },
+      { 'next-router-prefetch': '1' },
+      { purpose: 'prefetch', 'next-router-prefetch': '1' },
+    ];
+    for (const headers of headerSets) {
+      const res = middleware(req('/dashboard', { headers }));
+      expect(res.status).toBe(302);
+      expect(res.headers.get('location')).toContain('/login');
+    }
+  });
+
+  it('matcher[1] (/api/*) без missing — auth для API безусловный', () => {
     const entries = Array.isArray(config.matcher) ? config.matcher : [];
-    // toEqual пинит и отсутствие missing: массив условий в expected уронил бы тест.
     expect(entries[1]).toEqual({ source: '/api/:path*' });
   });
 
@@ -247,5 +260,37 @@ describe('middleware: config.matcher — prefetch-условия (missing) за�
       throw new Error('config.runtime отсутствует — сменилась форма объявления runtime');
     }
     expect(config.runtime).toBe('nodejs');
+  });
+});
+
+// B5: CSRF — мутирующие /api/* с чужим Origin/Sec-Fetch-Site блокируются,
+// same-origin и non-browser (без Origin) проходят.
+describe('middleware: CSRF Origin/Sec-Fetch-Site для мутаций', () => {
+  it('POST с чужим Origin → 403', async () => {
+    const res = middleware(
+      req('/api/todos', { method: 'POST', headers: { origin: 'https://evil.example' } }),
+    );
+    expect(res.status).toBe(403);
+    await expect(res.json()).resolves.toEqual({ error: 'cross-origin request blocked' });
+  });
+
+  it('POST с Sec-Fetch-Site: cross-site → 403 даже без Origin', () => {
+    const res = middleware(
+      req('/api/todos', { method: 'POST', headers: { 'sec-fetch-site': 'cross-site' } }),
+    );
+    expect(res.status).toBe(403);
+  });
+
+  it('POST same-origin проходит auth-гейт (не 403)', () => {
+    const res = middleware(
+      req('/api/auth/login', { method: 'POST', headers: { origin: 'http://localhost:3000' } }),
+    );
+    expect(res.status).not.toBe(403);
+  });
+
+  it('GET с чужим Origin не блокируется CSRF-проверкой', () => {
+    // GET /api/todos без сессии уходит в обычный 401, а не 403.
+    const res = middleware(req('/api/todos', { headers: { origin: 'https://evil.example' } }));
+    expect(res.status).toBe(401);
   });
 });

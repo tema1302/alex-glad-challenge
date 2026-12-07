@@ -9,8 +9,8 @@ export type { WrittenPost } from './postWriter.js';
 export { FactChecker } from './factChecker.js';
 export type { FactCheckResult, FactCheckIssue } from './factChecker.js';
 
-export { runNewsPipeline } from './pipeline.js';
-export type { PipelineResult } from './pipeline.js';
+export { runNewsPipeline, runPostFromNews } from './pipeline.js';
+export type { PipelineResult, PostFromNewsResult } from './pipeline.js';
 
 export { createAutomationRunner } from './automationRun.js';
 export type { AutomationRunner, AutomationRunnerOptions, AutomationPublish } from './automationRun.js';
@@ -33,6 +33,35 @@ export { TelegramScannerAgent } from './telegramScanner.js';
 export { Orchestrator } from './orchestrator.js';
 export type { OrchestratorResult } from './orchestrator.js';
 export { runSourceAgents } from './sourcePipeline.js';
+
+export {
+  TwitterScannerAgent,
+  fetchTweet,
+  fetchAuthor,
+  fetchAuthorTimeline,
+  fetchTwitterTimelines,
+  persistTwitterTimelines,
+  parseFxTimeline,
+  extractTweetsFromJson,
+  ingestTweet,
+  ingestManualTweet,
+} from './twitterSource.js';
+export type {
+  TwitterFetcher,
+  IngestResult,
+  ManualTweetInput,
+  TwitterScannerOptions,
+  TwitterRanking,
+  TwitterTimelineOptions,
+  TwitterTimelineResult,
+  TwitterPersistStats,
+} from './twitterSource.js';
+// Math-функции хайпа/просмотров живут в tweets.ts (чистые, без I/O) — реэкспорт для
+// потребителей agents-barrel'а (web/server, CLI).
+export { authorViewBaselines, rankByAuthorHype, authorViewHypeScore } from '../tweets.js';
+export type { TweetViewRow, AuthorViewBaseline, AuthorHypeOptions, AuthorHypeStats } from '../tweets.js';
+export { writePostFromTweet, tweetToNews } from './statsPost.js';
+export type { TweetPostResult, WritePostFromTweetOptions } from './statsPost.js';
 
 export { StatefulPipeline } from './statefulPipeline.js';
 export {

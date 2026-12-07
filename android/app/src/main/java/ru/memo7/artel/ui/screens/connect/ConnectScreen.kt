@@ -184,7 +184,7 @@ class ConnectViewModel(
 
 /** Entry screen: the user types the server address (like a site URL) and the workspace password. */
 @Composable
-fun ConnectScreen(container: AppContainer) {
+fun ConnectScreen(container: AppContainer, expired: Boolean = false) {
     val vm: ConnectViewModel = viewModel(
         factory = viewModelFactory {
             initializer { ConnectViewModel(container.credentialsStore) }
@@ -224,6 +224,14 @@ fun ConnectScreen(container: AppContainer) {
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (expired) {
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "Сессия истекла — войдите снова. Неотправленные черновики могли не сохраниться.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
         Spacer(Modifier.height(28.dp))
 
         OutlinedTextField(

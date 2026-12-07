@@ -63,20 +63,30 @@ export function getLlmProviderConfig(): LlmProviderConfig {
 }
 
 /**
- * Конфиг LLM для /какбы (бот «Медиум»): модель DeepSeek — напрямую
- * (DEEPSEEK_API_KEY → 'deepseek-chat') или через OpenRouter
- * ('deepseek/deepseek-chat-v3.1'). Переопределение — TG_BOT_KAKBY_MODEL.
+ * Конфиг LLM для /какбы (бот «Медиум»): по умолчанию ЛОКАЛЬНАЯ модель
+ * (LOCAL_LLM_BASE_URL/LOCAL_LLM_MODEL, Ollama), потому что в промпт уходят
+ * реальные цитаты чата. Облако — только явный opt-in TG_BOT_KAKBY_LLM=cloud
+ * (DeepSeek напрямую или OpenRouter). Переопределение модели — TG_BOT_KAKBY_MODEL.
  */
 export function getKakbyLlmConfig(): LlmProviderConfig {
-  const base = getLlmProviderConfig();
+  const mode = process.env.TG_BOT_KAKBY_LLM?.trim().toLowerCase();
   const override = process.env.TG_BOT_KAKBY_MODEL?.trim();
-  if (override) return { ...base, defaultModel: override };
-  return {
-    ...base,
-    defaultModel: base.baseUrl.includes('deepseek.com')
-      ? 'deepseek-chat'
-      : 'deepseek/deepseek-chat-v3.1',
-  };
+  if (mode === 'cloud') {
+    const base = getLlmProviderConfig();
+    return {
+      ...base,
+      defaultModel:
+        override ??
+        (base.baseUrl.includes('deepseek.com')
+          ? 'deepseek-chat'
+          : 'deepseek/deepseek-chat-v3.1'),
+    };
+  }
+  if (mode && mode !== 'local') {
+    throw new Error('TG_BOT_KAKBY_LLM: допустимы только local или cloud.');
+  }
+  const local = getLocalLlmConfig();
+  return { baseUrl: local.baseUrl, apiKey: local.apiKey, defaultModel: override ?? local.model };
 }
 
 /**
@@ -217,6 +227,15 @@ export function getTgTopic(): number | undefined {
 export function getTgBotConfig(): { botToken: string; chatId: string } | null {
   const botToken = process.env.TG_BOT_TOKEN?.trim();
   const chatId = process.env.TG_CHAT_ID?.trim();
+  if (!botToken || !chatId) return null;
+  return { botToken, chatId };
+}
+
+/** Доставка debug-APK: отдельный чат «ЧЕЛСИ черновик» (TG_APK_CHAT_ID),
+ * fallback — TG_CHAT_ID. null, если нет токена или chat_id. */
+export function getTgApkDeliveryConfig(): { botToken: string; chatId: string } | null {
+  const botToken = process.env.TG_BOT_TOKEN?.trim();
+  const chatId = process.env.TG_APK_CHAT_ID?.trim() || process.env.TG_CHAT_ID?.trim();
   if (!botToken || !chatId) return null;
   return { botToken, chatId };
 }

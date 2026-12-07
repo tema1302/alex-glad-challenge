@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   blogStats: vi.fn(),
   agentPromptsCount: vi.fn(),
   listProfiles: vi.fn(),
+  markPauseBoundary: vi.fn(),
 }));
 
 vi.mock('../../lib/server/db', () => ({
@@ -38,6 +39,10 @@ vi.mock('../../lib/server/challenge', () => ({
   dataPath: vi.fn((p: string) => p),
 }));
 
+vi.mock('../../lib/server/blog-schedule-service', () => ({
+  getBlogScheduleStore: vi.fn(() => ({ markPauseBoundary: mocks.markPauseBoundary })),
+}));
+
 let GET: (req: NextRequest, ctx: { params: Promise<{ slug: string }> }) => Promise<Response>;
 let PATCH: (req: NextRequest, ctx: { params: Promise<{ slug: string }> }) => Promise<Response>;
 let createSessionValue: () => string;
@@ -56,6 +61,7 @@ beforeEach(() => {
   mocks.blogStats.mockReset();
   mocks.agentPromptsCount.mockReset();
   mocks.listProfiles.mockReset();
+  mocks.markPauseBoundary.mockReset();
   // Дефолт: блог найден, updateBlog «сохраняет» — getBlogBySlug отдаёт патченный блог.
   const blog = {
     id: 1,
@@ -281,16 +287,35 @@ describe('PATCH /api/blogs/[slug] — новый DTO и статус', () => {
     expect(json.blog).not.toHaveProperty('created_at');
   });
 
-  it('status=archived вызывает setBlogArchived(true), ответ status=archived', async () => {
+  it('status=archived вызывает setBlogArchived(true) и фиксирует pause boundary', async () => {
     const res = await PATCH(patchReq({ status: 'archived' }), ctx('main'));
     expect(res.status).toBe(200);
     expect(mocks.setBlogArchived).toHaveBeenCalledWith(1, true);
+    expect(mocks.markPauseBoundary).toHaveBeenCalledWith(1, expect.any(Date));
     await expect(res.json()).resolves.toMatchObject({ blog: { status: 'archived' } });
   });
 
   it('status=active возвращает блог из архива', async () => {
+    mocks.setBlogArchived(1, true); // состояние до PATCH: блог уже архивный
+    mocks.markPauseBoundary.mockClear();
     const res = await PATCH(patchReq({ status: 'active' }), ctx('main'));
     expect(res.status).toBe(200);
     expect(mocks.setBlogArchived).toHaveBeenCalledWith(1, false);
+    expect(mocks.markPauseBoundary).toHaveBeenCalledWith(1, expect.any(Date));
+  });
+
+  it('status=active после archived сдвигает boundary ещё раз', async () => {
+    await PATCH(patchReq({ status: 'archived' }), ctx('main'));
+    mocks.markPauseBoundary.mockClear();
+    const res = await PATCH(patchReq({ status: 'active' }), ctx('main'));
+    expect(res.status).toBe(200);
+    expect(mocks.setBlogArchived).toHaveBeenLastCalledWith(1, false);
+    expect(mocks.markPauseBoundary).toHaveBeenCalledWith(1, expect.any(Date));
+  });
+
+  it('повторный PATCH того же статуса не двигает boundary', async () => {
+    const res = await PATCH(patchReq({ status: 'active' }), ctx('main'));
+    expect(res.status).toBe(200);
+    expect(mocks.markPauseBoundary).not.toHaveBeenCalled();
   });
 });

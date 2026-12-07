@@ -1,8 +1,8 @@
 // RAG-chat adapter: цикл day-25 в request/response поверх DialogDb (план §5B).
 // (день 28, web P3a). Per-turn flow:
 //   load (mutex)  → listMessages (история N) + loadTaskState → opts.taskState строкой
-//   stream        → answerWithRag(onProgress→SSE stage, onToken→SSE token) под withDb
-//                 → done(ответ + sources/quotes/debug)
+//   stream        → answerWithRag(onProgress→SSE stage, onToken→SSE token); mutex
+//                 (withDb) держится только на синхронный store.search → done(...)
 //   flush (mutex) → appendMessage(user) + appendMessage(assistant) + rename-if-first + touch
 //
 // task state: /task <desc> и /task-clear идут отдельным PATCH (не здесь); adapter только
@@ -108,9 +108,9 @@ function toSseDebug(raw: RagDebug, topK: number): SseDebug {
 
 /**
  * Исполнить RAG-реплику в DialogDb-чате. Проталкивает SSE-события через send.
- * Загрузка/flush — под withDb (serial-mutex); answerWithRag тоже под withDb
- * (store.search синхронен и тяжёл — R4/план §6). persist best-effort: ответ уже отдан,
- * сбой flush не рвёт already-sent done.
+ * Загрузка/flush — под withDb (serial-mutex); answerWithRag получает sync: withDb
+ * и держит mutex только на синхронный store.search (B2). persist best-effort: ответ
+ * уже отдан, сбой flush не рвёт already-sent done.
  */
 export async function executeRagChat(
   send: (ev: SseEvent) => void,
@@ -156,15 +156,13 @@ export async function executeRagChat(
   if (opts.noRag) {
     let answer = '';
     try {
-      await withDb(() =>
-        answerNoRag(client, text, {
-          onToken: (delta) => {
-            answer += delta;
-            send({ type: 'token', delta });
-          },
-          signal: opts.signal,
-        }),
-      );
+      await answerNoRag(client, text, {
+        onToken: (delta) => {
+          answer += delta;
+          send({ type: 'token', delta });
+        },
+        signal: opts.signal,
+      });
       send({ type: 'done', answer });
     } catch (e) {
       const message = e instanceof Error ? safeMessage(e.message) : 'internal error';
@@ -187,16 +185,16 @@ export async function executeRagChat(
   let answer = '';
   try {
     const retriever = new Retriever(getRagStore(), makeEmbedder(), strategy, sourceFilter);
-    const result = await withDb(() =>
-      answerWithRag(client, retriever, text, {
-        k: opts.k,
-        onProgress: (stage) => send({ type: 'stage', step: stage.step, detail: stage.detail }),
-        onToken: (delta) => send({ type: 'token', delta }),
-        history,
-        taskState: taskStateStr,
-        signal: opts.signal,
-      }),
-    );
+    // sync: mutex держится только на синхронный store.search; embedding/LLM — вне (B2).
+    const result = await answerWithRag(client, retriever, text, {
+      k: opts.k,
+      sync: withDb,
+      onProgress: (stage) => send({ type: 'stage', step: stage.step, detail: stage.detail }),
+      onToken: (delta) => send({ type: 'token', delta }),
+      history,
+      taskState: taskStateStr,
+      signal: opts.signal,
+    });
     answer = result.answer;
 
     const sources: SseSource[] = result.sources.map(toSseSource);

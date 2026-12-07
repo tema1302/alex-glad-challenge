@@ -51,6 +51,7 @@ class MainActivity : ComponentActivity() {
                         when (session) {
                             is Session.Loading -> Splash()
                             is Session.Disconnected -> ConnectScreen(container)
+                            is Session.Expired -> ConnectScreen(container, expired = true)
                             is Session.Connected -> ArtelRoot(container)
                         }
                     }

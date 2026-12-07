@@ -44,3 +44,39 @@ internal fun readinessHint(blog: BlogDto): String = when {
     blog.sourcesCount == 0 -> "Нет RSS-источников"
     else -> "Готов к news"
 }
+
+/* ---------- Статусы расписания и углы (чистая логика для JVM-тестов) ---------- */
+
+internal enum class RunTone { OK, ERR, WARN, DIM }
+
+internal data class RunStatusMeta(val label: String, val tone: RunTone)
+
+private val RUN_STATUS_META = mapOf(
+    "success" to RunStatusMeta("готово", RunTone.OK),
+    "error" to RunStatusMeta("ошибка", RunTone.ERR),
+    "running" to RunStatusMeta("выполняется", RunTone.DIM),
+    "missed" to RunStatusMeta("пропущен", RunTone.WARN),
+)
+
+/** Неизвестный статус не ломает историю: показываем код нейтрально. */
+internal fun runStatusMeta(status: String): RunStatusMeta =
+    RUN_STATUS_META[status] ?: RunStatusMeta(status, RunTone.DIM)
+
+internal data class AngleOption(val id: String?, val label: String)
+
+internal val BLOG_ANGLE_OPTIONS = listOf(
+    AngleOption(null, "как обычно"),
+    AngleOption("human", "тёплый человеческий"),
+    AngleOption("short", "короткий факт"),
+    AngleOption("reflection", "размышление"),
+)
+
+internal fun angleLabel(id: String?): String =
+    BLOG_ANGLE_OPTIONS.firstOrNull { it.id == id }?.label ?: (id ?: "как обычно")
+
+private val DAY_LABELS = listOf("Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб")
+
+internal fun scheduleSlotLabel(dayOfWeek: Int, timeLocal: String): String {
+    val day = DAY_LABELS.getOrNull(dayOfWeek) ?: "?"
+    return "$day $timeLocal"
+}

@@ -7,6 +7,7 @@ export function usePanelView<T>(url: string): {
   view: T | null;
   error: string | null;
   busy: boolean;
+  loading: boolean;
   refresh: () => Promise<void>;
   // POST body → parsed JSON (содержит {ok, view?, ...}) или false при ошибке.
   post: (body: Record<string, unknown>) => Promise<Record<string, unknown> | false>;
@@ -14,8 +15,10 @@ export function usePanelView<T>(url: string): {
   const [view, setView] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
 
   const refresh = useCallback(async (): Promise<void> => {
+    setLoading(true);
     try {
       const r = await fetch(url);
       if (!r.ok) {
@@ -26,6 +29,8 @@ export function usePanelView<T>(url: string): {
       setError(null);
     } catch {
       setError('network error');
+    } finally {
+      setLoading(false);
     }
   }, [url]);
 
@@ -61,5 +66,5 @@ export function usePanelView<T>(url: string): {
     [refresh, url],
   );
 
-  return { view, error, busy, refresh, post };
+  return { view, error, busy, loading, refresh, post };
 }

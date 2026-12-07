@@ -1,8 +1,9 @@
 // /gamification — XP, уровни, серии и достижения.
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Card } from '../components/ui/Card';
+import { Button } from '../components/ui/Button';
 import { SectionHead } from '../components/ui/SectionHead';
 import { gamificationViewSchema, type GamificationView as View } from '../../lib/shared/forms';
 
@@ -20,18 +21,50 @@ const EVENT_LABEL: Record<string, string> = {
 
 export default function GamificationPage() {
   const [data, setData] = useState<View | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    void (async () => {
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
       const r = await fetch('/api/gamification');
-      if (r.ok) {
-        const parsed = gamificationViewSchema.safeParse(await r.json());
-        if (parsed.success) setData(parsed.data);
+      if (!r.ok) {
+        setError(`HTTP ${r.status}`);
+        return;
       }
-    })();
+      const parsed = gamificationViewSchema.safeParse(await r.json());
+      if (!parsed.success) {
+        setError('Неожиданный ответ сервера');
+        return;
+      }
+      setData(parsed.data);
+    } catch {
+      setError('Нет связи с сервером');
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
-  if (!data) return <SectionHead code="product · xp" title="Геймификация" />;
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  if (!data) {
+    return (
+      <div className="space-y-4">
+        <SectionHead code="product · xp" title="Геймификация" />
+        {loading ? (
+          <p className="text-sm text-dim">Загрузка…</p>
+        ) : (
+          <div className="space-y-2">
+            <p className="text-sm text-err">Не удалось загрузить прогресс: {error ?? 'пустой ответ'}</p>
+            <Button variant="ghost" onClick={() => void load()}>Повторить</Button>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   const pct = Math.round(data.stats.levelProgress * 100);
 

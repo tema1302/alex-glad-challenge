@@ -11,9 +11,15 @@ export class Retriever {
     private readonly sourceFilter?: ChatSourceFilter,
   ) {}
 
-  async retrieve(query: string, k = 4): Promise<ScoredChunk[]> {
+  async retrieve(
+    query: string,
+    k = 4,
+    sync: <T>(fn: () => T) => Promise<T> = (fn) => Promise.resolve().then(fn),
+  ): Promise<ScoredChunk[]> {
     const [queryVec] = await this.embedder.embed([query]);
     if (!queryVec) return [];
-    return this.store.search(this.strategy, queryVec, k, this.sourceFilter);
+    // Сетевой embedding — снаружи sync; синхронный поиск по SQLite — внутри, чтобы
+    // web-очередь withDb не держалась на время эмбеддинга (B2).
+    return sync(() => this.store.search(this.strategy, queryVec, k, this.sourceFilter));
   }
 }

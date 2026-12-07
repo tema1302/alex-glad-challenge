@@ -23,6 +23,16 @@ class ConnectRulesTest {
     }
 
     @Test
+    fun `validate rejects cleartext remote host`() {
+        // B9: release не должен уходить на http:// с паролем и токеном.
+        assertEquals(
+            "Незащищённый http:// разрешён только для localhost/10.0.2.2. Для сервера укажите https://",
+            ConnectRules.validate("http://artel.example.com", "password"),
+        )
+        assertNull(ConnectRules.validate("http://10.0.2.2:3000", "password"))
+    }
+
+    @Test
     fun `cleartext failure explains https requirement`() {
         val message = "Cleartext HTTP traffic to artel.example.com not permitted"
         assertEquals(

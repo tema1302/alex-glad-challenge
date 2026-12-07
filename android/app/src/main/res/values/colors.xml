@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- B36: цвет первого кадра = фон темы «Печь», чтобы не было белой вспышки. -->
+    <color name="artel_window_background">#161110</color>
+</resources>

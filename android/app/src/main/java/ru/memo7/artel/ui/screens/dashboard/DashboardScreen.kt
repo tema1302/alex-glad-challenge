@@ -45,10 +45,12 @@ import androidx.compose.material.icons.rounded.TaskAlt
 import androidx.compose.material3.Button
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -101,6 +103,12 @@ class DashboardViewModel(private val repository: ArtelRepository) : ViewModel() 
     private val _pulseError = MutableStateFlow(false)
     val pulseError: StateFlow<Boolean> = _pulseError.asStateFlow()
 
+    private val _refreshing = MutableStateFlow(false)
+    val refreshing: StateFlow<Boolean> = _refreshing.asStateFlow()
+
+    private val _refreshError = MutableStateFlow(false)
+    val refreshError: StateFlow<Boolean> = _refreshError.asStateFlow()
+
     init {
         repository.cachedBootstrap?.let { _state.value = UiState.Success(it) }
         refresh()
@@ -108,12 +116,24 @@ class DashboardViewModel(private val repository: ArtelRepository) : ViewModel() 
 
     fun refresh() {
         _state.value = _state.value // keep painted cache while loading
+        _refreshing.value = true
         viewModelScope.launch {
-            when (val result = repository.bootstrap()) {
-                is ru.memo7.artel.core.network.ApiResult.Success ->
-                    _state.value = UiState.Success(result.data)
-                is ru.memo7.artel.core.network.ApiResult.Failure ->
-                    if (_state.value !is UiState.Success) _state.value = UiState.Error(result.error.message ?: "Ошибка")
+            try {
+                when (val result = repository.bootstrap()) {
+                    is ru.memo7.artel.core.network.ApiResult.Success -> {
+                        _state.value = UiState.Success(result.data)
+                        _refreshError.value = false
+                    }
+                    is ru.memo7.artel.core.network.ApiResult.Failure ->
+                        if (_state.value !is UiState.Success) {
+                            _state.value = UiState.Error(result.error.message ?: "Ошибка")
+                        } else {
+                            // B32: не прячем сбой обновления — показываем «старые данные».
+                            _refreshError.value = true
+                        }
+                }
+            } finally {
+                _refreshing.value = false
             }
         }
         loadPulse()
@@ -131,6 +151,7 @@ class DashboardViewModel(private val repository: ArtelRepository) : ViewModel() 
 }
 
 /** Home: gamification bento, counts, quick access to notifications/support. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DashboardScreen(
     container: AppContainer,
@@ -157,6 +178,8 @@ fun DashboardScreen(
     val state by vm.state.collectAsStateWithLifecycle()
     val pulse by vm.pulse.collectAsStateWithLifecycle()
     val pulseError by vm.pulseError.collectAsStateWithLifecycle()
+    val refreshing by vm.refreshing.collectAsStateWithLifecycle()
+    val refreshError by vm.refreshError.collectAsStateWithLifecycle()
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -192,11 +215,25 @@ fun DashboardScreen(
             }
         }
 
-        StateContainer(
-            state = state,
-            onRetry = vm::refresh,
+        if (refreshError) {
+            Text(
+                "Не удалось обновить — показаны данные с прошлой загрузки.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+            )
+        }
+
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = vm::refresh,
             modifier = Modifier.fillMaxSize(),
-        ) { data ->
+        ) {
+            StateContainer(
+                state = state,
+                onRetry = vm::refresh,
+                modifier = Modifier.fillMaxSize(),
+            ) { data ->
             DashboardContent(
                 data = data,
                 pulse = pulse,
@@ -217,6 +254,7 @@ fun DashboardScreen(
                 onOpenJoker = onOpenJoker,
                 onOpenAntonov = onOpenAntonov,
             )
+            }
         }
     }
 }
@@ -348,7 +386,7 @@ private fun DashboardContent(
                 value = data.counts.openTasks,
                 label = pluralRu(data.counts.openTasks, "задача", "задачи", "задач"),
                 tint = MaterialTheme.colorScheme.secondary,
-                onClick = onOpenProjects,
+                onClick = onOpenTodos,
             )
             CountTile(
                 modifier = Modifier.weight(1f),

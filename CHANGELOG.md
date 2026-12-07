@@ -16,9 +16,11 @@ Wave 2 `434a0d5` — #349/#350/#351; docs Wave 3 — #352)
 **Что сделано:**
 - Задачи расписания расширены: `title` (≤50), `instructions` (≤8000), `model`
   (`null`/`cloud:<id>`/`local:<id>` из allowlist), `preset_key` (read-only,
-  server-managed), `auto_publish` per-task с наследованием правила блога.
-  Идемпотентная миграция `blog_schedules` (5 колонок), `schedule_meta`,
-  `operator_actions` в том же соединении.
+  server-managed), `auto_publish` per-task с наследованием правила блога
+  (хранение `-1/0/1`: `-1` = как у блога, API — `boolean|null`).
+  Идемпотентная миграция `blog_schedules` (5 колонок), `blog_schedule_meta`
+  (канон; legacy `schedule_meta` — backfill), `operator_actions` в том же
+  соединении; объединено с trunk-эволюцией (`angle`, one-off-посты, missed/backoff).
 - Стабильные CRUD: `POST/PATCH/DELETE /api/blogs/[slug]/schedule[/:id]` +
   `POST …/:id/run`; legacy `PUT` — preserve-by-slot (matching
   `(day_of_week, time_local)`, клиентскому id не доверять; tri-state
@@ -72,6 +74,810 @@ web typecheck/test (763/763 → 871/871, `--maxWorkers=2`), web build зелён
 (коммиты волн). Wave 3 — только документация: markdown-целостность и
 однострочность curl-примеров проверены; полный прогон и security-grep — на
 барьере W3 (оркестратор).
+## Аудит продукта v2: продуктовый слой, 10 экспертов (2026-12-06)
+
+**Задание:** десять экспертов-субагентов (W1–W5 web, A1–A5 Android) ищут, что
+мешает продукту быть продуктом, которым хочется пользоваться; из всех вариантов
+собрать план и поэтапно выполнять его по профилю business-feature в execution
+loop.
+
+**Итерация 2 (память продукта и обратная связь):**
+- **Список чатов** (`/chat`): вместо таблицы `id|strategy|memory` — карточки с
+  заголовком из первого сообщения, превью последнего, датой, числом сообщений и
+  бейджем памяти. Первичное действие — «Новый чат» в один клик; стратегия,
+  память и system-промпт спрятаны в «Настроить заранее». `SessionListItem`
+  получил `title`/`preview` (correlated-подзапросы в `listSessions`, индекс
+  `web_messages(session_id, id)` уже есть).
+- **Dashboard:** блок «Продолжить» с тремя последними диалогами (заголовок +
+  превью) — возврат к вчерашней работе в один клик.
+- **Публикация поста блога:** успешная отправка теперь даёт уведомление,
+  XP (`post_published`) и webhook-событие — как ручной композер; раньше успех
+  исчезал без следа. Тест на побочные эффекты в `blog-post-publish-route.spec`.
+- **Поддержка:** блок «Мои обращения» со статусом и датой, честное «ничего не
+  нашли» в FAQ, автообновление списка после отправки.
+- **Уведомление о публикации:** href ведёт на существующий
+  `/telegram/publish#history` вместо несуществующей страницы.
+
+**Итерация 4 (календарь и синхронизация тестов):**
+- **Календарь:** событие со ссылкой (`href`) стало кликабельным — ведёт на
+  задачу/проект, а не только отображается текстом.
+- Тесты поддержки и палитры приведены к новому контракту (mount-GET списка
+  обращений; человеческие подписи групп вместо `blog`).
+
+**Итерация 3 (чат-первый экран и человеческая навигация):**
+- **Чат:** блок «Параметры» свёрнут в `details` — диалог первым, настройки по
+  требованию; история выросла (52/48/55vh), композер закреплён снизу с
+  `backdrop-blur`, чтобы клавиатура не уводила поле ввода.
+- **Навигация:** 9 групп с dev-тегами (`core`, `sys`, `product`) заменены на 7
+  групп по задачам («обзор», «знания», «диалоги», «telegram», «контент»,
+  «инструменты», «сервисы»); пункты переименованы с жаргона (`index-tg`,
+  `collect`, `call`, `tools`, `summary`) на человеческий язык. Верхняя панель
+  берёт три первых пункта обзора, а не весь каталог.
+- **Лендинг:** чип канала стал неинтерактивной меткой (было 3 одинаковых CTA в
+  hero); устаревшие proof-цифры («23 раздела», «82 коммита») заменены на
+  проверяемые «50 страниц» и «79 API-роутов».
+
+**Что сделано (итерация 1, web-каркас доверия):**
+- **Чат, ошибки:** сбой отправки больше не стирает ввод — текст возвращается в
+  поле и доступен кнопкой «Повторить»; собственная отмена показывается
+  нейтральным «Остановлено», а не красной ошибкой. Общий классификатор
+  `web/lib/shared/chat-feedback.ts` + тест. Затронуты `/chat/[sessionId]`,
+  `/rag/chat/[dialogChatId]`, `/joker`.
+- **Доступность чата:** история получила `role="log"`, `aria-live="polite"` и
+  `aria-busy` — стримящийся ответ озвучивается скринридером.
+- **Мобильный web:** поля ввода 16px на `<768px` (iOS больше не зумит страницу),
+  тач-таргеты иконок шапки 44px на coarse-указателе, в теме «Сепия» затемнён
+  `--dim` до AA-контраста.
+- **Воспринимаемая скорость:** route-level `loading.tsx` со скелетонами для
+  `/chat`, `/dashboard`, `/blog/posts`, `/rag`, `/mcp/todos`.
+- **Лендинг:** все четыре hero-чипа у гостя ведут в публичное демо, а не на
+  `/login`; title честно говорит «посмотреть в демо».
+- **План:** `docs/product-excellence-plan-2026-12-06.md` — сведены все 10
+  отчётов, расхождения линз, пулы P1/P2/P3 и порядок исполнения.
+
+**Проверка:** `pnpm --filter web typecheck` — ok; `vitest` (focused
+`chat-feedback`, `chat-session-stream`) — ok; полный suite — 1 красный файл
+`test/unit/sse-no-transform.spec.ts` из параллельной работы по B13 (не этот
+дифф).
+
+---
+
+## Аудит продукта: закрытие backlog B1–B40 (2026-12-06, второй прогон)
+
+**Задание:** выполнить 40 пунктов backlog (`docs/product-audit-2026-12-06-backlog.md`)
+по приоритетам P1 → P2 → P3, с проверками и коммитами в текущей ветке.
+
+**Что сделано (по группам):**
+- **P1:** `versionCode` больше не уменьшается (commit-time epoch + high-water
+  `android/.version-code`, B1); `withDb` держит mutex только на синхронный
+  `store.search`, вложенный вызов не дедлочится (AsyncLocalStorage), публичный
+  demo-RAG не блокирует БД на время LLM (B2).
+- **Security:** path traversal имени профиля (zod + core, B3); SSRF webhooks с
+  DNS-recheck (B4); `Secure`/`__Host-` cookie + CSRF Origin/Sec-Fetch-Site (B5);
+  лимит JSON-тела 64 KiB до zod (B6); токен Android в AES-GCM/Keystore (B7);
+  https по умолчанию и cleartext только для localhost (B9); allowlist href
+  (B10); per-IP login-limit с высоким глобальным предохранителем (B11).
+- **Надёжность/тесты:** CI для web/challenge + nightly e2e (B12); общий
+  `createSseStream` с cancel-guard на 10 SSE-роутах (B13); DataStore переживает
+  corruption/IO (B14); per-stream `StreamHandle` вместо общего слота отмены
+  (B15); coroutines-test/MockWebServer/Robolectric + тест credential-слоя (B16);
+  сброс кэша при logout/смене сервера (B17); release R8/shrink + lint-гейт +
+  hook приватной подписи (B18); индекс `web_messages(session_id,id)` + агрегат
+  COUNT (B19); пульс блогов и attention без N+1 (B20).
+- **UX web:** ошибка чата не стирает ввод и даёт «Повторить» (B21, вместе с
+  параллельной сессией); панели показывают ошибку/retry вместо вечной загрузки
+  (B22); loading/error у gamification и calendar (B23); a11y Tabs/палитры/
+  MobileNav/веток/skip-link (B24); человеческие ярлыки, даты и скрытые
+  dev-команды (B25); гостевой футер и сгруппированный админский (B26);
+  env/public-origin accessors (B27); env-конфиги убраны из chokepoint (B28);
+  `.catch()` у webhook-доставки и одно SQLite-соединение (B29); схемы из route
+  в `forms.ts` (B30).
+- **UX Android:** `rememberSaveable` для черновиков (B31); pull-to-refresh и
+  «показаны старые данные» (B32); убраны двойные insets вложенных Scaffold
+  (B33); человеческие подписи TG-экранов (B34); «Показать ещё» в блоге (B35);
+  тёмный windowBackground, мгновенный скролл стрима, кэш форматтеров (B36);
+  общий OkHttpClient для SSE (B37); потоковая отправка APK + claim при
+  неизвестном исходе (B38); удалён мёртвый код и `okhttp-logging` (B39–B40).
+
+**Проверки:** challenge typecheck ✓, challenge **779/779** ✓; web typecheck ✓,
+web Vitest **964/964** (136 файлов) ✓, web build ✓. Android в этой среде без
+JDK/SDK — `:app:testDebugUnitTest`/`assembleDebug` = n/a (код и тесты добавлены,
+прогон на Windows/CI).
+
+**Риски и хвосты:** B8 — приватный release-ключ не передан, release собирается
+debug-подписью до `ARTEL_RELEASE_*`; B18 — `material-icons-extended` оставлен
+(размер debug-APK не уменьшился, release чистит R8); B33 — строки не вынесены в
+`strings.xml` (только insets); B12 — e2e-прогон вынесен в nightly, локальный
+baseline перезапускается отдельно. `gh` не авторизован: статусы/issues не
+обновлены, трекер — этот файл и backlog.
+
+---
+
+## Аудит продукта: web + Android, закрытие P1 (2026-12-06)
+
+**Задание:** десять экспертов-субагентов (по пять на `web/` и `android/`) ищут,
+что не так в продукте; из их вариантов собрать план и поэтапно выполнить его по
+профилю business-feature в режиме execution loop.
+
+**Что сделано:**
+- **Web, безопасность:** из `matcher` страниц убран prefetch-обход
+  (`purpose: prefetch` / `next-router-prefetch` пропускали middleware и отдавали
+  SSR защищённых страниц без cookie). Теперь auth fail-closed, добавлен тест на
+  крафтовые prefetch-хедеры.
+- **Web, ошибки:** `safeMessage` вырезает абсолютные POSIX-пути (`/root/...`,
+  `/app/...`), которые уходили в `{error}` на Linux-деплое.
+- **Web, UX:** уведомления (`/notifications` и колокольчик) стали ссылками с
+  безопасным href и поштучным `markRead`; `/summary` и `/projects` показывают
+  ошибку с «Повторить» вместо пустого экрана/падения на `undefined`; Sidebar
+  подсвечивает ровно один (самый длинный) пункт.
+- **Android, UX:** href уведомлений маппится на внутренние `Routes` (раньше
+  открывались только http(s), а уведомление помечалось прочитанным); истёкшая
+  сессия объясняется на экране входа (`Session.Expired` + флаг DataStore);
+  плитка «задачи» ведёт в `Routes.TODOS`; Switch автоматизации переключает
+  правило сразу, а не открывает диалог.
+- **Android, безопасность:** полный Bearer-токен больше не показывается в
+  настройках — только последние 4 символа.
+
+**Зачем:** два P1 (обход auth на web и «мёртвые» уведомления на Android) давали
+прямые потери данных/доверия; остальное — тихие сбои, из-за которых интерфейс
+врал о состоянии.
+
+**Проверки:** web typecheck ✓; web Vitest **937/937** (132 файла) ✓; web build ✓;
+challenge typecheck ✓; Android `:app:testDebugUnitTest` ✓ (offline, JDK 21),
+новые тесты `NotificationLinksTest`, `SessionResolutionTest`. Ключи/секреты в
+diff не попали.
+
+**Риски и хвосты:** не тронуты `withDb` на время LLM (архитектурный P2),
+`versionCode` (формула закреплена в AGENTS §14 — нужно решение владельца),
+path traversal имени профиля, SSRF webhooks, шифрование токена, E2E baseline/CI.
+Полный список — `docs/product-audit-2026-12-06-backlog.md`; research/plan/Report —
+в `swarm-report/` (каталог в `.gitignore`). Свежий debug-APK собран и отправлен
+в TG по правилу §14 (push в `main`).
+
+---
+
+
+## Пост по теме: без шапки канала и с копированием вариантов (2026-12-05)
+
+**Задание:** в Android-экране «Генерация по теме» готовый вариант нельзя
+скопировать, а каждый вариант начинался с названия канала («Иди на факты
+глянь: …»), хотя имя канала в Telegram уже стоит над постом.
+
+**Что сделано:**
+- **Текст:** `TopicPostWriter` больше не требует шапку в промпте и срезает её,
+  если модель добавила: `cleanPost(..., { header: false })` со `stripChannelHeader`
+  (шапка только вида «Канал:»/«Канал —»/«Канал\n», название внутри фразы не
+  трогается). Ручной пост, расписание, TG-команда `/пост` и one-off идут через
+  `TopicPostWriter`, поэтому фикс общий. News-посты (`post.writer`) сохранили
+  прежнюю шапку.
+- **Копирование:** в карточке варианта (`BlogScreens.kt`) — кнопка копирования
+  (ContentCopy → Check), текст уходит в системный буфер через
+  `LocalClipboardManager`, contentDescription озвучивает действие.
+
+**Зачем:** название канала — не часть текста поста, а скопировать вариант было
+нечем: это обычный `Text` без выделения и без кнопки.
+
+**Проверки:** challenge typecheck ✓; challenge test **774/774** ✓; web typecheck
+✓; web Vitest **931/931** ✓ (131 файл); `:app:compileDebugKotlin` ✓ (offline).
+Repro до фикса: `TopicPostWriter` + fake-LLM без шапки → `"Иди на факты глянь: …"`;
+после — `"МЮ выиграл у Ковентри."`. Секретов в diff нет.
+
+**Риски:** APK не пересобирался и не отправлялся (нужен push в `main`); шапка в
+news-постах оставлена осознанно — убрать её там = отдельная правка `post.writer`.
+
+---
+
+## Web perf: LCP лендинга, INP чата, вес ответов (2026-12-05)
+
+**Задание:** аудит `web/` (`/root/.opencode/plan/web-perf-audit-2026-12-05.md`)
+показал три HIGH-риска: потоковый чат ререндерит историю на каждый токен,
+лендинг блокируется сетевым запросом к `t.me`, origin отдаёт ассеты без
+сжатия. Первый Lighthouse mobile: `/` Perf 62 / LCP 6.5 s / 926 KiB.
+
+**Что сделано:**
+- **Сжатие:** `compress: true` в `web/next.config.ts`. SSE не батчится: все 10
+  потоковых роутов отдают `Cache-Control: … no-transform`, Next его уважает;
+  инвариант закреплён тестом `web/test/unit/sse-no-transform.spec.ts`.
+- **Чат:** `web/lib/shared/use-stream-buffer.ts` — одна реплика-апдейт на кадр
+  (`requestAnimationFrame`), `dispose` на unmount; `chat/[sessionId]`, `joker`,
+  `rag/chat/[dialogChatId]`, `evolute` переведены на буфер, автоскролл стал
+  sticky (<48 px) и взводится при отправке.
+- **Лендинг:** `channel-preview` — single-flight SWR, cold-бюджет 300 мс, stale
+  до 24 ч, негативный кэш 60 с; секция «свежее» больше не держит TTFB, нумерация
+  секций без разрыва при недоступном канале.
+- **Шрифты:** mono `['400','600']` — 10→8 preload (−15.5 KB), вес 500 не
+  использовался.
+- **Дашборд:** `DialogDb.stats()` — один агрегат вместо `listChats(2000)` и
+  reduce по `msg_count` (было 1+N COUNT).
+- **Мелочи:** `notifications?limit` (дефолт 100, clamp 1..200; колокольчик 8,
+  фоновый поллер 50), `/integrations` — два fetch параллельно с независимой
+  деградацией, `CountUp` без setState на кадр и без нулей в SSR, `ScrollSpin`
+  держит `will-change` только во вьюпорте.
+
+**Зачем:** LCP упирался в несжатый объём, INP — в per-токенный рендер, а
+маркетинговый маршрут зависел от чужой сети.
+
+**Проверки:** challenge typecheck ✓; challenge test **773/773** ✓; web
+typecheck ✓; web Vitest **931/931** ✓ (131 файл); web build ✓. Lighthouse
+mobile: `/` Perf **86**, LCP **3.4 s**, transfer **467 KiB**; `/dashboard`
+Perf **78**, LCP **3.3 s**, transfer **338 KiB**. SSE smoke: без
+`Content-Encoding`, кадры флашатся (2 чанка / 7.57 s). Секретов в diff нет.
+
+**Риски:** `/dashboard` TBT в контрольном прогоне 440→540 ms (один прогон,
+2 CPU — шум); первый запрос дашборда после простоя 2.9–3.9 с (не лечится этим
+диффом); `memo`-изоляция живого баббла, пагинация истории чата и static/ISR
+лендинга с hash-CSP — отдельные задачи (нужны замер и браузерная проверка).
+
+---
+
+## Scout X/Twitter и action-контракт автоматизации (2026-12-05)
+
+**Задание:** Scout не умел брать X/Twitter, а Android-запросы автоматизации
+падали в 400: DTO не отправлял `action`, сервер пытался примерить `run`-схему
+к `configure`-телу и маскировал реальную ошибку. Нужно было также честно
+описать источники Scout в документации.
+
+**Что сделано:**
+- **X/Twitter в Scout:** `POST /api/blog/scout` принимает `enableTwitter`,
+  `twitterHandles` (без `@`, `^[A-Za-z0-9_]{1,15}$`, ≤5), `twitterRefresh`
+  (default `true`), `twitterRanking` (`popularity|authorHype`, default
+  `authorHype`) и `twitterWindowDays` (default 3). Пустые handles при
+  включённом X — `400` до SSE.
+- **Live-refresh:** X-refresh — единственный сетевой шаг вне `withDb`: route
+  тянет таймлайны FxTwitter v2 `/2/profile/{handle}/statuses` (syndication —
+  fallback), затем шлёт `stage sources` и в одном `withDb` сохраняет их и
+  запускает `runSourceAgents` (сбор RSS/форумов/TG и оркестратор — внутри
+  `withDb`, pre-existing). Partial failure не роняет SSE: ошибки уходят в
+  `error` twitter-агента; SSE отдаёт `start → twitter? → sources → done/error`,
+  а `done.agents[].topics` (title/url/source, cap 10) отдаёт кандидатов для UI.
+- **Хайп:** `authorHype` — views строго выше среднего по этому блогеру за
+  окно, минимум 2 поста в baseline; 0 views хайпом не считается. Старый
+  `popularity` остаётся default core/CLI для обратной совместимости.
+- **Android automation 400:** `action` обязателен в request-DTO; route явно
+  различает `configure|run`, при отсутствии/неизвестном action — `400
+  action: ожидается "configure" или "run"`. Configure-ошибки больше не
+  маскируются run-схемой; архивный блог по-прежнему получает явный 400.
+- **Тот же класс в Android-запросах:** `BlogPipelineTransitionRequest.action`,
+  `BlogPipelineResetRequest.action`, `ChatResetRequest.reset` и
+  `JokerResetRequest.reset` объявлены без дефолта. Раньше
+  `encodeDefaults=false` не сериализовал их, и pipeline-переходы/сбросы чата и
+  Joker молча ломались; теперь поле всегда попадает в JSON.
+- **UI:** web и Android Scout — чекбокс X, поле handles, refresh;
+  «Агенты-источники» кликабельны и раскрывают кандидатов.
+- **Документация:** `docs/api-contracts.md` — секции `POST /api/blog/scout
+  (SSE)` и `POST /api/automation`; `docs/blog-studio.md` — «Источники Scout»
+  с честным разделением Scout RSS и `blogs.sources` (news-пайплайн).
+
+**Зачем:** владелец может подключить X-блогеров к поиску тем и видеть их
+кандидатов, Android перестаёт получать ложный 400 на configure, а
+документация не обещает того, чего код не делает.
+
+**Проверки:** challenge typecheck ✓; challenge test **769/769** ✓; web
+typecheck ✓; web Vitest **904/904** ✓; web build ✓; Android
+`:app:testDebugUnitTest` — **207/207** ✓; `:app:compileDebugKotlin` —
+BUILD SUCCESSFUL; `:app:assembleDebug` — BUILD SUCCESSFUL. Секретов в diff
+нет.
+
+**Риски:** FxTwitter/syndication — best-effort: 429/403 или отсутствие views
+оставляют пост без хайпа; handles задаются на прогон и не персистятся
+per-blog (follow-up); LLM-оркестратор может не выбрать хайп-кандидата в
+`topK` — кандидаты видны в «Агентах-источниках».
+
+---
+
+## Расписание без дублей, DB-lease, force-повтор и Android-паритет (2026-12-05)
+
+**Задание:** закрыть остаток `run-2026-12-04-3`: PUT расписания внутри
+3-часового окна мог повторно опубликовать слот; `runNow` web и TG-бота не были
+защищены между процессами; force-повтор был только API-параметром; Android не
+показывал разовые посты/missed/углы; runs и claims росли без retention.
+
+**Что сделано:**
+- **Стабильное расписание:** `replaceForBlog` — upsert по
+  `(day_of_week,time_local)` с сохранением `id`/`created_at`; удаляются только
+  убранные слоты. `claim` ищет occurrence по exact или natural key
+  (`blog:%:date:time`) внутри `BEGIN IMMEDIATE` — старые `slot_key` с другим
+  `schedule.id` и гонка web/TG больше не публикуют слот дважды. Смена
+  времени/дня не догоняет occurrence, начавшийся до создания слота: новое
+  время действует со следующего запуска.
+- **Архив — полная пауза:** таблица `blog_schedule_pause` фиксирует boundary и
+  max id при archive/unarchive. Архивные слоты не claim-ятся и не пишут error;
+  после возврата past-occurrence не догоняется, новые слоты/one-off работают.
+- **DB-lease `runNow`:** `automation_leases` (15 минут, UUID, owner) в
+  `automation.sqlite`; `runDue` берёт аренду до `claimDueRule`, `runNow` — до
+  `runOne`. Stale open-run закрывается `error`, старый воркер не перезаписывает
+  результат и не рапортует ложный success; `setRunPost`/`setOneOffPost`
+  фенсятся по `started_at`. `skipped` в web/TG — нейтральный статус без
+  gamification/ошибки. Убран внешний `withDb` вокруг `runNow/runDue`: вложенный
+  publish-`withDb` давал deadlock web-очереди (pre-existing, скрытый моками).
+- **Force-повтор:** `POST /api/blog/posts/[id]/publish {force:true}` + rate-limit
+  10/мин; web/Android показывают «Опубликовать заново» только после ошибки, с
+  подтверждением «проверьте канал, возможен дубль». Успешный claim не
+  обходится — тот же текст возвращает `deduped`; force обходит legacy-ok только
+  для нового канала. Rate-limit ключ строится по проверенному credential
+  (мусорная cookie при валидном Bearer не создаёт новый bucket).
+- **Per-slot angle:** nullable `angle` (`human|short|reflection`) в weekly и
+  one-off; стартовый угол + ротация `variants`; старые клиенты сохраняют
+  значение. Web/Android — селектор угла.
+- **Android-паритет:** русские подписи/тона статусов (включая `missed`),
+  день/время вместо «Слот №id», экран разовых постов (создание/список/удаление/
+  последний запуск), `autoPublishMode` и `angle` в редакторе, force-повтор.
+- **Retention:** runs расписания/one-off error+missed/автоматизации — 90 дней;
+  outbox — 180 дней с сохранением последней записи поста; error-claims — 180
+  дней; stale `sending` >24ч → ambiguous tombstone. `ok`-claims не удаляются.
+  Уборка раз в сутки в существующем scheduler-тике, маркер в `blog_schedule_meta`.
+- **UX-честность:** человекочитаемые ошибки duplicate/past/timezone; локальное
+  время запусков; ссылка на пост из one-off; убран ложный текст «повторная
+  отправка создаст новую запись».
+
+**Зачем:** владелец должен безопасно править расписание и повторять публикацию,
+Android — не врать о статусах, а БД — не расти бесконечно у массового продукта.
+
+**Проверки:** challenge typecheck ✓; challenge test **750/750** ✓; web
+typecheck ✓; web Vitest **882/882** ✓; web build ✓; focused schedule/runner/
+automation + web force/outbox/retention — зелёные; Android
+`:app:testDebugUnitTest` — BUILD SUCCESSFUL (198/198 JUnit, включая
+pre-existing `BlogSseParserTest`, починенный как блокер запуска). Секретов в
+diff нет.
+
+**Риски:** lease 15 минут может закрыть легитимный >15-минутный прогон
+(heartbeat — следующий шаг); ok-claims растут медленно (цена идемпотентности);
+последовательный `runDue` — отдельный P1 до launch-масштаба; one-off пока без
+редактирования (удалить/создать заново).
+
+---
+
+## Missed-слоты и retry-backoff (2026-12-04)
+
+**Задание:** продолжить execution loop по P1: слот, чьё 3-часовое окно истекло
+без запуска, исчезал из истории молча; ошибка ретраилась каждым 60-секундным
+тиком, и 3 попытки сгорали за ~2 минуты.
+
+**Что сделано:**
+- **`missed`-статус:** weekly и one-off слоты, чьё окно 180 минут истекло без
+  запуска, получают терминальный `missed` (`attempts=0`, `postId=null`,
+  сообщение с локальными датой/временем/таймзоной). Lookback — 7 дней;
+  `created_at` guard не даёт задним числом разметить слот, которого ещё не
+  было; natural-key проверка переживает смену `schedule.id` после PUT.
+  Архивные и orphan-блоги не сканируются; архивация/разархивация сдвигает
+  watermark, чтобы пауза не превращалась в missed.
+- **Retry-backoff:** после 1-й ошибки повтор не раньше 5 минут, после 2-й — 15
+  минут (три попытки за ~20 минут, а не за 2). Считается от `finished_at` без
+  новой колонки; `MAX_ATTEMPTS=3` сохранён. Зависший `running` вне окна
+  закрывается `error` после 15-минутной аренды, а не висит вечно.
+- **Web:** история показывает русские подписи `готово / ошибка / выполняется /
+  пропущен`, missed — warn-тон, `attempts=0` скрыт; one-off строка тоже без
+  сырого статуса. API отдаёт `status:'missed'` аддитивно.
+- **Надёжность скана:** `recordMissed` идёт в `BEGIN IMMEDIATE` (natural-key
+  check+insert не разъезжается между процессами), читает только one-off в
+  пределах lookback, partial-индексы для `running`.
+- **Ориентир:** Metricool (>1 млн пользователей) ретраит до 3 часов, затем
+  `With errors`; Publer (500K+) — `failed` + ручной reschedule. Отсюда
+  bounded retry внутри окна и missed без автодогона.
+
+**Зачем:** владелец должен видеть, что слот не вышел, а не гадать по пустой
+истории; сбой провайдера не должен сжигать все попытки за две минуты.
+
+**Проверки:** challenge typecheck ✓; challenge test **729/729** ✓; web
+typecheck ✓; web Vitest **861/861** ✓; web build ✓; focused schedule/runner
+**44/44**; web route/UI **29/29**. Секретов в diff нет.
+
+---
+
+## Надёжность публикации — outbox-дедупликация, lease слотов, atomic runDue (2026-12-04)
+
+**Задание:** продолжить execution loop по P1 из предыдущего Report: убрать
+двойную отправку «TG принял, ответ потерян» и вечный `running` после падения
+процесса.
+
+**Что сделано:**
+- **Outbox-дедупликация:** таблица `tg_publish_claims` с ключом
+  `blog:<post_id>:<chat|default>:<hash текста>` (legacy `blog:<post_id>` читается); claim
+  `sending` → `ok`/`error`, аренда 5 минут, fencing по `claimed_at`: старый
+  воркер не перезаписывает новый claim. Повторный publish того же поста в тот
+  же канал — `200 {deduped:true}` без второго `sendMessage`; параллельный —
+  `409 in-progress`. Сетевой таймаут/неизвестный ответ и зависший `sending`
+  после аренды помечаются `ambiguous` → `409`, автоповтор запрещён до явного
+  `force`.
+  Старые `ok`-публикации бэкфиллятся, чтобы после деплоя не отправить их ещё раз.
+- **Атомарный claim/lease слотов:** weekly и one-off используют условный
+  `UPDATE ... WHERE status='error' AND attempts=?`; зависший `running` старше
+  15 минут перезапускается, на последней попытке закрывается `error` — слот не
+  залипает навсегда. `post_id` сохраняется сразу после вставки, а `finish`
+  проверяет токен попытки: crash-retry переиспользует черновик и не создаёт
+  второй пост.
+- **Atomic runDue:** `automation_rules.next_run_at` сдвигается условным UPDATE
+  до запуска; два параллельных тика/процесса не создают два поста. Ошибка
+  прогона не откатывает сдвиг — следующий шанс через интервал. `runNow` не
+  запускает второй прогон, пока по этому блогу идёт `runDue`; `automation.sqlite`
+  получил `busy_timeout`.
+- Тесты: outbox claim/lease, dedupe/409, stale weekly/one-off, max-attempts
+  stale → error, параллельный `runDue`.
+
+**Зачем:** публикация в реальный канал должна быть ровно один раз; сбой
+процесса не должен навсегда выключать субботний/праздничный слот.
+
+**Проверки:** challenge typecheck ✓; challenge test 712/712 ✓; web typecheck ✓;
+web Vitest 857/857 ✓; web build ✓; focused outbox/tg-publish/schedule/automation
+— см. `swarm-report/publish-reliability-report-01.md`.
+
+---
+
+## Фича: удалённое управление блогами — публикация слотов, разовые праздники, контекст (2026-12-04)
+
+**Задание:** владелец хочет удалённо управлять всеми блогами: храмовый блог
+регулярно публикуется по субботам и воскресеньям, иногда — в праздники по
+команде; для каждого канала можно менять системный и контекстный промпт; в
+течение дня блог может писать по-разному. Execution loop с исследованием пяти
+экспертов (UX, планирование, LLM-качество, security/ops, QA).
+
+**Что сделано:**
+- **S1 · Публикация слота:** `blog_schedules.auto_publish` (-1/0/1) —
+  «как у блога» / «публиковать» / «только черновик». Runner читает слот,
+  правило автоматизации осталось fallback; старый Android/web PUT без поля
+  сохраняет настройку по натуральному ключу. В UI — селект у каждого слота и
+  предупреждение, если у блога нет `tg_chat_id`.
+- **S2 · Разовые праздничные посты:** отдельные таблицы `blog_one_off_posts` /
+  `blog_one_off_runs`, дата/время/таймзона/тема/комментарий/варианты/
+  автопубликация, идемпотентный ключ `oneoff:<id>`, запрет прошлого и дубля.
+  API `GET/POST/DELETE /api/blogs/[slug]/one-off-posts`, секция «Разовые посты»
+  на вкладке «Расписание». Telegram: `/отложить <блог> <дата> <время> [draft]
+  <тема> | <комментарий>` — посты создаются в общем `schedule.sqlite` и
+  подхватываются web-планировщиком.
+- **S3 · Контекст и идентичность:** `context_prompt` теперь доходит до
+  NewsFetcher/FactChecker/pipeline/statsPost; фактчекер без профиля берёт имя
+  блога, а не дефолтное «Иди на факты глянь»; pipeline перечитывает блог перед
+  генерацией, чтобы правка промпта применялась со следующего поста.
+- **Guardrail:** для не-дефолтного блога автопубликация без собственного
+  `tg_chat_id` больше не уходит молча в общий канал — ошибка и черновик.
+
+**Зачем:** регулярные Сб/Вс и праздничные посты стали управляемыми из web и
+Telegram, без привязки к общему правилу RSS и без риска опубликовать храмовый
+пост в чужой канал; контекст канала влияет на все агенты, а не только на
+автора.
+
+**Проверки:** challenge typecheck ✓; challenge test 706/706 ✓; web typecheck ✓;
+web Vitest 848/848 ✓; web build ✓; focused core/route/UI/TG-тесты — см.
+`swarm-report/blog-remote-report-01.md`. Секреты в diff не добавлялись.
+
+---
+
+## Фича: личное пространство блогов — мгновенный «назад», согласованный UI, независимое управление (2026-11-18)
+
+**Задание:** в режиме execution loop пересобрать функционал под личное
+пространство владельца: полное независимое управление блогами из UI, каждая
+кнопка согласована с UX/UI, любой инпут — с правильным типом, без багов,
+«назад» возвращает на исходную страницу и ту же высоту мгновенно. Правило
+шага: три эксперта параллельно (UX / домен / QA), оркестратор выбирает лучшее
+для продукта (зафиксировано в AGENTS.md §16).
+
+**Что сделано (7 stories, каждая — отдельный коммит, 3 свежих валидатора на
+ворот):**
+- **S2 · Back&scroll**: `experimental.staleTimes.dynamic=30` (Router Cache),
+  BackButton (router.back() при in-app истории, иначе fallback-push), снапшоты
+  списков (sessionStorage, TTL 60 c, инвалидация мутациями) + scroll-якорь —
+  возврат на ту же высоту без повторного fetch. e2e navigation: 5/5
+  (браузерный back и кнопка, `?blog=`-контекст, глубокая ссылка, create→back).
+- **S1 · Хаб `/blog`**: тонкая server-страница «Моё пространство» (внимание →
+  входы по задачам → пульс, 0 client-JS), `readHubAttention`, депанкизация
+  текстов (blog.sqlite/PATCH/env-имена/«легаси» → человеческий язык; fs-гвард
+  `blog-ui-copy.spec`), «4 шага» свёрнуты, nav «блоги»+«студия».
+- **S3 · Кнопки**: LinkButton в ките (общий словарь с Button, prefetch=false),
+  publishNow → ConfirmDialog (повторная отправка в TG исключена: POST ok ⇒
+  диалог закрыт), digest «Очистить» → danger-конфirm + немедленная чистка
+  черновика, «Стоп»/«Остановлено», loading+IconPlay на запусках («Стоп» всегда
+  активна), слоты расписания — danger-кнопка.
+- **S4 · Инпуты**: intFieldError + NUMBER_FIELD_LIMITS (границы = zod, пин
+  синхронности); number-draft без «отскока»; Field-адопция по всему
+  приложению (чат-панели, rag, assistant, briefing, tg-формы); правильные type
+  (url/search/number ×6/tel-подобные id), tgChatId pattern+hint, таймзона —
+  datalist + Intl-валидация (кривая зона больше не убивает слот молча),
+  «— без блога —» первым в news/digest, formError → role=alert, e2e
+  product.spec-лейблы синхронизированы.
+- **S5 · Независимость**: правило автоматизации создаётся из UI (форма-диалог
+  поверх `configure`, preset-интервалы, «включить сразу», schedulerEnabled —
+  честный флаг живости тикера); интервальная автопубликация идёт через outbox
+  с РЕАЛЬНЫМ postId (core: PipelineResult.postId, AutomationPublish 3-й
+  аргумент; `/api/automation` run-ответ и runs[].postId — id поста);
+  дайджест → канал ВЫБРАННОГО блога (контракт `blog: slug`, chat_id только из
+  БД, confirm показывает реальную цель, блог без канала — пре-гейт); полный
+  конвейер — селектор блога (slug в оба POST, запоминание + `?blog=`).
+- **S6 · Честные статусы**: список постов при сбое — ошибка+«Повторить» (не
+  EmptyState; снапшот last-known-good не чистится — арбитраж); scout-блоги —
+  видимая ошибка с retry; pipeline — error-карточка + скелетон; история
+  расписания per-blog (core `listRuns(limit, blogId)` с SQL WHERE — шумный
+  сосед больше не вытесняет); rag-чат rename — Dialog+Field (без
+  window.prompt/untitled); тосты ошибок без HTTP-жаргона («задайте в
+  настройках блога»); middleware.spec изолирован от machine-.env; протухший
+  e2e-пин шпаргалки синхронизирован.
+- **AGENTS.md §16**: правило «трёх экспертов» на каждом шаге.
+
+**Зачем:** блог-блок — единственный путь публикации в реальный канал; теперь
+владелец управляет им полностью из UI: видит правду о статусах (published vs
+draft, живой планировщик, канал назначения), не платит багами за «отскоки»
+инпутов, а «← назад» работает так, как ожидает рука — мгновенно и на той же
+высоте.
+
+**Проверки:** challenge typecheck ✓; challenge test 691/691 ✓ (вкл. новый
+listRuns-кейс); web typecheck ✓; полный web Vitest **836/836** (121 файл —
+впервые полностью зелёный: middleware-падения от .env устранены); web build ✓;
+e2e blog.spec + navigation.spec — см. отчёт прогона; security-линза: 0
+critical/high по всем stories; каждое P1-ревью-замечание закрыто фикс-раундом
+до коммита.
+
+**Риски:** e2e — dev-сервер (мгновенность prod-сборки — manual-check);
+TG-бот-путь публикации остаётся мимо outbox (queued); удаления правила
+автоматизации нет (queued); Android-совместимость аддитивна
+(`ignoreUnknownKeys`). Коммиты выполнены от sandbox-идентити (root@vps) —
+историю можно переавторить при желании.
+
+---
+
+## Фича: publish-целостность и связность блог-блока (2026-11-17)
+
+**Задание:** пройтись по проекту как product owner, найти логические
+несоответствия в блог-блоке и починить их новым UX/UI (execution loop).
+
+**Что сделано (пул из 6 пунктов, каждый — fix → test → commit):**
+- **Publish-целостность** `blog/posts/[id]`: ConfirmDialog показывал
+  отредактированный черновик, а POST /publish отправлял СОХРАНЁННУЮ версию —
+  владелец подтверждал не то, что уйдёт подписчикам. Теперь при несохранённых
+  правках публикация сначала сохраняет черновик (PATCH до POST), в диалоге —
+  честная пометка; без правок уходит «последняя сохранённая версия».
+  Тест: `blog-post-publish.spec.tsx` (порядок PATCH→PUBLISH, чистый черновик,
+  сетевой сбой ≠ «Пост не найден» + retry).
+- **Сетевой сбой ≠ 404** на странице поста: любая ошибка загрузки
+  рендерила «Пост не найден.» — теперь постоянная ошибка с «Повторить»;
+  «не найден» только для настоящего отсутствия.
+- **Полный конвейер связан**: фаза news игнорировала scout (тема разведки
+  влияла только на декоративный блок фазы 1). Теперь топ-тема scout (fallback —
+  сам запрос) передаётся в POST /api/blog/news как `topic` → `clean()` на
+  границе роута → `runNewsPipeline` в `focus` NewsFetcher (ранжирование).
+  Фаза 2 честно показывает «пишем про: …». Тесты: pipeline.test (focus в
+  промпте + контроль без focus), forms (topic-схема), blog-news-route
+  (passthrough), `blog-pipeline-full-run.spec.tsx` (оба branch'а).
+- **Автопубликация — только через подтверждение**: «Запустить» на правиле с
+  autoPublish уходит в реальный TG-канал и был единственным publish-путем без
+  ConfirmDialog. Теперь диалог «реальная отправка подписчикам» + причина;
+  без autoPublish прогон стартует сразу. Плюс: configure проверяет ответ,
+  сетевые сбои видны, «Загрузка…» вместо пустоты, тост «Прогон выполнен»
+  (прогон со status:'error' больше не молчит). Тест: `automation-page.spec.tsx`.
+- **Селекторы блогов не молчат**: `.catch(() => setBlogs([]))` выдавал сбой за
+  «блогов нет» при активных кнопках. `/blog/news` и digest: ошибка видна с
+  «обновить блоги», пустой список — честная пометка о легаси-режиме, причина
+  disabled («профиль голоса не настроен») — рядом с кнопкой.
+  Тест: `blog-selectors-state.spec.tsx`.
+- **Running ≠ ошибка** в BlogDetail: бейдж запусков расписания рисовал всё
+  не-success (включая «выполняется») как err — теперь running нейтрален
+  (dim), как в /automation.
+
+**Зачем:** блог-блок — единственный путь публикации в реальный канал; его UI
+обещал одно, а делал другое (превью ≠ отправка, «один прогон» ≠ связный
+прогон, сбой ≠ пусто). Индикаторам и диалогам морды теперь можно верить.
+
+**Проверки:** challenge typecheck ✓; challenge test 689 ✓; web typecheck ✓;
+полный web Vitest 103 файла / 750 тестов — ✓ при `WEB_PUBLIC_ORIGIN=`.
+
+---
+
+## Фича: env-статусы «ЧЕЛСИ черновик» и «Медиум» на сайте (2026-11-17)
+
+**Задание:** везде в env приложения и сайта добавить env чата «ЧЕЛСИ черновик»
+и бота «Медиум».
+
+**Что сделано:**
+- `web/lib/server/env.ts` (env-мост сайта): импорт `getTgApkDeliveryConfig` /
+  `getTgBotRuntimeConfig`; в `KeysStatus` добавлены `apkChat` (configured +
+  маскированный chat_id) и `mediumBot` (configured / allowChats / ownerConfigured).
+  Наружу — только флаги, счётчики и маска; токен и полный chat_id не покидают мост.
+- `GET /api/settings` и `GET /api/admin/servers` отдают новые статусы.
+- `/settings` и `/admin/servers`: строки/карточки «Чат «ЧЕЛСИ черновик»» (метка
+  канала) и «Бот «Медиум»» (allow-list, owner). `configured` для бота — fail-closed:
+  токен + непустой allow-list, как в `tg-bot`.
+- Тесты: `server-env-status.spec.ts` (маска, fail-closed), `admin-servers-route.spec.ts`
+  (статусы без секретов); моки `getKeysStatus` в 4 route-спеках дополнены полями.
+
+**Зачем:** env-конфигурация приложения и сайта теперь едина: сайт видит, настроены
+ли доставка debug-APK в «ЧЕЛСИ черновик» и рантайм-бот «Медиум», не раскрывая
+секретов. Имена переменных (`TG_APK_CHAT_ID`, `TG_BOT_*`) не менялись.
+
+**Проверки:** web typecheck — ✓; focused 6 файлов/55 тестов — ✓; полный web
+Vitest 99 файлов/736 тестов — ✓ при `WEB_PUBLIC_ORIGIN=` (2 падения
+`middleware.spec.ts` в обычном прогоне — предсуществующая зависимость от `.env`, к
+правке не относятся).
+
+
+
+**Задание:** на основе статистических графиков и описаний создавать посты для канала
+«Иди на факты глянь» в стиле Антонова (как в блог-пайплайне); парсить твиты блогеров
+(markstats и др.), ранжировать по популярности/активности за окна 1/3/7/30/custom дней.
+Референс — твит markstats про xG «Челси»/Кайседо.
+
+**Что сделано:**
+- `core/tweets.ts`: типы Tweet/TweetAuthor, parseTweetUrl, parseFxTweet/parseFxAuthor
+  (fxtwitter JSON, защитное сужение + clean()), popularityScore/discussionScore,
+  windowSinceIso (окна 1/3/7/30/custom), rankByPopularity/rankByDiscussion/authorActivity.
+- `core/db.ts`: таблицы tweet_authors/tweets (идемпотентно), upsertTweetAuthor/upsertTweet
+  (дедуп по tweet_id, обновление engagement), listTweets (окно/автор/блог), getTweet*.
+- `core/agents/twitterSource.ts`: fetchTweet (одиночный твит по URL/ID, fxtwitter — live),
+  fetchAuthorTimeline (syndication, best-effort), ingestTweet/ingestManualTweet (офлайн),
+  TwitterScannerAgent (source-агент scout: читает твиты из БД, ранжирует по популярности).
+- `core/agents/statsPost.ts`: writePostFromTweet — твит → NewsRow-форма → PostWriter
+  (пресет antonov через lookatfacts) → FactChecker → posts (news_id=null, topic=URL твита).
+- `core/agents/sourcePipeline.ts`: opt-in enableTwitter/twitterHandles в runSourceAgents.
+- CLI `tweets`: add | add-manual | list | authors | fetch | write (--window/--sort/--llm/--publish).
+- Web: `POST /api/blog/tweets/ingest`, `GET /api/blog/tweets`, `GET /api/blog/tweets/authors`,
+  `POST /api/blog/tweets/post`; scout получил enableTwitter/twitterHandles. Схемы в forms.ts,
+  экспорты в chokepoint challenge.ts, адаптер lib/server/tweets.ts. Новые /api/* закрыты middleware.
+
+**Зачем:** статистические твиты data-блогеров (xG, deep entries и т.п.) → готовые посты
+голосом канала без ручного рерайта; ранжирование помогает выбрать самый сильный материал.
+
+**Проверки:** challenge typecheck + 684/684 тестов (26 новых); web typecheck + 15 новых
+route-тестов; web build — 4 tweets-routes собрались. Live-смоук CLI: ингест твита markstats
+(fxtwitter) → list/authors (популярность 1151, discussion 81). Генерация поста — unit с
+fake-LLM (креденшалов в среде нет). 2 падения middleware.spec.ts — предсуществующие
+(утечка WEB_PUBLIC_ORIGIN), к фиче не относятся.
+
+**Риски:** bulk-таймлайн (syndication) в этой среде недоступен (сеть) — best-effort +
+fixture-тесты; в prod через HTTPS_PROXY может работать. Live-генерация LLM не смоук-тестилась
+(нет ключей). UI-страница твитов — follow-up. Коммиты не делались (явного запроса не было).
+
+---
+
+## Фикс: LLM API error 400 при генерации поста по теме (2026-11-17)
+
+**Что сделано:**
+- `core/sanitize.ts`: `clean()` вырезает непарные суррогаты и режет длину через
+  новый `safeSlice()` — обрезка больше не разрезает emoji (surrogate pair)
+  пополам; `stripLoneSurrogates()` экспортирован.
+- `core/client.ts`: `chatRaw`/`chatStream` нормализуют messages перед
+  сериализацией — непарные суррогаты не уходят в JSON запроса ни от одного
+  потребителя (инвариант границы).
+- `core/agents/topicWriter.ts` и `web/app/api/blogs/[slug]/posts/route.ts`:
+  anti-repeat срез последних постов (220 символов) переведён на `safeSlice`.
+- Тесты: `sanitize.test.ts`, `client.test.ts`, `topicWriter.test.ts`,
+  `blog-topic-post-route.spec.ts` — регрессии падали до фикса, зелены после.
+
+**Зачем:** срез `.slice(0, 220)` резал emoji в посте про Винисиуса пополам —
+непарный суррогат `\ud83e` попадал в промпт, `JSON.stringify` экранировал его,
+DeepSeek отклонял тело запроса с 400 («unexpected end of hex escape»), route
+отдавал 502 «LLM API error 400» в Android-приложение.
+
+**Проверки:** challenge typecheck + 672/672 тестов; web typecheck + 715/717
+(2 падения `middleware.spec.ts` — предсуществующая утечка `WEB_PUBLIC_ORIGIN`
+из `.env` в тесты, к фиксу не относятся); прод-смоук: генерация 2 варианта →
+201 на боевой БД, черновики удалены. Фикс развёрнут (standalone-сборка,
+рестарт `alexglad-web`).
+
+**Риски:** такие же обрезки по UTF-16 единицам остались в сканерах/RSS
+(`telegramScanner`, `forumScanner`, `newsFetcher`, `rssSource`) — для
+LLM-запросов закрыты нормализацией в `LlmClient`, для прочих путей — нет.
+
+---
+
+## Максим: письмо в чат + явная тишина на N дней (2026-11-17)
+
+**Что сделано:**
+- `core/tg/maximBot.ts`: состояние `silenceUntil` — явная тишина сильнее
+  релизного календаря: пока она идёт, scheduler не шлёт напутствий и не капсит,
+  а пересчёт `nextNudgeAt` (миграция «на ближайший релиз») откладывается до её
+  конца; `/maxim_status` показывает срок тишины. `buildLetter()` — письмо в
+  голосе Максима: сегодня регресс, просьба быть внимательнее, срок тишины.
+- `cli.ts`: `maxim-letter [дни]` (по умолчанию 21, допустимо 1–365) — одно
+  письмо в рабочий чат и тишина на N дней. Запускать при остановленном
+  сервисе: живой процесс держит состояние в памяти и перезапишет `silenceUntil`.
+- Тесты: `parseSilenceDays`, `silenceUntil`/`isSilenced`, `silencePhrase`,
+  `buildLetter`; `node --import tsx --test "src/core/tg/*.test.ts"` — 156/156.
+
+**Зачем:** «сказать про регресс один раз и замолчать на три недели» — календарь
+умеет только «каждые 14 дней», поэтому понадобился явный срок тишины.
+
+**Статус доставки:** заблокировано — Bot API отвечает `403 Forbidden: bot was
+kicked from the group chat` (getChatMember: status `left`) для
+`MAXIM_CHAT_ID=-4805270771`, последняя успешная отправка — 2026-11-03
+(msg_id=58). Письмо уйдёт тем же `maxim-letter 21`, как только бота вернут в чат.
+
+**Риски:** `maxim-letter` при работающем сервисе перезапишется следующим
+апдейтом (в docstring и help — требование остановки); текст письма статичный,
+формулировки меняются только кодом.
+
+---
+
+## News → пост по клику + правка (2026-11-16)
+
+**Ветка:** `feat/news-to-posts`
+
+**Что сделано:**
+- **Core:** `BlogDb.getNews(id)`; `runPostFromNews` — пост по уже выбранной
+  новости без повторного RSS/ранжирования; общий `writePostForNews` для полного
+  pipeline и точечной новости (PostWriter → FactChecker → insertPost → markUsed).
+- **Web:** topNews SSE теперь отдаёт `id`; новый `POST /api/blog/news/from-item`
+  (200/400/404/502/503), который наследует блог новости, если slug не передан.
+  В `/blog/news` каждая новость кликабельна («создать пост →»), созданный пост
+  показывается выше списка со ссылкой «открыть и править».
+- **Android:** `NewsPostCreateRequest/Response`, endpoint, repository, VM-state
+  (`createNewsPost`/`creatingNewsId`); топ-новости кликабельны, после создания
+  кнопка «Открыть и править» ведёт в существующий редактор поста.
+- Правка постов уже была в вебе (`/blog/posts/[id]`) и Android
+  (`BlogPostDetailScreen`); теперь она доступна сразу из результата создания.
+
+**Коды:** `POST /api/blog/news/from-item` — 200/400/404/502/503; контракт
+`/api/blog/news` расширен полем `topNews[].id` (обратная совместимость: Android
+DTO с nullable id).
+
+**Риски:** повторный клик по той же новости создаёт ещё один пост (осознанно:
+можно переписать); фактчекинг может вернуть `needs_revision` — пост сохраняется
+черновиком и правится в редакторе. Точечная генерация занимает те же ~10–30 с,
+что и news-пайплайн.
+
+---
+
+## ChunkLoadError: восстановление вместо «Глобального сбоя» (2026-11-16)
+
+**Что сделано:** error-boundary (`web/app/global-error.tsx`, `web/app/error.tsx`)
+теперь распознают восстановимый `ChunkLoadError` и делают **одну** жёсткую
+перезагрузку документа (`reset()` сегмента не обновляет HTML со ссылками на
+актуальные чанки). sessionStorage-замок на 30 с не даёт уйти в reload-цикл;
+при повторном отказе показывается понятный fallback с ручным «Обновить».
+
+**Зачем:** на проде `challenge.memo7.ru` раздаваемый HTML ссылался на
+`8115-1f4adc294171a886.js`, а сервер отдавал для него `400` → любая загрузка
+заканчивалась экраном «fatal error / Глобальный сбой».
+
+**Коды/риски:** новый хелпер `web/lib/shared/chunkRecovery.ts`, 6 регресс-тестов
+(`web/test/ui/error-boundary-chunk.spec.tsx`). Авто-reload только по замку;
+при недоступном storage восстановление отключается. Плюс: сам absence чанка
+на проде — дефект деплоя, лечится чистой пересборкой + синхронизацией
+`web/.next/static` (см. `swarm-report/chunk-8115-diagnose-01.md`).
+
+---
+
+## Web mobile + соцсети вместо Reddit (2026-11-16)
+
+**Ветка:** `feat/mobile-responsive-news-sources`
+
+**Loop:** `run-2026-11-16` (локальный milestone: `gh` CLI/токен в окружении
+отсутствуют, GitHub-эпик/стори не создавались; Evidence — `swarm-report/`).
+
+**Что сделано:**
+- **Мобильный каркас:** admin `<main>` получил `min-w-0` — длинные `<pre>`,
+  таблицы и строки больше не распирают flex-layout на 39–800px. Шапка сжата:
+  бренд не переносится, «Выйти» — иконка, палитра тем скрыта до `sm`, поиск
+  переехал в drawer; drawer больше не схлопывается до высоты шапки
+  (`position:absolute` + `100dvh`), dropdown уведомлений вписан в 320px.
+- **Лендинг:** `/` у админа рендерится full-bleed (pathname через
+  `x-pathname`), широкие bento-карточки складываются в колонку на мобиле,
+  aurora-блобы обрезаются `overflow-x: clip` — горизонтального скролла нет
+  на 320/390/768px.
+- **Фooter:** 6 ключевых ссылок + «все разделы» в details вместо стены из
+  ~55 ссылок; desktop-вид не изменился.
+- **Формы:** `/tg/collect`, `/tg/top`, `/rag/chats`, `/automation`, `/joker`,
+  `/assistant`, `/blog/news`, `/blog/scout`, чаты — поля и кнопки складываются
+  в колонку на мобиле; кнопки не вылезают за viewport.
+- **Источники Scout:** Reddit r/soccer удалён. Forum-агент теперь собирает:
+  **Mastodon** (хештеги по запросу: `chelsea`, `premierleague`, `footballstats`
+  и т. п.), **Lemmy** (`football@lemmy.world`, meta/NSFW отфильтрованы) и
+  **Sports.ru** (RSS `topnews.xml`, только `/football/`). Запрос прокинут из
+  `/api/blog/scout` в `ForumScannerAgent` и влияет на выбор хештегов;
+  оркестратор по-прежнему ранжирует темы под запрос.
+- **UI Scout:** кликабельные примеры автоподстановки: «Футбольные новости
+  мужского футбола АПЛ и Челси», «Продвинутая статистика по Челси», трансферы
+  АПЛ и xG/форма; подпись источников Mastodon + Lemmy + Sports.ru. На
+  `/blog/news` добавлена ссылка на Scout.
+
+**Коды:** контракт `POST /api/blog/scout` не менялся (SSE `start → done/error`,
+`enableForum` сохранён для совместимости). Новых API нет.
+
+**Проверки:** `challenge` typecheck/test, `web` typecheck/test/build, focused
+`forumScanner`/`blog-scout` тесты, Playwright-аудит 320×568, 390×844, 768×1024
+(overflow/clipped text = 0, кроме декоративных blob-контейнеров), живой прогон
+Forum-агента (Mastodon + Lemmy + Sports.ru).
+
+**Риски:** Mastodon/Lemmy — публичные инстансы, возможны rate-limit/5xx;
+Sports.ru RSS может изменить формат; социальные посты шумные — финальную
+релевантность решает LLM-оркестратор. Reddit удалён осознанно, несмотря на
+потерю англоязычного r/soccer.
 
 ---
 

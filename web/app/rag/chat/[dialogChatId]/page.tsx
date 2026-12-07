@@ -5,14 +5,20 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useParams } from 'next/navigation';
-import Link from 'next/link';
+import { useParams, usePathname } from 'next/navigation';
 import type { SseEvent, SseSource, SseQuote, SseDebug, RagStageStep } from '../../../../lib/shared/sse';
+import { intFieldError, NUMBER_FIELD_LIMITS } from '../../../../lib/shared/forms';
+import { CANCEL_NOTICE, classifyChatFailure } from '../../../../lib/shared/chat-feedback';
 import { useModelPrefDefault } from '../../../../lib/shared/use-model-pref';
+import { useStreamBuffer } from '../../../../lib/shared/use-stream-buffer';
 import { Button } from '../../../components/ui/Button';
 import { Card } from '../../../components/ui/Card';
-import { INPUT_CLASS } from '../../../components/ui/Field';
+import { BackButton } from '../../../components/ui/BackButton';
+import { useSpaHistory } from '../../../components/ui/useSpaHistory';
+import { Dialog } from '../../../components/ui/Dialog';
+import { Field, INPUT_CLASS } from '../../../components/ui/Field';
 import { SectionHead } from '../../../components/ui/SectionHead';
+import { clearListSnapshot } from '../../../../lib/shared/spaHistory';
 
 type Strategy = 'fixed' | 'structure' | 'telegram' | 'notes';
 type Llm = 'local' | 'cloud';
@@ -43,6 +49,10 @@ const STAGE_LABEL: Record<RagStageStep, string> = {
 export default function RagChatSessionPage() {
   const params = useParams<{ dialogChatId: string }>();
   const dialogChatId = params.dialogChatId;
+  const pathname = usePathname();
+
+  // S2 «Back&scroll»: отметка SPA-истории (детальная гасит флаг возврата).
+  useSpaHistory(pathname);
 
   const [title, setTitle] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -56,7 +66,10 @@ export default function RagChatSessionPage() {
   const [llm, setLlm] = useState<Llm>('local');
   // follow-up P5: дефолт llm-селектора — из preference (cookie model_pref через /api/settings).
   useModelPrefDefault(setLlm);
-  const [k, setK] = useState(4);
+  // number-draft (S4): строка до отправки — очистка не «отскакивает», ошибка
+  // видна сразу; пустое поле не уходит в body (дефолт сервера).
+  const [k, setK] = useState('4');
+  const kError = intFieldError(k, { ...NUMBER_FIELD_LIMITS.k, label: 'Чанков (k)' });
   const [chatKey, setChatKey] = useState('');
   const [topicId, setTopicId] = useState('');
   // P3b: /norag — ответ без RAG (chatStream напрямую). Переключается командой /norag.
@@ -70,6 +83,20 @@ export default function RagChatSessionPage() {
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  // Автоскролл только пока пользователь у конца истории.
+  const stickRef = useRef(true);
+
+  // Дельты SSE копятся в буфере и применяются одним setMessages на кадр.
+  const appendStream = useCallback((chunk: string): void => {
+    setMessages((p) => {
+      if (p.length === 0) return p;
+      const next = p.slice();
+      const last = next[next.length - 1];
+      next[next.length - 1] = { ...last, content: last.content + chunk };
+      return next;
+    });
+  }, []);
+  const { push: pushStream, flush: flushStream, reset: resetStream } = useStreamBuffer(appendStream);
 
   // --- load on mount / id change ---
   useEffect(() => {
@@ -96,9 +123,10 @@ export default function RagChatSessionPage() {
     return () => { cancelled = true; };
   }, [dialogChatId]);
 
+  // --- autoscroll (только если пользователь у нижней кромки) ---
   useEffect(() => {
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (el && stickRef.current) el.scrollTop = el.scrollHeight;
   }, [messages]);
 
   const patch = useCallback(async (body: { title?: string; task?: string; taskClear?: boolean }): Promise<{ taskStateText?: string } | null> => {
@@ -113,7 +141,7 @@ export default function RagChatSessionPage() {
 
   const send = useCallback(async (): Promise<void> => {
     const raw = input.trim();
-    if (!raw || running) return;
+    if (!raw || running || kError) return;
     setError(null);
 
     // --- /-команды: /task <desc>, /task-clear → PATCH, минуя RAG-стрим ---
@@ -149,6 +177,8 @@ export default function RagChatSessionPage() {
     setRunning(true);
     setInput('');
     setSources([]); setQuotes([]); setDebug(null); setStages([]);
+    // Отправка — явное намерение следовать за ответом: взводим автоскролл.
+    stickRef.current = true;
 
     const userMsg: ChatMessage = { id: -1, role: 'user', content: raw, ts: new Date().toISOString() };
     const assistantMsg: ChatMessage = { id: -2, role: 'assistant', content: '', ts: new Date().toISOString() };
@@ -162,7 +192,7 @@ export default function RagChatSessionPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          text: raw, strategy, llm, k, noRag,
+          text: raw, strategy, llm, ...(k !== '' ? { k: Number(k) } : {}), noRag,
           chatKey: strategy === 'telegram' ? chatKey || undefined : undefined,
           topicId: strategy === 'telegram' && topicId ? Number(topicId) : undefined,
         }),
@@ -171,6 +201,8 @@ export default function RagChatSessionPage() {
       if (!resp.ok || !resp.body) {
         const txt = await resp.text().catch(() => '');
         setError(`HTTP ${resp.status}: ${txt.slice(0, 200)}`);
+        setInput(raw); // ошибка не должна стирать вопрос
+        resetStream(); // кадр не должен дописать текст в предыдущий баббл
         setMessages((p) => p.slice(0, -1));
         return;
       }
@@ -193,42 +225,46 @@ export default function RagChatSessionPage() {
           if (ev.type === 'stage') {
             setStages((p) => [...p, { step: ev.step, detail: ev.detail }]);
           } else if (ev.type === 'token') {
-            setMessages((p) => {
-              const next = p.slice();
-              next[next.length - 1] = { ...next[next.length - 1], content: next[next.length - 1].content + ev.delta };
-              return next;
-            });
+            pushStream(ev.delta);
           } else if (ev.type === 'done') {
             if (typeof ev.answer === 'string') {
+              // Авторитетный финал: выбрасываем недофлашенный хвост.
+              resetStream();
               setMessages((p) => {
                 const next = p.slice();
                 next[next.length - 1] = { ...next[next.length - 1], content: ev.answer as string };
                 return next;
               });
+            } else {
+              flushStream();
             }
             setSources(ev.sources ?? []);
             setQuotes(ev.quotes ?? []);
             setDebug(ev.debug ?? null);
           } else if (ev.type === 'error') {
             setError(ev.message);
+            setInput(raw);
+            resetStream();
             setMessages((p) => p.slice(0, -1));
           }
         }
       }
     } catch (e) {
-      if (e instanceof DOMException && e.name === 'AbortError') {
-        setError('Отменено');
-      } else {
-        setError(e instanceof Error ? e.message : 'request failed');
+      const failure = classifyChatFailure(e);
+      flushStream(); // частичный текст остаётся
+      setError(failure.message);
+      if (!failure.cancelled) {
+        setInput(raw); // вернуть вопрос в поле и дать «Повторить»
         setMessages((p) => p.slice(0, -1));
       }
     } finally {
+      flushStream(); // остаток — до setRunning(false) и до reloadHistory
       setRunning(false);
       abortRef.current = null;
       // Перезабрать историю с серверными id/ts (flush дал настоящие id) — безопасно для персистента.
       void reloadHistory();
     }
-  }, [input, running, dialogChatId, strategy, llm, k, chatKey, topicId, noRag]);
+  }, [input, running, dialogChatId, strategy, llm, k, kError, chatKey, topicId, noRag, flushStream, resetStream, pushStream]);
 
   const reloadHistory = useCallback(async (): Promise<void> => {
     try {
@@ -244,14 +280,33 @@ export default function RagChatSessionPage() {
 
   const cancel = (): void => { abortRef.current?.abort(); };
 
-  const onRename = async (): Promise<void> => {
-    const t = prompt('Заголовок чата:', title);
-    if (t === null) return;
+  // S6: переименование — Dialog + Field (канон «Новый блог») вместо window.prompt:
+  // пустой ввод блокируется, сбой виден в диалоге, мутация чистит снапшот списка.
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState(false);
+
+  const openRename = (): void => {
+    setRenameDraft(title);
+    setRenameError(null);
+    setRenameOpen(true);
+  };
+
+  const doRename = async (): Promise<void> => {
+    const next = renameDraft.trim();
+    if (!next) return;
+    setRenaming(true);
+    setRenameError(null);
     try {
-      await patch({ title: t || 'untitled' });
-      setTitle(t || 'untitled');
+      await patch({ title: next });
+      setTitle(next);
+      clearListSnapshot('/rag/chat'); // «← назад» не покажет старое название
+      setRenameOpen(false);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'rename failed');
+      setRenameError(e instanceof Error ? e.message : 'Не удалось переименовать чат');
+    } finally {
+      setRenaming(false);
     }
   };
 
@@ -259,7 +314,7 @@ export default function RagChatSessionPage() {
     return (
       <div className="space-y-4">
         <p className="text-sm text-err">Чат не загружен: {loadError}</p>
-        <Link href="/rag/chat" className="text-sm text-accent hover:underline">← к списку чатов</Link>
+        <BackButton fallbackHref="/rag/chat" />
       </div>
     );
   }
@@ -270,27 +325,25 @@ export default function RagChatSessionPage() {
         code="rag · chat"
         title={title || 'RAG-чат'}
         description={<span className="font-mono text-xs">{dialogChatId}</span>}
-        actions={<Link href="/rag/chat" className="text-sm text-accent hover:underline">чаты</Link>}
+        actions={<BackButton fallbackHref="/rag/chat" label="чаты" />}
       />
 
       {/* Панель управления */}
       <Card label="Параметры">
         <div className="flex flex-wrap items-end gap-4">
-          <label className="text-sm">
-            <span className="block text-xs font-medium text-dim">Стратегия</span>
+          <Field id="rag-chat-strategy" label="Стратегия">
             <select
-              className={`mt-1 ${INPUT_CLASS}`}
+              className={INPUT_CLASS}
               value={strategy}
               onChange={(e) => setStrategy(e.target.value as Strategy)}
               disabled={running}
             >
               {STRATEGY_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>
-          </label>
-          <label className="text-sm">
-            <span className="block text-xs font-medium text-dim">LLM</span>
+          </Field>
+          <Field id="rag-chat-llm" label="LLM">
             <select
-              className={`mt-1 ${INPUT_CLASS}`}
+              className={INPUT_CLASS}
               value={llm}
               onChange={(e) => setLlm(e.target.value as Llm)}
               disabled={running}
@@ -298,21 +351,57 @@ export default function RagChatSessionPage() {
               <option value="local">local (Ollama)</option>
               <option value="cloud">cloud</option>
             </select>
-          </label>
-          <label className="text-sm">
-            <span className="block text-xs font-medium text-dim">Чанков (k)</span>
+          </Field>
+          <Field id="rag-chat-k" label="Чанков (k)" hint="1–20" error={kError ?? undefined}>
             <input
-              className={`mt-1 w-16 ${INPUT_CLASS}`}
+              className={`w-16 ${INPUT_CLASS}`}
               type="number" min={1} max={20}
               value={k}
-              onChange={(e) => setK(Number(e.target.value) || 4)}
+              onChange={(e) => setK(e.target.value)}
               disabled={running}
             />
-          </label>
-          <Button size="sm" className="ml-auto" onClick={onRename} disabled={running}>
+          </Field>
+          <Button size="sm" className="ml-auto" onClick={openRename} disabled={running}>
             переименовать
           </Button>
         </div>
+        <Dialog
+          open={renameOpen}
+          onClose={() => {
+            if (!renaming) setRenameOpen(false);
+          }}
+          title="Переименовать чат"
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setRenameOpen(false)} disabled={renaming}>
+                Отмена
+              </Button>
+              <Button
+                variant="primary"
+                onClick={() => void doRename()}
+                loading={renaming}
+                disabled={!renameDraft.trim()}
+              >
+                Сохранить
+              </Button>
+            </>
+          }
+        >
+          <Field id="rag-chat-title" label="Название">
+            <input
+              className={INPUT_CLASS}
+              value={renameDraft}
+              maxLength={120}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              disabled={renaming}
+            />
+          </Field>
+          {renameError ? (
+            <p role="alert" className="mt-2 text-xs text-err">
+              {renameError}
+            </p>
+          ) : null}
+        </Dialog>
         <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
           <span
             className={
@@ -328,26 +417,26 @@ export default function RagChatSessionPage() {
         </div>
         {strategy === 'telegram' && (
           <div className="mt-3 flex flex-wrap items-end gap-4">
-            <label className="flex-1 text-sm">
-              <span className="block text-xs font-medium text-dim">chatKey (-100… / @username)</span>
+            <Field id="rag-chat-chatkey" label="chatKey (-100… / @username)" className="flex-1">
               <input
-                className={`mt-1 w-full font-mono text-xs ${INPUT_CLASS}`}
+                className={`w-full font-mono text-xs ${INPUT_CLASS}`}
                 value={chatKey}
                 onChange={(e) => setChatKey(e.target.value)}
                 disabled={running}
                 placeholder="-1001234567890"
               />
-            </label>
-            <label className="text-sm">
-              <span className="block text-xs font-medium text-dim">topicId (опц.)</span>
+            </Field>
+            <Field id="rag-chat-topic" label="topicId (опц.)">
               <input
-                className={`mt-1 w-28 ${INPUT_CLASS}`}
+                className={`w-28 ${INPUT_CLASS}`}
+                type="number"
+                min={0}
                 value={topicId}
                 onChange={(e) => setTopicId(e.target.value)}
                 disabled={running}
                 placeholder="общий"
               />
-            </label>
+            </Field>
           </div>
         )}
       </Card>
@@ -365,7 +454,15 @@ export default function RagChatSessionPage() {
       {/* История — chat-bubbles (assistant bg-surface, user bg-surface-2, без side-tab) */}
       <section
         ref={scrollRef}
-        className="h-[36vh] space-y-3 overflow-y-auto rounded-md border border-line bg-bg p-4"
+        role="log"
+        aria-live="polite"
+        aria-busy={running}
+        aria-label="История чата"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+        }}
+        className="h-[48vh] space-y-3 overflow-y-auto rounded-md border border-line bg-bg p-4"
       >
         {messages.length === 0 && <p className="text-sm text-dim">История пуста. Спросите что-нибудь по базе знаний.</p>}
         {messages.map((m, i) => (
@@ -435,15 +532,22 @@ export default function RagChatSessionPage() {
       )}
 
       {error && (
-        <Card tone="danger">
-          <p className="text-sm text-err">{error}</p>
+        <Card tone={error === CANCEL_NOTICE ? 'default' : 'danger'}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className={`text-sm ${error === CANCEL_NOTICE ? 'text-dim' : 'text-err'}`}>{error}</p>
+            {error !== CANCEL_NOTICE && input.trim() && !running && (
+              <Button variant="ghost" onClick={() => void send()}>
+                Повторить
+              </Button>
+            )}
+          </div>
         </Card>
       )}
 
       {/* Ввод */}
-      <section className="flex gap-2">
+      <section className="sticky bottom-0 z-10 -mx-2 flex flex-col gap-2 rounded-md bg-bg/95 p-2 backdrop-blur sm:flex-row">
         <textarea
-          className={`flex-1 resize-none ${INPUT_CLASS}`}
+          className={`w-full flex-1 resize-none ${INPUT_CLASS}`}
           rows={2}
           placeholder="Вопрос по базе… (/task, /task-clear — память задачи; /norag — без RAG; Enter — отправить)"
           value={input}
@@ -451,11 +555,11 @@ export default function RagChatSessionPage() {
           onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send(); } }}
           disabled={running}
         />
-        <div className="flex flex-col gap-1">
-          <Button variant="primary" onClick={() => void send()} disabled={running || !input.trim()}>
+        <div className="flex flex-row gap-1 sm:flex-col">
+          <Button variant="primary" onClick={() => void send()} disabled={running || !input.trim() || kError !== null} className="flex-1 sm:flex-none">
             {running ? '…' : 'Спросить'}
           </Button>
-          <Button variant="ghost" onClick={cancel} disabled={!running}>
+          <Button variant="ghost" onClick={cancel} disabled={!running} className="flex-1 sm:flex-none">
             Отмена
           </Button>
         </div>

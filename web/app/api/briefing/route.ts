@@ -25,7 +25,7 @@ export async function GET(req: NextRequest): Promise<Response> {
 
     const todoSummary = todo.getPendingSummary();
     const tgStats = tg.stats();
-    const dialogChats = dialog.listChats(2000);
+    const dialogStats = dialog.stats();
     const topTg = chatKey
       ? tg.topByReactions(chatKey, Number.isFinite(topicId) ? topicId : 1, 5).map((m) => ({
           msg_id: m.msg_id,
@@ -47,8 +47,8 @@ export async function GET(req: NextRequest): Promise<Response> {
         tgMessages: tgStats.messages,
         tgChats: tgStats.chats,
         tgTopics: tgStats.topics,
-        dialogChats: dialogChats.length,
-        dialogMessages: dialogChats.reduce((s, c) => s + c.msg_count, 0),
+        dialogChats: dialogStats.chats,
+        dialogMessages: dialogStats.messages,
       },
       topTg,
     };

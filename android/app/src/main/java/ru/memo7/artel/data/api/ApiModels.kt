@@ -231,9 +231,10 @@ data class AutomationResponse(
     val runs: List<AutomationRunDto> = emptyList(),
 )
 
+// action обязателен: ApiFactory.json не кодирует дефолты, а сервер ждёт literal "run".
 @Serializable
 data class AutomationRunRequest(
-    val action: String = "run",
+    val action: String,
     val blogId: Long,
 )
 
@@ -244,9 +245,10 @@ data class AutomationRunResponse(
     val message: String,
 )
 
+// action обязателен: ApiFactory.json не кодирует дефолты, а сервер ждёт literal "configure".
 @Serializable
 data class AutomationConfigureRequest(
-    val action: String = "configure",
+    val action: String,
     val blogId: Long,
     val enabled: Boolean,
     val intervalMinutes: Int,
@@ -427,9 +429,10 @@ data class ChatSendRequest(
     val llm: String? = null,
 )
 
+// reset обязателен: с дефолтом true поле не попадало в JSON и сброс молча не срабатывал.
 @Serializable
 data class ChatResetRequest(
-    val reset: Boolean = true,
+    val reset: Boolean,
 )
 
 @Serializable

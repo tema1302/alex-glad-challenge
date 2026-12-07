@@ -19,23 +19,31 @@ export default function SummaryPage() {
   const [summary, setSummary] = useState<string | null>(null);
   const [publishable, setPublishable] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [channelLabel, setChannelLabel] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
       const r = await fetch('/api/summary');
+      if (!r.ok) {
+        setError(`Не удалось загрузить сводку (HTTP ${r.status})`);
+        setSummary(null);
+        return;
+      }
       const data = (await r.json()) as { summary?: string; publishable?: boolean };
       setSummary(data.summary ?? '');
       setPublishable(Boolean(data.publishable));
     } catch (e) {
-      toast('err', e instanceof Error ? e.message : 'Не удалось загрузить сводку');
+      setError(e instanceof Error ? e.message : 'Не удалось загрузить сводку');
+      setSummary(null);
     } finally {
       setLoading(false);
     }
-  }, [toast]);
+  }, []);
 
   useEffect(() => {
     void load();
@@ -78,6 +86,17 @@ export default function SummaryPage() {
         }
       />
 
+      {error ? (
+        <Card tone="warn">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-sm text-warn">{error}</p>
+            <Button variant="ghost" size="sm" onClick={() => void load()} disabled={loading}>
+              Повторить
+            </Button>
+          </div>
+        </Card>
+      ) : null}
+
       {!publishable && (
         <Card tone="warn">
           <p className="text-sm text-warn">TG Bot API не настроен — публикация недоступна</p>
@@ -100,7 +119,7 @@ export default function SummaryPage() {
           ) : null
         }
       >
-        {summary === null ? (
+        {error ? null : summary === null ? (
           <div className="space-y-2">
             <Skeleton variant="line" />
             <Skeleton variant="line" />

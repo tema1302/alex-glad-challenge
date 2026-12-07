@@ -3,9 +3,11 @@
 // middleware — без server-only). Next 15: cookies() async, канон как await headers().
 import 'server-only';
 import { cookies } from 'next/headers';
-import { isValidSession, SESSION_COOKIE } from '../auth';
+import { isValidSession, SESSION_COOKIE, SESSION_COOKIE_LEGACY } from '../auth';
 
 export async function isAdminAuthed(): Promise<boolean> {
   const store = await cookies();
-  return isValidSession(store.get(SESSION_COOKIE)?.value);
+  const value =
+    store.get(SESSION_COOKIE)?.value ?? store.get(SESSION_COOKIE_LEGACY)?.value;
+  return isValidSession(value);
 }

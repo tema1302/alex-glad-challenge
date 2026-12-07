@@ -10,7 +10,7 @@
 //   mgr.addNote('Автор ненавидит тренера сборной Англии');
 //   await mgr.editViaLLM('смени клуб на Арсенал', client);
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { ChatMessage } from './types.js';
 import { msg } from './types.js';
@@ -47,6 +47,28 @@ const DEFAULT_PROFILE: UserProfile = {
 
 const PROFILE_FIELDS = Object.keys(DEFAULT_PROFILE).filter((k) => k !== 'notes') as (keyof UserProfile)[];
 
+// B3: имя профиля — это имя файла. Пропускаем только буквы/цифры/`_`/`-` (до 64)
+// и всё равно проверяем, что итоговый путь лежит внутри каталога профилей.
+const PROFILE_NAME_RE = /^[\p{L}\p{N}_-]{1,64}$/u;
+
+export function isValidProfileName(name: string): boolean {
+  return PROFILE_NAME_RE.test(name);
+}
+
+function safeProfilePath(dir: string, name: string): string {
+  if (!PROFILE_NAME_RE.test(name)) {
+    throw new Error(
+      `Недопустимое имя профиля "${name}": только буквы, цифры, "_" и "-" (до 64 символов).`,
+    );
+  }
+  const root = path.resolve(dir);
+  const filePath = path.resolve(root, `${name}.json`);
+  if (!filePath.startsWith(`${root}${path.sep}`)) {
+    throw new Error(`Недопустимый путь профиля "${name}".`);
+  }
+  return filePath;
+}
+
 export interface LlmClientLike {
   chat(messages: ChatMessage[], params?: { temperature?: number; maxTokens?: number }): Promise<string>;
 }
@@ -78,7 +100,7 @@ export class ProfileManager {
   }
 
   load(name: string): boolean {
-    const filePath = path.join(this.dir, `${name}.json`);
+    const filePath = safeProfilePath(this.dir, name);
     if (!existsSync(filePath)) return false;
     try {
       const raw = readFileSync(filePath, 'utf-8');
@@ -106,11 +128,12 @@ export class ProfileManager {
 
   save(): void {
     if (!this._activeName) return;
-    const filePath = path.join(this.dir, `${this._activeName}.json`);
+    const filePath = safeProfilePath(this.dir, this._activeName);
     writeFileSync(filePath, JSON.stringify(this._data, null, 2), 'utf-8');
   }
 
   create(name: string, base?: Partial<UserProfile>): void {
+    safeProfilePath(this.dir, name);
     this._data = { ...DEFAULT_PROFILE, notes: base?.notes ?? [], ...stripNotes(base) };
     this._activeName = name;
     this.save();
@@ -124,9 +147,9 @@ export class ProfileManager {
 
   delete(name: string): boolean {
     if (name === this._activeName) return false;
-    const filePath = path.join(this.dir, `${name}.json`);
+    const filePath = safeProfilePath(this.dir, name);
     if (!existsSync(filePath)) return false;
-    import('node:fs').then(({ unlinkSync }) => unlinkSync(filePath));
+    unlinkSync(filePath);
     return true;
   }
 

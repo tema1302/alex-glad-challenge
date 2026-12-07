@@ -3,6 +3,7 @@ package ru.memo7.artel.ui.screens.projects
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,7 +23,9 @@ import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -79,6 +82,9 @@ class ProjectsViewModel(private val repository: ArtelRepository) : ViewModel() {
     private val _createState = MutableStateFlow<CreateProjectState>(CreateProjectState.Idle)
     val createState: StateFlow<CreateProjectState> = _createState.asStateFlow()
 
+    private val _refreshing = MutableStateFlow(false)
+    val refreshing: StateFlow<Boolean> = _refreshing.asStateFlow()
+
     init {
         repository.cachedProjects?.let { cached ->
             _state.value = UiState.Success(ProjectsUiState(projects = cached.projects))
@@ -87,12 +93,17 @@ class ProjectsViewModel(private val repository: ArtelRepository) : ViewModel() {
     }
 
     fun refresh() {
+        _refreshing.value = true
         viewModelScope.launch {
-            when (val result = repository.projects()) {
-                is ApiResult.Success -> _state.value =
-                    UiState.Success(ProjectsUiState(projects = result.data.projects))
-                is ApiResult.Failure ->
-                    if (_state.value !is UiState.Success) _state.value = UiState.Error(result.error.message ?: "Ошибка")
+            try {
+                when (val result = repository.projects()) {
+                    is ApiResult.Success -> _state.value =
+                        UiState.Success(ProjectsUiState(projects = result.data.projects))
+                    is ApiResult.Failure ->
+                        if (_state.value !is UiState.Success) _state.value = UiState.Error(result.error.message ?: "Ошибка")
+                }
+            } finally {
+                _refreshing.value = false
             }
         }
     }
@@ -119,6 +130,7 @@ private val projectPalette = listOf(
 )
 
 /** Projects: bento list + creation dialog. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProjectsScreen(container: AppContainer, onOpenProject: (Long) -> Unit) {
     val vm: ProjectsViewModel = viewModel(
@@ -126,6 +138,7 @@ fun ProjectsScreen(container: AppContainer, onOpenProject: (Long) -> Unit) {
     )
     val state by vm.state.collectAsStateWithLifecycle()
     val createState by vm.createState.collectAsStateWithLifecycle()
+    val refreshing by vm.refreshing.collectAsStateWithLifecycle()
     var showCreate by remember { mutableStateOf(false) }
 
     LaunchedEffect(createState) {
@@ -136,6 +149,7 @@ fun ProjectsScreen(container: AppContainer, onOpenProject: (Long) -> Unit) {
     }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         containerColor = Color.Transparent,
         floatingActionButton = {
             FloatingActionButton(
@@ -150,13 +164,18 @@ fun ProjectsScreen(container: AppContainer, onOpenProject: (Long) -> Unit) {
     ) { padding ->
         Column(Modifier.padding(padding)) {
             ScreenTitle("Проекты", accentWord = "Мои")
-            StateContainer(
-                state = state,
-                onRetry = vm::refresh,
-                emptyCheck = { it.projects.isEmpty() },
-                emptyMessage = "Проектов пока нет",
-                emptyHint = "Нажмите «+», чтобы создать первый проект",
-            ) { data ->
+            PullToRefreshBox(
+                isRefreshing = refreshing,
+                onRefresh = vm::refresh,
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                StateContainer(
+                    state = state,
+                    onRetry = vm::refresh,
+                    emptyCheck = { it.projects.isEmpty() },
+                    emptyMessage = "Проектов пока нет",
+                    emptyHint = "Нажмите «+», чтобы создать первый проект",
+                ) { data ->
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(
@@ -171,6 +190,7 @@ fun ProjectsScreen(container: AppContainer, onOpenProject: (Long) -> Unit) {
                             modifier = Modifier.animateItem(),
                         )
                     }
+                }
                 }
             }
         }

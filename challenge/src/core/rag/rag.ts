@@ -185,6 +185,9 @@ export interface RagOptions {
   dialogContext?: string;
   // follow-up P5 В3: прокинуть abort-signal в chatStream (AbortError при disconnect SSE).
   signal?: AbortSignal;
+  // B2 web: обернуть только синхронный поиск по индексу (store.search). Сетевой
+  // embedding и LLM остаются снаружи блокировки, чтобы RAG не держал общий DB-mutex.
+  sync?: <T>(fn: () => T) => Promise<T>;
   // День 29 (локальная оптимизация): LLM-параметры и prompt-override для бенчмарка.
   // llmParams → client.chatWithUsage(prompt, llmParams) в non-stream ветке (Ollama
   // honour'ит temperature/maxTokens/numCtx/seed; cloud их игнорирует). systemPrompt →
@@ -224,7 +227,7 @@ export async function answerWithRag(
   // 2. retrieve(pool): candidate pool шире финального topK — реранкеру/фильтру
   //    нужно из чего выбирать. store.search и так сканирует все row'ы стратегии,
   //    больший pool не добавляет стоимости сканирования.
-  const candidates = await retriever.retrieve(effectiveQuery, pool);
+  const candidates = await retriever.retrieve(effectiveQuery, pool, opts.sync);
   onProgress?.({ step: 'retrieve', detail: { query: effectiveQuery, pool: candidates.length } });
 
   // 3. cosine pre-filter по порогу.

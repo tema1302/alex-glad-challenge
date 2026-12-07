@@ -85,6 +85,33 @@ test('inbound: handleInboundEvent target=notification создаёт уведо�
   });
 });
 
+test('inbound: handleInboundEvent отклоняет javascript: href (B10)', () => {
+  withTmp((dir) => {
+    const hooks = new InboundHookDb(path.join(dir, 'w.sqlite'));
+    const notifications = new NotificationDb(path.join(dir, 'n.sqlite'));
+    const service = new NotificationService(notifications);
+    const { id } = hooks.create({ name: 'deploy', target: 'notification' });
+    const hook = hooks.get(id);
+    assert.ok(hook);
+
+    assert.throws(
+      () => handleInboundEvent(hook, { title: 'x', href: 'javascript:alert(1)' }, { notifications: service }),
+      RangeError,
+    );
+    assert.throws(
+      () => handleInboundEvent(hook, { title: 'x', href: '//evil.example' }, { notifications: service }),
+      RangeError,
+    );
+    assert.throws(
+      () => handleInboundEvent(hook, { title: 'x', href: '/\\evil.example' }, { notifications: service }),
+      RangeError,
+    );
+    assert.equal(notifications.list().length, 0);
+    hooks.close();
+    notifications.close();
+  });
+});
+
 test('inbound: handleInboundEvent target=todo создаёт задачу', () => {
   withTmp((dir) => {
     const hooks = new InboundHookDb(path.join(dir, 'w.sqlite'));

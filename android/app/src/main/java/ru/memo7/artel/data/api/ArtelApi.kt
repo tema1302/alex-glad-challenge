@@ -189,6 +189,9 @@ interface ArtelApi {
         @Query("blog") blog: String? = null,
     ): BlogPostsResponse
 
+    @POST("api/blog/news/from-item")
+    suspend fun createPostFromNews(@Body body: NewsPostCreateRequest): NewsPostCreateResponse
+
     @GET("api/blog/posts/{id}")
     suspend fun blogPost(@Path("id") id: Long): BlogPostResponse
 
@@ -199,7 +202,10 @@ interface ArtelApi {
     suspend fun deleteBlogPost(@Path("id") id: Long): Response<OkResponse>
 
     @POST("api/blog/posts/{id}/publish")
-    suspend fun publishBlogPost(@Path("id") id: Long): PublishPostResponse
+    suspend fun publishBlogPost(
+        @Path("id") id: Long,
+        @Body body: PublishBlogPostRequest,
+    ): PublishPostResponse
 
     @POST("api/blogs/{slug}/posts")
     suspend fun generateBlogPosts(
@@ -233,6 +239,21 @@ interface ArtelApi {
         @Path("slug") slug: String,
         @Body body: PutBlogScheduleRequest,
     ): PutBlogScheduleResponse
+
+    @GET("api/blogs/{slug}/one-off-posts")
+    suspend fun blogOneOffs(@Path("slug") slug: String): BlogOneOffResponse
+
+    @POST("api/blogs/{slug}/one-off-posts")
+    suspend fun createBlogOneOff(
+        @Path("slug") slug: String,
+        @Body body: BlogOneOffCreateRequest,
+    ): BlogOneOffCreateResponse
+
+    @DELETE("api/blogs/{slug}/one-off-posts")
+    suspend fun deleteBlogOneOff(
+        @Path("slug") slug: String,
+        @Query("id") id: Long,
+    ): Response<OkResponse>
 
     /* ---------- SYS (agent / briefing / summary / admin servers) ---------- */
 

@@ -3,9 +3,10 @@
 // под Disallow; /login закрываем от выдачи. Sitemap отдаётся с того же origin,
 // что metadataBase в layout.tsx.
 import type { MetadataRoute } from 'next';
+import { getPublicOrigin } from '../lib/public-origin';
 
 export default function robots(): MetadataRoute.Robots {
-  const base = process.env.WEB_PUBLIC_ORIGIN?.trim() || 'http://127.0.0.1:3000';
+  const base = getPublicOrigin();
   return {
     rules: {
       userAgent: '*',

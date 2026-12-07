@@ -10,7 +10,7 @@ test.describe('Лендинг (гость)', () => {
     await expect(
       page.getByRole('link', { name: /Подписаться на канал/ }).first(),
     ).toHaveAttribute('href', /t\.me/);
-    await expect(page.getByText('82', { exact: true })).toBeVisible();
+    await expect(page.getByText('инструментов собрано и работает')).toBeVisible();
     await expect(page.getByText('0₽', { exact: true })).toBeVisible();
   });
 

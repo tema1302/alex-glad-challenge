@@ -51,6 +51,10 @@ export interface SessionListItem {
   messageCount: number;
   createdAt: string;
   updatedAt: string;
+  /** Первое сообщение пользователя — человеческий заголовок сессии. */
+  title: string;
+  /** Последнее сообщение — превью списка. */
+  preview: string;
 }
 
 const EMPTY_USAGE: Usage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
@@ -105,6 +109,8 @@ export class WebSessionStore {
         value TEXT NOT NULL,
         PRIMARY KEY (session_id, key)
       );
+      -- B19: и история, и COUNT по сессии теперь идут по индексу, а не full scan.
+      CREATE INDEX IF NOT EXISTS idx_web_messages_session ON web_messages(session_id, id);
     `);
   }
 
@@ -163,8 +169,28 @@ export class WebSessionStore {
         `SELECT s.id AS id, s.strategy AS strategy, s.system_prompt AS system_prompt,
                 s.memory_enabled AS memory_enabled, s.created_at AS created_at,
                 s.updated_at AS updated_at,
-                (SELECT COUNT(*) FROM web_messages m WHERE m.session_id = s.id) AS msg_count
+                CASE WHEN s.strategy = 'branching' THEN
+                  COALESCE((SELECT json_array_length(b.messages_json) FROM web_branches b
+                            WHERE b.session_id = s.id AND b.active = 1 LIMIT 1), 0)
+                ELSE COALESCE(c.msg_count, 0) END AS msg_count,
+                COALESCE(
+                  (CASE WHEN s.strategy = 'branching' THEN
+                    (SELECT json_extract(b.messages_json, '$[0].content') FROM web_branches b
+                     WHERE b.session_id = s.id AND b.active = 1 LIMIT 1) END),
+                  (SELECT m.content FROM web_messages m
+                   WHERE m.session_id = s.id AND m.role = 'user'
+                   ORDER BY m.id ASC LIMIT 1), '') AS first_user,
+                COALESCE(
+                  (CASE WHEN s.strategy = 'branching' THEN
+                    (SELECT json_extract(b.messages_json, '$[#-1].content') FROM web_branches b
+                     WHERE b.session_id = s.id AND b.active = 1 LIMIT 1) END),
+                  (SELECT m.content FROM web_messages m
+                   WHERE m.session_id = s.id
+                   ORDER BY m.id DESC LIMIT 1), '') AS last_message
          FROM web_sessions s
+         LEFT JOIN (
+           SELECT session_id, COUNT(*) AS msg_count FROM web_messages GROUP BY session_id
+         ) c ON c.session_id = s.id
          WHERE substr(s.id, 1, 2) = ?
          ORDER BY s.updated_at DESC`,
       ).all(kindPrefix)
@@ -172,13 +198,34 @@ export class WebSessionStore {
         `SELECT s.id AS id, s.strategy AS strategy, s.system_prompt AS system_prompt,
                 s.memory_enabled AS memory_enabled, s.created_at AS created_at,
                 s.updated_at AS updated_at,
-                (SELECT COUNT(*) FROM web_messages m WHERE m.session_id = s.id) AS msg_count
+                CASE WHEN s.strategy = 'branching' THEN
+                  COALESCE((SELECT json_array_length(b.messages_json) FROM web_branches b
+                            WHERE b.session_id = s.id AND b.active = 1 LIMIT 1), 0)
+                ELSE COALESCE(c.msg_count, 0) END AS msg_count,
+                COALESCE(
+                  (CASE WHEN s.strategy = 'branching' THEN
+                    (SELECT json_extract(b.messages_json, '$[0].content') FROM web_branches b
+                     WHERE b.session_id = s.id AND b.active = 1 LIMIT 1) END),
+                  (SELECT m.content FROM web_messages m
+                   WHERE m.session_id = s.id AND m.role = 'user'
+                   ORDER BY m.id ASC LIMIT 1), '') AS first_user,
+                COALESCE(
+                  (CASE WHEN s.strategy = 'branching' THEN
+                    (SELECT json_extract(b.messages_json, '$[#-1].content') FROM web_branches b
+                     WHERE b.session_id = s.id AND b.active = 1 LIMIT 1) END),
+                  (SELECT m.content FROM web_messages m
+                   WHERE m.session_id = s.id
+                   ORDER BY m.id DESC LIMIT 1), '') AS last_message
          FROM web_sessions s
+         LEFT JOIN (
+           SELECT session_id, COUNT(*) AS msg_count FROM web_messages GROUP BY session_id
+         ) c ON c.session_id = s.id
          ORDER BY s.updated_at DESC`,
       ).all()
     ) as Array<{
       id: string; strategy: StrategyName; system_prompt: string;
       memory_enabled: number; created_at: string; updated_at: string; msg_count: number;
+      first_user: string; last_message: string;
     }>;
     return rows.map((r) => ({
       id: r.id,
@@ -188,6 +235,8 @@ export class WebSessionStore {
       messageCount: r.msg_count,
       createdAt: r.created_at,
       updatedAt: r.updated_at,
+      title: r.first_user,
+      preview: r.last_message,
     }));
   }
 
@@ -443,17 +492,6 @@ export class WebSessionStore {
     this.db.prepare(`UPDATE web_sessions SET updated_at = ? WHERE id = ?`)
       .run(new Date().toISOString(), sessionId);
   }
-}
-
-// Создаёт дефолтную сессию /chat, если в store ещё ничего нет. Возвращает её id.
-// Фильтр 's-' — joker-сессии (префикс 'j-') не становятся дефолтной chat-сессией.
-export function ensureDefaultSession(): Promise<string> {
-  return withDb(() => {
-    const s = getWebSessionStore();
-    const list = s.listSessions('s-');
-    if (list.length > 0) return list[0].id;
-    return s.createSession();
-  });
 }
 
 // Single-session модель /joker: одна joker-сессия на инсталляцию (префикс 'j-'). Найти

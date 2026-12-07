@@ -18,6 +18,7 @@ import { requireApiAuth } from '../../../../lib/auth';
 import { getRagStore, withDb } from '../../../../lib/server/db';
 import { clean, ingestNote, makeEmbedder } from '../../../../lib/server/challenge';
 import { safeMessage } from '../../../../lib/server/safe-message';
+import { DEFAULT_JSON_BODY_LIMIT, readCappedJson } from '../../../../lib/server/http';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -72,7 +73,9 @@ export async function POST(req: NextRequest): Promise<Response> {
       return jsonError('Файл пуст — нечего добавлять в базу', 400);
     }
   } else {
-    const parsed = noteIngestSchema.safeParse(await req.json().catch(() => ({})));
+    const body = await readCappedJson(req);
+    if (!body.ok) return jsonError(body.error, body.status);
+    const parsed = noteIngestSchema.safeParse(body.data);
     if (!parsed.success) {
       return jsonError(parsed.error.issues[0]?.message ?? 'invalid request', 400);
     }
@@ -101,7 +104,9 @@ export async function DELETE(req: NextRequest): Promise<Response> {
   const denied = requireApiAuth(req);
   if (denied) return denied;
 
-  const parsed = noteDeleteSchema.safeParse(await req.json().catch(() => ({})));
+  const body = await readCappedJson(req, DEFAULT_JSON_BODY_LIMIT);
+  if (!body.ok) return jsonError(body.error, body.status);
+  const parsed = noteDeleteSchema.safeParse(body.data);
   if (!parsed.success) {
     return jsonError(parsed.error.issues[0]?.message ?? 'invalid request', 400);
   }

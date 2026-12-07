@@ -43,6 +43,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -159,7 +160,7 @@ private fun TgTopContent(state: TgUiState, vm: TgViewModel) {
             value = section.chatKey,
             onValueChange = vm::setTopChatKey,
             modifier = Modifier.fillMaxWidth(),
-            label = { Text("chatKey (обязательно)") },
+            label = { Text("Чат: @username, ссылка или ID") },
             singleLine = true,
         )
         Spacer(Modifier.height(8.dp))
@@ -168,7 +169,7 @@ private fun TgTopContent(state: TgUiState, vm: TgViewModel) {
                 value = section.topicId,
                 onValueChange = vm::setTopTopicId,
                 modifier = Modifier.weight(1f),
-                label = { Text("topicId (необяз.)") },
+                label = { Text("Тема (ID, необязательно)") },
                 singleLine = true,
             )
             Spacer(Modifier.weight(0.2f))
@@ -279,7 +280,7 @@ private fun TgCollectContent(state: TgUiState, vm: TgViewModel) {
             value = section.chatRef,
             onValueChange = vm::setCollectChatRef,
             modifier = Modifier.fillMaxWidth(),
-            label = { Text("chatRef (ссылка или ключ чата)") },
+            label = { Text("Чат: ссылка, @username или ID") },
             singleLine = true,
             enabled = !section.running,
         )
@@ -289,7 +290,7 @@ private fun TgCollectContent(state: TgUiState, vm: TgViewModel) {
                 value = section.topicId,
                 onValueChange = vm::setCollectTopicId,
                 modifier = Modifier.weight(1f),
-                label = { Text("topicId (необяз.)") },
+                label = { Text("Тема (ID, необязательно)") },
                 singleLine = true,
                 enabled = !section.running,
             )
@@ -298,7 +299,7 @@ private fun TgCollectContent(state: TgUiState, vm: TgViewModel) {
                 value = section.limit,
                 onValueChange = vm::setCollectLimit,
                 modifier = Modifier.weight(1f),
-                label = { Text("limit (1..5000)") },
+                label = { Text("Сколько сообщений (1–5000)") },
                 singleLine = true,
                 enabled = !section.running,
             )
@@ -420,7 +421,7 @@ private fun TgPublishContent(state: TgUiState, vm: TgViewModel) {
             FilterChip(
                 selected = section.parseMode == "HTML",
                 onClick = { vm.setPublishParseMode("HTML") },
-                label = { Text("HTML") },
+                label = { Text("С разметкой") },
             )
             FilterChip(
                 selected = section.parseMode == "none",
@@ -558,7 +559,7 @@ private fun TgHistoryContent(state: TgUiState, vm: TgViewModel) {
 @Composable
 private fun TgEvoluteContent(state: TgUiState, vm: TgViewModel) {
     val section = state.evolute
-    var input by remember { mutableStateOf("") }
+    var input by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
 
     LaunchedEffect(section.messages.size, section.messages.lastOrNull()?.text) {

@@ -239,12 +239,18 @@ data class PatchPostResponse(
     val post: PostDto,
 )
 
-/** POST /api/blog/posts/{id}/publish. Успех 200 {ok,messageId};
- * 400/429/502 — {ok:false,error,errorKind?,retryAfter?} (тело HTTP-ошибки). */
+/** POST /api/blog/posts/{id}/publish. force — осознанный повтор после ambiguous. */
+@Serializable
+data class PublishBlogPostRequest(
+    val force: Boolean? = null,
+)
+
+/** Успех 200 {ok,messageId,deduped?}; 400/429/502 — {ok:false,error,errorKind?,retryAfter?}. */
 @Serializable
 data class PublishPostResponse(
     val ok: Boolean,
     val messageId: Long? = null,
+    val deduped: Boolean? = null,
     val error: String? = null,
     val errorKind: String? = null,
     val retryAfter: Long? = null,
@@ -361,8 +367,24 @@ data class NewsPostDto(
     val content: String,
 )
 
+/** POST /api/blog/news/from-item — пост по выбранной новости. */
+@Serializable
+data class NewsPostCreateRequest(
+    val newsId: Long,
+    val llm: String? = null,
+    val blog: String? = null,
+)
+
+@Serializable
+data class NewsPostCreateResponse(
+    val ok: Boolean = false,
+    val post: NewsPostDto,
+    val verdict: String? = null,
+)
+
 @Serializable
 data class TopNewsDto(
+    val id: Long? = null,
     val title: String,
     val score: Double = 0.0,
     val why: String = "",
@@ -383,7 +405,9 @@ data class BlogNewsEventDto(
 /* ---------- Scout (SSE) ---------- */
 
 /** POST /api/blog/scout — hours 1..168, topK 1..10, query ≤500;
- * enableTelegram по умолчанию выключен (MTProto), enableForum — включён. */
+ * enableTelegram по умолчанию выключен (MTProto), enableForum — включён.
+ * Twitter opt-in: handles без @ ([A-Za-z0-9_]{1,15}, до 5), окно 3 дня,
+ * ранжирование authorHype — просмотры поста vs среднее блогера. */
 @Serializable
 data class BlogScoutRequest(
     val hours: Int? = null,
@@ -392,6 +416,11 @@ data class BlogScoutRequest(
     val blog: String? = null,
     val enableTelegram: Boolean? = null,
     val enableForum: Boolean? = null,
+    val enableTwitter: Boolean? = null,
+    val twitterHandles: List<String>? = null,
+    val twitterRefresh: Boolean? = null,
+    val twitterRanking: String? = null,
+    val twitterWindowDays: Int? = null,
     val llm: String? = null,
 )
 
@@ -406,11 +435,20 @@ data class ScoutRankedDto(
     val url: String? = null,
 )
 
+/** Кандидат агента до ранжирования: порядок полей как в SSE done.agents[].topics. */
+@Serializable
+data class ScoutAgentTopicDto(
+    val title: String,
+    val url: String? = null,
+    val source: String = "",
+)
+
 @Serializable
 data class ScoutAgentDto(
     val agent: String,
     val count: Int = 0,
     val error: String? = null,
+    val topics: List<ScoutAgentTopicDto> = emptyList(),
 )
 
 /** Сырое SSE-событие scout: stage {step} / done {ranked,agents} / error {message}. */
@@ -451,17 +489,19 @@ data class BlogPipelineDto(
     val sandbox: Boolean = false,
 )
 
+// action обязателен: ApiFactory.json не кодирует дефолты, а сервер ждёт literal "transition".
 @Serializable
 data class BlogPipelineTransitionRequest(
-    val action: String = "transition",
+    val action: String,
     val to: String,
     val from: String? = null,
     val detail: String? = null,
 )
 
+// action обязателен: ApiFactory.json не кодирует дефолты, а сервер ждёт literal "reset".
 @Serializable
 data class BlogPipelineResetRequest(
-    val action: String = "reset",
+    val action: String,
 )
 
 /* ---------- Расписание ---------- */
@@ -474,6 +514,10 @@ data class BlogScheduleDto(
     val timezone: String,
     val topic: String? = null,
     val variants: Int = 1,
+    /** null = наследовать auto_publish правила блога. */
+    val autoPublish: Boolean? = null,
+    /** human | short | reflection; null = автоматический порядок. */
+    val angle: String? = null,
     val enabled: Boolean = true,
     val createdAt: String,
     val updatedAt: String,
@@ -508,6 +552,10 @@ data class BlogScheduleEntryDto(
     val timezone: String? = null,
     val topic: String? = null,
     val variants: Int? = null,
+    /** Explicit-режим: inherit | draft | publish; null = сохранить прежнее. */
+    val autoPublishMode: String? = null,
+    /** human | short | reflection; null/"" = auto, null = сохранить прежнее. */
+    val angle: String? = null,
     val enabled: Boolean? = null,
 )
 
@@ -520,4 +568,62 @@ data class PutBlogScheduleRequest(
 data class PutBlogScheduleResponse(
     val ok: Boolean,
     val schedules: List<BlogScheduleDto> = emptyList(),
+)
+
+/* ---------- Разовые посты ---------- */
+
+@Serializable
+data class BlogOneOffDto(
+    val id: Long,
+    val runDate: String,
+    val timeLocal: String,
+    val timezone: String,
+    val topic: String,
+    val comment: String = "",
+    val variants: Int = 1,
+    val autoPublish: Boolean = true,
+    /** human | short | reflection; null = автоматический порядок. */
+    val angle: String? = null,
+    val enabled: Boolean = true,
+    val createdAt: String = "",
+    val updatedAt: String = "",
+)
+
+@Serializable
+data class BlogOneOffRunDto(
+    val id: Long,
+    val oneOffId: Long,
+    val status: String,
+    val attempts: Int = 0,
+    val postId: Long? = null,
+    val message: String? = null,
+    val startedAt: String? = null,
+    val finishedAt: String? = null,
+)
+
+/** GET /api/blogs/{slug}/one-off-posts → {ok,blog,oneOffs,runs}. */
+@Serializable
+data class BlogOneOffResponse(
+    val ok: Boolean = true,
+    val blog: PostBlogRefDto? = null,
+    val oneOffs: List<BlogOneOffDto> = emptyList(),
+    val runs: List<BlogOneOffRunDto> = emptyList(),
+)
+
+@Serializable
+data class BlogOneOffCreateRequest(
+    val runDate: String,
+    val timeLocal: String,
+    val timezone: String? = null,
+    val topic: String,
+    val comment: String? = null,
+    val variants: Int? = null,
+    val autoPublish: Boolean? = null,
+    val angle: String? = null,
+)
+
+@Serializable
+data class BlogOneOffCreateResponse(
+    val ok: Boolean = false,
+    val oneOff: BlogOneOffDto,
 )

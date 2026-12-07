@@ -24,6 +24,8 @@ import ru.memo7.artel.data.api.BlogAgentPromptsResponse
 import ru.memo7.artel.data.api.BlogCreateRequest
 import ru.memo7.artel.data.api.BlogDto
 import ru.memo7.artel.data.api.BlogNewsRequest
+import ru.memo7.artel.data.api.BlogOneOffCreateRequest
+import ru.memo7.artel.data.api.BlogOneOffResponse
 import ru.memo7.artel.data.api.BlogPipelineDto
 import ru.memo7.artel.data.api.BlogPipelineResetRequest
 import ru.memo7.artel.data.api.BlogPipelineTransitionRequest
@@ -36,6 +38,7 @@ import ru.memo7.artel.data.api.DigestGenerateRequest
 import ru.memo7.artel.data.api.DigestResponse
 import ru.memo7.artel.data.api.GeneratePostsRequest
 import ru.memo7.artel.data.api.GeneratePostsResponse
+import ru.memo7.artel.data.api.NewsPostCreateRequest
 import ru.memo7.artel.data.api.NewsPostDto
 import ru.memo7.artel.data.api.PostListItemDto
 import ru.memo7.artel.data.api.PutBlogScheduleRequest
@@ -84,8 +87,14 @@ data class ScoutResult(
 /** step SSE-событий сервера → человекочитаемая стадия. */
 internal fun streamStageLabel(step: String): String = when (step) {
     "start" -> "Запуск пайплайна…"
+    "twitter" -> "Загрузка из X…"
+    "sources" -> "Сбор источников…"
     else -> step
 }
+
+/** X/Twitter в scout: окно «за 3 дня» и хайп относительно среднего блогера. */
+private const val TWITTER_RANKING_AUTHOR_HYPE = "authorHype"
+private const val TWITTER_WINDOW_DAYS = 3
 
 class BlogViewModel(
     private val repository: ArtelRepository,
@@ -120,6 +129,9 @@ class BlogViewModel(
 
     private val _posts = MutableStateFlow<UiState<List<PostListItemDto>>>(UiState.Loading)
     val posts: StateFlow<UiState<List<PostListItemDto>>> = _posts.asStateFlow()
+
+    private val _postsHasMore = MutableStateFlow(false)
+    val postsHasMore: StateFlow<Boolean> = _postsHasMore.asStateFlow()
 
     private val _postDetail = MutableStateFlow<UiState<BlogPostResponse>>(UiState.Loading)
     val postDetail: StateFlow<UiState<BlogPostResponse>> = _postDetail.asStateFlow()
@@ -157,6 +169,13 @@ class BlogViewModel(
     private val _news = MutableStateFlow<StreamState<NewsResult>>(StreamState.Idle)
     val news: StateFlow<StreamState<NewsResult>> = _news.asStateFlow()
 
+    /** Пост по конкретной новости: кнопка в топ-списке, не полный news-пайплайн. */
+    private val _createNewsPost = MutableStateFlow<ActionState<NewsPostDto>>(ActionState.Idle)
+    val createNewsPost: StateFlow<ActionState<NewsPostDto>> = _createNewsPost.asStateFlow()
+
+    private val _creatingNewsId = MutableStateFlow<Long?>(null)
+    val creatingNewsId: StateFlow<Long?> = _creatingNewsId.asStateFlow()
+
     private val _scout = MutableStateFlow<StreamState<ScoutResult>>(StreamState.Idle)
     val scout: StateFlow<StreamState<ScoutResult>> = _scout.asStateFlow()
 
@@ -176,6 +195,13 @@ class BlogViewModel(
     /** PUT идемпотентен — guard только от параллельных вызовов (Busy). */
     private val _putSchedule = MutableStateFlow<OpState>(OpState.Idle)
     val putSchedule: StateFlow<OpState> = _putSchedule.asStateFlow()
+
+    private val _oneOffs = MutableStateFlow<UiState<BlogOneOffResponse>>(UiState.Loading)
+    val oneOffs: StateFlow<UiState<BlogOneOffResponse>> = _oneOffs.asStateFlow()
+
+    /** Создание/удаление разового поста — внешний эффект расписания. */
+    private val _oneOffOp = MutableStateFlow<OpState>(OpState.Idle)
+    val oneOffOp: StateFlow<OpState> = _oneOffOp.asStateFlow()
 
     /* ---------- Загрузки (GET) ---------- */
 
@@ -205,14 +231,36 @@ class BlogViewModel(
         }
     }
 
-    fun loadPosts(limit: Int = 20) {
-        _posts.value = UiState.Loading
+    private var postsLimit = 20
+
+    fun loadPosts(limit: Int = 20, append: Boolean = false) {
+        postsLimit = limit
+        val previous = (_posts.value as? UiState.Success)?.data.orEmpty()
+        if (!append) _posts.value = UiState.Loading
         viewModelScope.launch {
-            _posts.value = when (val result = repository.blogPosts(limit, blogSlug)) {
-                is ApiResult.Success -> UiState.Success(result.data.posts)
-                is ApiResult.Failure -> UiState.Error(result.error.message ?: "Не удалось загрузить посты")
+            val result = repository.blogPosts(limit, blogSlug)
+            _posts.value = when (result) {
+                is ApiResult.Success -> {
+                    val page = result.data.posts
+                    _postsHasMore.value = page.size >= limit && limit < 100
+                    UiState.Success(if (append) (previous + page).distinctBy { it.id } else page)
+                }
+                is ApiResult.Failure -> {
+                    _postsHasMore.value = false
+                    if (append && previous.isNotEmpty()) {
+                        // Ошибка «показать ещё» не должна стирать уже загруженное.
+                        UiState.Success(previous)
+                    } else {
+                        UiState.Error(result.error.message ?: "Не удалось загрузить посты")
+                    }
+                }
             }
         }
+    }
+
+    /** B35: «показать ещё» — догружаем следующую страницу, список не теряем. */
+    fun showMorePosts() {
+        loadPosts(postsLimit + 20, append = true)
     }
 
     fun loadPost(id: Long) {
@@ -258,6 +306,59 @@ class BlogViewModel(
                 is ApiResult.Success -> UiState.Success(result.data)
                 is ApiResult.Failure ->
                     UiState.Error(result.error.message ?: "Не удалось загрузить расписание")
+            }
+        }
+    }
+
+    fun loadOneOffs() {
+        val slug = blogSlug ?: run {
+            _oneOffs.value = UiState.Error("Блог не выбран")
+            return
+        }
+        _oneOffs.value = UiState.Loading
+        viewModelScope.launch {
+            _oneOffs.value = when (val result = repository.blogOneOffs(slug)) {
+                is ApiResult.Success -> UiState.Success(result.data)
+                is ApiResult.Failure ->
+                    UiState.Error(result.error.message ?: "Не удалось загрузить разовые посты")
+            }
+        }
+    }
+
+    fun createOneOff(request: BlogOneOffCreateRequest) {
+        val slug = blogSlug ?: run {
+            _oneOffOp.value = OpState.Failed("Блог не выбран")
+            return
+        }
+        if (_oneOffOp.value is OpState.Busy) return
+        _oneOffOp.value = OpState.Busy
+        viewModelScope.launch {
+            _oneOffOp.value = when (val result = repository.createBlogOneOff(slug, request)) {
+                is ApiResult.Success -> {
+                    loadOneOffs()
+                    OpState.Done("Разовый пост запланирован")
+                }
+                is ApiResult.Failure ->
+                    OpState.Failed(result.error.message ?: "Не удалось запланировать пост")
+            }
+        }
+    }
+
+    fun deleteOneOff(id: Long) {
+        val slug = blogSlug ?: run {
+            _oneOffOp.value = OpState.Failed("Блог не выбран")
+            return
+        }
+        if (_oneOffOp.value is OpState.Busy) return
+        _oneOffOp.value = OpState.Busy
+        viewModelScope.launch {
+            _oneOffOp.value = when (val result = repository.deleteBlogOneOff(slug, id)) {
+                is ApiResult.Success -> {
+                    loadOneOffs()
+                    OpState.Done("Разовый пост удалён")
+                }
+                is ApiResult.Failure ->
+                    OpState.Failed(result.error.message ?: "Не удалось удалить разовый пост")
             }
         }
     }
@@ -366,17 +467,23 @@ class BlogViewModel(
         }
     }
 
-    /** Каждый вызов переотправляет пост — повторный тап заблокирован до ответа. */
-    fun publishPost(id: Long) {
+    /** Повторный тап заблокирован до ответа; force — только после подтверждения. */
+    fun publishPost(id: Long, force: Boolean = false) {
         if (_publishPost.value is OpState.Busy) return
         _publishPost.value = OpState.Busy
         viewModelScope.launch {
-            _publishPost.value = when (val result = repository.publishBlogPost(id)) {
+            _publishPost.value = when (val result = repository.publishBlogPost(id, force)) {
                 is ApiResult.Success -> {
                     val data = result.data
                     if (data.ok) {
                         loadPost(id)
-                        OpState.Done("Опубликовано в Telegram, сообщение №${data.messageId ?: "?"}")
+                        OpState.Done(
+                            if (data.deduped == true) {
+                                "Этот текст уже опубликован — повторная отправка не выполнялась"
+                            } else {
+                                "Опубликовано в Telegram, сообщение №${data.messageId ?: "?"}"
+                            },
+                        )
                     } else {
                         val retry = data.retryAfter?.let { " Повторите через $it с." }.orEmpty()
                         OpState.Failed("Публикация не удалась: ${data.error ?: "неизвестная ошибка"}.$retry")
@@ -459,6 +566,8 @@ class BlogViewModel(
 
     fun runNews(hours: Int?, top: Int?, forIndex: Int?, llm: String?) {
         if (_news.value is StreamState.Running) return
+        _createNewsPost.value = ActionState.Idle
+        _creatingNewsId.value = null
         _news.value = StreamState.Running(streamStageLabel("start"))
         viewModelScope.launch {
             var done: NewsResult? = null
@@ -485,7 +594,36 @@ class BlogViewModel(
         }
     }
 
-    fun runScout(hours: Int?, topK: Int?, query: String?, enableTelegram: Boolean, enableForum: Boolean, llm: String?) {
+    /** Пост по выбранной новости: как news-пайплайн, но без RSS/ранжирования. */
+    fun createPostFromNews(newsId: Long, llm: String?) {
+        if (_createNewsPost.value is ActionState.Busy) return
+        _creatingNewsId.value = newsId
+        _createNewsPost.value = ActionState.Busy
+        viewModelScope.launch {
+            _createNewsPost.value = when (
+                val result = repository.createPostFromNews(
+                    NewsPostCreateRequest(newsId = newsId, llm = llm, blog = blogSlug),
+                )
+            ) {
+                is ApiResult.Success -> ActionState.Done(result.data.post)
+                is ApiResult.Failure ->
+                    ActionState.Failed(result.error.message ?: "Не удалось создать пост по новости")
+            }
+            _creatingNewsId.value = null
+        }
+    }
+
+    fun runScout(
+        hours: Int?,
+        topK: Int?,
+        query: String?,
+        enableTelegram: Boolean,
+        enableForum: Boolean,
+        llm: String?,
+        enableTwitter: Boolean = false,
+        twitterHandles: List<String> = emptyList(),
+        twitterRefresh: Boolean = true,
+    ) {
         if (_scout.value is StreamState.Running) return
         _scout.value = StreamState.Running(streamStageLabel("start"))
         viewModelScope.launch {
@@ -499,6 +637,11 @@ class BlogViewModel(
                     blog = blogSlug,
                     enableTelegram = enableTelegram,
                     enableForum = enableForum,
+                    enableTwitter = enableTwitter,
+                    twitterHandles = twitterHandles.takeIf { enableTwitter && it.isNotEmpty() },
+                    twitterRefresh = if (enableTwitter) twitterRefresh else null,
+                    twitterRanking = if (enableTwitter) TWITTER_RANKING_AUTHOR_HYPE else null,
+                    twitterWindowDays = if (enableTwitter) TWITTER_WINDOW_DAYS else null,
                     llm = llm,
                 ),
             ) { event ->
@@ -529,7 +672,11 @@ class BlogViewModel(
         viewModelScope.launch {
             _pipelineOp.value = when (
                 val result = repository.blogPipelineAction(
-                    BlogPipelineTransitionRequest(to = to, detail = detail?.takeIf { it.isNotBlank() }),
+                    BlogPipelineTransitionRequest(
+                        action = "transition",
+                        to = to,
+                        detail = detail?.takeIf { it.isNotBlank() },
+                    ),
                 )
             ) {
                 is ApiResult.Success -> {
@@ -547,7 +694,7 @@ class BlogViewModel(
         if (_pipelineOp.value is OpState.Busy) return
         _pipelineOp.value = OpState.Busy
         viewModelScope.launch {
-            _pipelineOp.value = when (val result = repository.blogPipelineAction(BlogPipelineResetRequest())) {
+            _pipelineOp.value = when (val result = repository.blogPipelineAction(BlogPipelineResetRequest(action = "reset"))) {
                 is ApiResult.Success -> {
                     _pipeline.value = UiState.Success(result.data)
                     OpState.Done("Пайплайн сброшен")

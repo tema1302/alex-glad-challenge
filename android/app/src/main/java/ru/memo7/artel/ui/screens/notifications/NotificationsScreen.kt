@@ -100,7 +100,7 @@ class NotificationsViewModel(private val repository: ArtelRepository) : ViewMode
 
 /** Notifications: unread-first list and a mark-all-read action. */
 @Composable
-fun NotificationsScreen(container: AppContainer, onBack: () -> Unit) {
+fun NotificationsScreen(container: AppContainer, onBack: () -> Unit, onOpenRoute: (String) -> Unit) {
     val vm: NotificationsViewModel = viewModel(
         factory = viewModelFactory { initializer { NotificationsViewModel(container.repository) } }
     )
@@ -152,8 +152,16 @@ fun NotificationsScreen(container: AppContainer, onBack: () -> Unit) {
                     NotificationRow(
                         notification = notification,
                         onClick = {
-                            openHref(context, notification.href)
-                            vm.markRead(notification.id)
+                            when (val target = notificationTarget(notification.href)) {
+                                is NotificationTarget.InApp -> {
+                                    onOpenRoute(target.route)
+                                    vm.markRead(notification.id)
+                                }
+                                is NotificationTarget.External ->
+                                    if (openExternal(context, target.url)) vm.markRead(notification.id)
+                                // Неизвестный href: тап = отметить прочитанным, но никуда не ведём.
+                                null -> vm.markRead(notification.id)
+                            }
                         },
                         modifier = Modifier.animateItem(),
                     )
@@ -205,14 +213,14 @@ private fun NotificationRow(notification: NotificationDto, onClick: () -> Unit, 
 }
 
 /**
- * Открывает http(s)-ссылку уведомления; битые, относительные и не-http(s)
- * href, как и неудачный запуск активити, молча игнорируются.
+ * Открывает http(s)-ссылку уведомления. true — активити запущена; битые и
+ * не-http(s) href, как и неудачный запуск, возвращают false (read не ставим).
  */
-private fun openHref(context: Context, href: String?) {
-    val target = href?.trim().orEmpty()
-    if (!target.startsWith("http://") && !target.startsWith("https://")) return
-    val uri = runCatching { Uri.parse(target) }.getOrNull() ?: return
-    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+private fun openExternal(context: Context, url: String): Boolean {
+    val target = url.trim()
+    if (!target.startsWith("http://") && !target.startsWith("https://")) return false
+    val uri = runCatching { Uri.parse(target) }.getOrNull() ?: return false
+    return runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }.isSuccess
 }
 
 /** Подписи типов по реальному NotificationType сервера + legacy-фолбэки. */

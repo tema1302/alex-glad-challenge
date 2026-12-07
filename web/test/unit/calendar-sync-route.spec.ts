@@ -16,8 +16,11 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../../lib/server/challenge', () => ({
-  getGoogleCalendarConfig: mocks.getGoogleCalendarConfig,
   GoogleCalendarClient: mocks.GoogleCalendarClient,
+}));
+
+vi.mock('../../lib/server/env', () => ({
+  getGoogleCalendarConfig: mocks.getGoogleCalendarConfig,
 }));
 
 vi.mock('../../lib/server/calendar-events', () => ({

@@ -1,7 +1,9 @@
 // Unit: /api/blogs/[slug]/schedule (+ /[id], /[id]/run) — контракт расписания v2.
 // Auth реальный (cookie); db/schedule-сервис/env/баррель замоканы как границы.
-// GET аддитивен (старые поля Android-контракта целы); POST/PATCH/DELETE/run —
-// коды 400/401/404/409/503; PUT preserve-by-slot делегируется store (моки границ).
+// GET аддитивен (старые поля Android-контракта целы, autoPublish: boolean|null);
+// POST/PATCH/DELETE/run — коды 400/401/404/409/503; PUT preserve-by-slot
+// делегируется store (моки границ). Main-регрессии: autoPublishMode/angle,
+// missed-статус, humanize ошибок, per-blog listRuns(10, blogId).
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
@@ -26,6 +28,9 @@ const mocks = vi.hoisted(() => {
     publishToTelegram: vi.fn(),
     isBlogTasksV2Enabled: vi.fn(),
     getModelAllowlist: vi.fn(),
+    // Core-хелпер: -1 → null (inherit), 0 → false, 1 → true.
+    autoPublishFromColumn: (v: number): boolean | null =>
+      v === 1 ? true : v === 0 ? false : null,
   };
 });
 
@@ -47,10 +52,11 @@ vi.mock('../../lib/server/blog-schedule-service', () => ({
   getBlogScheduleRunner: vi.fn(() => ({ runNow: mocks.runNow })),
 }));
 
-// Баррель — граница: роутам нужны только типизированные ошибки core (I1).
+// Баррель — граница: роутам нужны типизированные ошибки core (I1) и DTO-хелпер.
 vi.mock('../../lib/server/challenge', () => ({
   ScheduleConflictError: mocks.ScheduleConflictError,
   ScheduleNotFoundError: mocks.ScheduleNotFoundError,
+  autoPublishFromColumn: mocks.autoPublishFromColumn,
 }));
 
 vi.mock('../../lib/server/env', () => ({
@@ -97,6 +103,7 @@ const ROW = {
   variants: 1,
   enabled: 1,
   auto_publish: 0,
+  angle: null,
   created_at: '2026-10-01 10:00:00',
   updated_at: '2026-10-01 10:00:00',
 };
@@ -117,32 +124,37 @@ const MANUAL_RUN = {
 beforeEach(() => {
   mocks.getBlogBySlug.mockReset().mockReturnValue(BLOG);
   mocks.list.mockReset().mockReturnValue([ROW]);
-  mocks.listRuns.mockReset().mockReturnValue([
-    {
-      id: 9,
-      schedule_id: 3,
-      blog_id: 7,
-      slot_key: '7:3:2026-10-24:10:00',
-      status: 'success',
-      attempts: 1,
-      post_id: 55,
-      message: 'Создано вариантов: 1',
-      started_at: '2026-10-24T07:00:00.000Z',
-      finished_at: '2026-10-24T07:00:02.000Z',
-    },
-    {
-      id: 8,
-      schedule_id: 3,
-      blog_id: 99,
-      slot_key: '99:3:2026-10-24:10:00',
-      status: 'error',
-      attempts: 1,
-      post_id: null,
-      message: 'чужой блог',
-      started_at: '2026-10-24T07:00:00.000Z',
-      finished_at: '2026-10-24T07:00:01.000Z',
-    },
-  ]);
+  mocks.listRuns.mockReset().mockImplementation(
+    (limit: number, blogId?: number) =>
+      [
+        {
+          id: 9,
+          schedule_id: 3,
+          blog_id: 7,
+          slot_key: '7:3:2026-10-24:10:00',
+          status: 'success',
+          attempts: 1,
+          post_id: 55,
+          message: 'Создано вариантов: 1',
+          started_at: '2026-10-24T07:00:00.000Z',
+          finished_at: '2026-10-24T07:00:02.000Z',
+        },
+        {
+          id: 8,
+          schedule_id: 3,
+          blog_id: 99,
+          slot_key: '99:3:2026-10-24:10:00',
+          status: 'error',
+          attempts: 1,
+          post_id: null,
+          message: 'чужой блог',
+          started_at: '2026-10-24T07:00:00.000Z',
+          finished_at: '2026-10-24T07:00:01.000Z',
+        },
+      ]
+        .filter((r) => (blogId === undefined ? true : r.blog_id === blogId))
+        .slice(0, limit),
+  );
   // Мок store-замены повторяет контракт preserve-by-slot (семантику защищает core):
   // absent → сохранённое значение, null → очистка, значение → применение.
   mocks.replaceForBlog.mockReset().mockImplementation(
@@ -155,12 +167,12 @@ beforeEach(() => {
         timezone: e.timezone ?? 'Europe/Moscow',
         topic: e.topic ?? '',
         variants: e.variants ?? 1,
+        auto_publish: e.autoPublish === true ? 1 : e.autoPublish === false ? 0 : -1,
+        angle: (e.angle as string | null | undefined) ?? null,
         enabled: e.enabled === false ? 0 : 1,
         title: e.title === null ? '' : (e.title ?? ROW.title),
         instructions: e.instructions === null ? '' : (e.instructions ?? ROW.instructions),
         model: e.model === null ? null : (e.model ?? ROW.model),
-        auto_publish:
-          e.autoPublish === null ? null : e.autoPublish === undefined ? ROW.auto_publish : e.autoPublish ? 1 : 0,
       })),
   );
   mocks.getSchedule.mockReset().mockReturnValue(ROW);
@@ -178,12 +190,8 @@ beforeEach(() => {
       preset_key: null,
       variants: input.variants ?? 1,
       enabled: input.enabled === false ? 0 : 1,
-      auto_publish:
-        input.autoPublish === undefined || input.autoPublish === null
-          ? null
-          : input.autoPublish
-            ? 1
-            : 0,
+      auto_publish: input.autoPublish === true ? 1 : input.autoPublish === false ? 0 : -1,
+      angle: (input.angle as string | null | undefined) ?? null,
     }),
   );
   mocks.updateSchedule.mockReset().mockImplementation(
@@ -196,7 +204,7 @@ beforeEach(() => {
       model: patch.model === null ? null : (patch.model ?? ROW.model),
       auto_publish:
         patch.autoPublish === null
-          ? null
+          ? -1
           : patch.autoPublish === undefined
             ? ROW.auto_publish
             : patch.autoPublish
@@ -207,6 +215,7 @@ beforeEach(() => {
   );
   mocks.deleteSchedule.mockReset().mockReturnValue(true);
   mocks.runNow.mockReset().mockResolvedValue({
+    kind: 'weekly',
     scheduleId: 3,
     blogId: 7,
     slotKey: 'manual:3:1765000000000',
@@ -271,6 +280,8 @@ describe('/api/blogs/[slug]/schedule — GET', () => {
           timezone: 'Europe/Moscow',
           topic: 'Субботняя заметка',
           variants: 1,
+          autoPublish: false,
+          angle: null,
           enabled: true,
           createdAt: '2026-10-01 10:00:00',
           updatedAt: '2026-10-01 10:00:00',
@@ -278,20 +289,28 @@ describe('/api/blogs/[slug]/schedule — GET', () => {
           instructions: 'Пиши дословно.',
           model: 'cloud:deepseek-chat',
           presetKey: 'temple-saturday',
-          autoPublish: false,
         },
       ],
       runs: [{ id: 9, status: 'success', postId: 55, attempts: 1 }],
       features: { tasksV2: true },
     });
+    // S6: фильтр per-blog ушёл в store (SQL WHERE) — route больше не режет хвост.
+    expect(mocks.listRuns).toHaveBeenCalledWith(10, 7);
   });
 
-  it('GET: null-поля задачи маппятся в null (model/presetKey/autoPublish)', async () => {
-    mocks.list.mockReturnValue([{ ...ROW, model: null, preset_key: null, auto_publish: null }]);
+  it('GET: inherit (-1) маппится в null; angle сохраняется', async () => {
+    mocks.list.mockReturnValue([
+      { ...ROW, model: null, preset_key: null, auto_publish: -1, angle: 'short' },
+    ]);
     const res = await GET(req('GET'), ctx());
     expect(res.status).toBe(200);
     const body = await res.json();
-    expect(body.schedules[0]).toMatchObject({ model: null, presetKey: null, autoPublish: null });
+    expect(body.schedules[0]).toMatchObject({
+      model: null,
+      presetKey: null,
+      autoPublish: null,
+      angle: 'short',
+    });
   });
 
   it('GET: autoPublish=true и неизвестный preset_key → null', async () => {
@@ -308,8 +327,10 @@ describe('/api/blogs/[slug]/schedule — GET', () => {
     await expect(res.json()).resolves.toMatchObject({ features: { tasksV2: false } });
   });
 
-  it('GET отдаёт только запуски этого блога и не больше 10', async () => {
-    mocks.listRuns.mockReturnValue(
+  it('GET отдаёт слоты и только запуски этого блога', async () => {
+    // Лимит и per-blog фильтр — контракт store (listRuns(10, blogId)); мок
+    // границы повторяет его, route не режет хвост повторно.
+    mocks.listRuns.mockImplementation((limit: number) =>
       Array.from({ length: 12 }, (_, i) => ({
         id: 100 + i,
         schedule_id: 3,
@@ -321,11 +342,42 @@ describe('/api/blogs/[slug]/schedule — GET', () => {
         message: '',
         started_at: '2026-10-24T07:00:00.000Z',
         finished_at: null,
-      })),
+      })).slice(0, limit),
     );
     const res = await GET(req('GET'), ctx());
     const body = await res.json();
     expect(body.runs).toHaveLength(10);
+    expect(mocks.listRuns).toHaveBeenCalledWith(10, 7);
+  });
+
+  // main-регрессия: статус missed отдаётся как есть (UI переводит «пропущен»).
+  it('GET отдаёт missed-статус без маппинга', async () => {
+    mocks.listRuns.mockReturnValue([
+      {
+        id: 10,
+        schedule_id: 3,
+        blog_id: 7,
+        slot_key: '7:3:2026-10-24:10:00',
+        status: 'missed',
+        attempts: 0,
+        post_id: null,
+        message: 'Слот 2026-10-24 10:00 (Europe/Moscow) пропущен: окно 180 мин истекло',
+        started_at: '2026-10-24T10:01:00.000Z',
+        finished_at: '2026-10-24T10:01:00.000Z',
+      },
+    ]);
+    const res = await GET(req('GET'), ctx());
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toMatchObject({
+      runs: [
+        {
+          status: 'missed',
+          attempts: 0,
+          postId: null,
+          message: expect.stringContaining('пропущен'),
+        },
+      ],
+    });
   });
 });
 
@@ -406,6 +458,9 @@ describe('/api/blogs/[slug]/schedule — POST create', () => {
     });
     const res = await POST(req('POST', { ...CREATE_BODY, timezone: 'Mars/Olympus' }), ctx());
     expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toMatchObject({
+      error: 'Неизвестная таймзона: Mars/Olympus',
+    });
   });
 
   it('POST создаёт задачу → 201 {ok, schedule}; presetKey клиента игнорируется (zod strip)', async () => {
@@ -578,8 +633,8 @@ describe('/api/blogs/[slug]/schedule — PUT legacy', () => {
 
   it('PUT заменяет расписание и возвращает слоты', async () => {
     const entries = [
-      { dayOfWeek: 6, timeLocal: '10:00', topic: 'Сб', variants: 2, enabled: true },
-      { dayOfWeek: 0, timeLocal: '09:30', timezone: 'Europe/Moscow', enabled: false },
+      { dayOfWeek: 6, timeLocal: '10:00', topic: 'Сб', variants: 2, autoPublish: true, enabled: true },
+      { dayOfWeek: 0, timeLocal: '09:30', timezone: 'Europe/Moscow', autoPublish: null, enabled: false },
     ];
     const res = await PUT(req('PUT', { entries }), ctx());
     expect(res.status).toBe(200);
@@ -587,10 +642,31 @@ describe('/api/blogs/[slug]/schedule — PUT legacy', () => {
     await expect(res.json()).resolves.toMatchObject({
       ok: true,
       schedules: [
-        { id: 1, dayOfWeek: 6, timeLocal: '10:00', variants: 2, enabled: true },
-        { id: 2, dayOfWeek: 0, timeLocal: '09:30', enabled: false },
+        { id: 1, dayOfWeek: 6, timeLocal: '10:00', variants: 2, autoPublish: true, enabled: true },
+        { id: 2, dayOfWeek: 0, timeLocal: '09:30', autoPublish: null, enabled: false },
       ],
     });
+  });
+
+  // main-регрессия: Android explicit-режим перекрывает autoPublish, angle проходит.
+  it('PUT autoPublishMode маппится в boolean/null, angle проходит', async () => {
+    const res = await PUT(
+      req('PUT', {
+        entries: [
+          {
+            dayOfWeek: 6,
+            timeLocal: '10:00',
+            autoPublishMode: 'inherit',
+            angle: 'short',
+          },
+        ],
+      }),
+      ctx(),
+    );
+    expect(res.status).toBe(200);
+    expect(mocks.replaceForBlog).toHaveBeenCalledWith(7, [
+      { dayOfWeek: 6, timeLocal: '10:00', autoPublish: null, angle: 'short' },
+    ]);
   });
 
   it('PUT Android-подобное тело (новые поля опущены) → значения сохранены', async () => {
@@ -660,7 +736,7 @@ describe('/api/blogs/[slug]/schedule — PUT legacy', () => {
     );
     expect(res.status).toBe(400);
     await expect(res.json()).resolves.toMatchObject({
-      error: 'invalid timezone: Mars/Olympus',
+      error: 'Неизвестная таймзона: Mars/Olympus',
     });
   });
 });
@@ -749,6 +825,7 @@ describe('/api/blogs/[slug]/schedule/[id]/run', () => {
 
   it('run: ошибка генерации изолирована раннером → 202 status=error (видимый error-run)', async () => {
     mocks.runNow.mockResolvedValue({
+      kind: 'weekly',
       scheduleId: 3,
       blogId: 7,
       slotKey: 'manual:3:1765000000000',

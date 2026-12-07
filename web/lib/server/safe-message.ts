@@ -12,5 +12,12 @@ export function safeMessage(m: string): string {
     // строки: в значении после схемы идут креды (Basic base64, токены).
     .replace(/Authorization:\s*[^\r\n]*/gi, 'Authorization: ***')
     .replace(/https?:\/\/\S+/gi, '<url>')
-    .replace(/\b[A-Za-z]:\\[^\s"']*/g, '<path>');
+    .replace(/\b[A-Za-z]:\\[^\s"']*/g, '<path>')
+    // Абсолютные POSIX-пути: деплой на Linux, ENOENT/EACCES/стек-трейсы
+    // приходят с /root/<repo>/.data/... — наружу их отдавать нельзя.
+    // Ограничение по известным корням не режет обычные маршруты вида /api/x.
+    .replace(
+      /(?<![\w.])\/(?:root|home|usr|var|tmp|opt|etc|srv|mnt|media|proc|dev|app|workspace|data)\/[^\s"'`;)]*/g,
+      '<path>',
+    );
 }
