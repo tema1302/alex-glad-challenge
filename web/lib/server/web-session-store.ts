@@ -115,7 +115,7 @@ export class WebSessionStore {
   // --- Sessions ---
 
   createSession(opts: {
-    idPrefix?: 's' | 'j';
+    idPrefix?: 's' | 'j' | 'o';
     strategy?: StrategyName;
     system?: string;
     windowSize?: number;
@@ -155,8 +155,8 @@ export class WebSessionStore {
     });
   }
 
-  listSessions(kindPrefix?: 's-' | 'j-'): SessionListItem[] {
-    // Фильтр по 2-символьному префиксу id ('s-' / 'j-') — parameterized, без строковой
+  listSessions(kindPrefix?: 's-' | 'j-' | 'o-'): SessionListItem[] {
+    // Фильтр по 2-символьному префиксу id ('s-' / 'j-' / 'o-') — parameterized, без строковой
     // интерполяции (SQLi-инвариант). Без аргумента — все строки (back-compat).
     const rows = (kindPrefix
       ? this.db.prepare(

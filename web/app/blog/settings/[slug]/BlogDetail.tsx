@@ -5,6 +5,7 @@
 'use client';
 
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { Badge } from '../../../components/ui/Badge';
@@ -19,6 +20,7 @@ import { Tabs } from '../../../components/ui/Tabs';
 import { Textarea } from '../../../components/ui/Textarea';
 import { useToast } from '../../../components/ui/Toast';
 import { BLOG_AGENT_IDS } from '../../../../lib/shared/forms';
+import { ScheduleTaskDialog, type ScheduleTask } from './ScheduleTaskDialog';
 
 interface BlogCounts {
   posts: number;
@@ -74,11 +76,13 @@ interface ScheduleEntry {
 
 interface ScheduleRun {
   id: number;
+  scheduleId: number;
   status: 'running' | 'success' | 'error';
   attempts: number;
   postId: number | null;
   message: string;
   startedAt: string;
+  finishedAt: string | null;
 }
 
 interface PostItem {
@@ -120,6 +124,10 @@ const SOURCE_LABELS: Record<AgentPromptItem['source'], string> = {
   default: 'по умолчанию',
 };
 
+function dayLabel(dayOfWeek: number): string {
+  return DAY_OPTIONS.find((d) => d.value === dayOfWeek)?.label ?? `день ${dayOfWeek}`;
+}
+
 function formatDate(value: string | null): string {
   if (!value) return '—';
   const d = new Date(value);
@@ -136,6 +144,7 @@ function errorOf(json: unknown, fallback: string): string {
 
 export function BlogDetail({ slug }: { slug: string }) {
   const { toast } = useToast();
+  const searchParams = useSearchParams();
   const [blog, setBlog] = useState<BlogDetailDto | null>(null);
   const [prompts, setPrompts] = useState<AgentPromptItem[]>([]);
   const [schedule, setSchedule] = useState<ScheduleEntry[]>([]);
@@ -143,7 +152,12 @@ export function BlogDetail({ slug }: { slug: string }) {
   const [posts, setPosts] = useState<PostItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState('overview');
+  // Deep link ?tab=<id> (мастер-план §6.7): стартовая вкладка из URL. Dirty-guard
+  // переключения не затрагивается — на старте черновиков ещё нет.
+  const [tab, setTab] = useState(() => {
+    const fromUrl = searchParams.get('tab');
+    return fromUrl !== null && TABS.some((t) => t.id === fromUrl) ? fromUrl : 'overview';
+  });
   const [pendingTab, setPendingTab] = useState<string | null>(null);
 
   // general form
@@ -167,6 +181,22 @@ export function BlogDetail({ slug }: { slug: string }) {
   const [scheduleDirty, setScheduleDirty] = useState(false);
   const [scheduleSaving, setScheduleSaving] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
+
+  // schedule tasks v2 (features.tasksV2): карточки + модалка; при flag-off ниже
+  // остаётся legacy-редактор слотов (PUT) без изменений поведения.
+  const [tasksV2, setTasksV2] = useState(false);
+  const [tasks, setTasks] = useState<ScheduleTask[]>([]);
+  const [taskDialogOpen, setTaskDialogOpen] = useState(false);
+  const [editingTask, setEditingTask] = useState<ScheduleTask | null>(null);
+  const [runTask, setRunTask] = useState<ScheduleTask | null>(null);
+  const [deleteTask, setDeleteTask] = useState<ScheduleTask | null>(null);
+  const [taskError, setTaskError] = useState<string | null>(null);
+  const [runOutcome, setRunOutcome] = useState<{
+    title: string;
+    status: 'success' | 'error';
+    message: string;
+    postId: number | null;
+  } | null>(null);
 
   // manual topic post
   const [topic, setTopic] = useState('');
@@ -231,9 +261,12 @@ export function BlogDetail({ slug }: { slug: string }) {
 
       if (scheduleResp.ok) {
         const data = (await scheduleResp.json().catch(() => ({}))) as {
-          schedules?: ScheduleEntry[];
+          schedules?: ScheduleTask[];
           runs?: ScheduleRun[];
+          features?: { tasksV2?: boolean };
         };
+        setTasks(data.schedules ?? []);
+        setTasksV2(data.features?.tasksV2 === true);
         setSchedule((data.schedules ?? []).map((s) => ({ ...s })));
         setRuns(data.runs ?? []);
         setScheduleDirty(false);
@@ -507,6 +540,72 @@ export function BlogDetail({ slug }: { slug: string }) {
     } finally {
       setScheduleSaving(false);
     }
+  };
+
+  // v2: перечитать расписание после мутаций (create/PATCH/DELETE/run) — карточки,
+  // legacy-состояние и runs синхронизируются одним GET.
+  const refreshSchedule = useCallback(async (): Promise<void> => {
+    const resp = await fetch(`/api/blogs/${encodeURIComponent(slug)}/schedule`, { cache: 'no-store' });
+    if (!resp.ok) return;
+    const data = (await resp.json().catch(() => ({}))) as {
+      schedules?: ScheduleTask[];
+      runs?: ScheduleRun[];
+      features?: { tasksV2?: boolean };
+    };
+    setTasks(data.schedules ?? []);
+    setTasksV2(data.features?.tasksV2 === true);
+    setSchedule((data.schedules ?? []).map((s) => ({ ...s })));
+    setRuns(data.runs ?? []);
+  }, [slug]);
+
+  const onTaskSaved = (): void => {
+    setTaskDialogOpen(false);
+    toast('ok', editingTask ? 'Задача сохранена' : 'Задача создана');
+    void refreshSchedule();
+  };
+
+  const runTaskNow = async (): Promise<void> => {
+    if (!runTask) return;
+    const resp = await fetch(`/api/blogs/${encodeURIComponent(slug)}/schedule/${runTask.id}/run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const data = (await resp.json().catch(() => ({}))) as {
+      status?: string;
+      postId?: number | null;
+      message?: string;
+      error?: string;
+    };
+    if (!resp.ok) {
+      const message = errorOf(data, `HTTP ${resp.status}`);
+      setTaskError(message);
+      throw new Error(message); // ConfirmDialog остаётся открытым; ошибка — inline.
+    }
+    setTaskError(null);
+    // 202 приходит уже после выполнения: error-run показываем честно (до
+    // утверждения календаря прогоны fail-closed — ожидаемо, не дефект).
+    setRunOutcome({
+      title: runTask.title,
+      status: data.status === 'success' ? 'success' : 'error',
+      message: data.message ?? '',
+      postId: data.postId ?? null,
+    });
+    await refreshSchedule();
+  };
+
+  const deleteTaskNow = async (): Promise<void> => {
+    if (!deleteTask) return;
+    const resp = await fetch(`/api/blogs/${encodeURIComponent(slug)}/schedule/${deleteTask.id}`, { method: 'DELETE' });
+    const data = (await resp.json().catch(() => ({}))) as { error?: string };
+    if (!resp.ok) {
+      const message = errorOf(data, `HTTP ${resp.status}`);
+      setTaskError(message);
+      throw new Error(message);
+    }
+    setTaskError(null);
+    await refreshSchedule();
+    toast('ok', 'Задача удалена');
   };
 
   const setArchived = async (archived: boolean): Promise<void> => {
@@ -911,7 +1010,91 @@ export function BlogDetail({ slug }: { slug: string }) {
         </div>
       ) : null}
 
-      {tab === 'schedule' ? (
+      {tab === 'schedule' && tasksV2 ? (
+        <div className="space-y-4">
+          {taskError ? <p role="alert" className="text-sm text-err">{taskError}</p> : null}
+          {runOutcome ? (
+            <Card label="ручной прогон" tone={runOutcome.status === 'error' ? 'danger' : 'default'}>
+              <p className={`text-sm ${runOutcome.status === 'error' ? 'text-err' : 'text-ok'}`}>
+                «{runOutcome.title}»:{' '}
+                {runOutcome.status === 'error' ? 'прогон завершился ошибкой' : 'создан черновик'}
+                {runOutcome.postId ? (
+                  <>
+                    {' — '}
+                    <Link className="text-accent hover:underline" href={`/blog/posts/${runOutcome.postId}`}>пост #{runOutcome.postId}</Link>
+                  </>
+                ) : null}
+              </p>
+              {runOutcome.message ? <p className="mt-1 break-words text-xs text-dim">{runOutcome.message}</p> : null}
+              {runOutcome.status === 'error' ? (
+                <p className="mt-1 text-xs text-dim">
+                  До утверждения церковного календаря прогоны храмовых задач останавливаются (fail-closed) — это ожидаемо.
+                </p>
+              ) : null}
+            </Card>
+          ) : null}
+          <Card
+            label="задачи по расписанию"
+            actions={
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => { setEditingTask(null); setTaskError(null); setTaskDialogOpen(true); }}
+                disabled={tasks.length >= 14}
+              >
+                Добавить задачу
+              </Button>
+            }
+          >
+            <p className="text-xs text-dim">
+              Задачи создают черновики по расписанию (окно догона 3 часа). Автопубликация — настройка задачи
+              или правило блога в <Link className="text-accent hover:underline" href="/automation">/automation</Link>.
+            </p>
+            {tasks.length === 0 ? (
+              <div className="mt-3">
+                <EmptyState title="Задач пока нет" hint="Добавьте задачу: название, инструкции, день и время." />
+              </div>
+            ) : (
+              <div className="mt-3 space-y-3">
+                {tasks.map((t) => {
+                  const lastRun = runs.find((r) => r.scheduleId === t.id);
+                  return (
+                    <div key={t.id} data-testid={`schedule-task-${t.id}`} className="rounded-md border border-line bg-surface-2 p-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-medium text-ink">{t.title || t.topic || `Задача #${t.id}`}</span>
+                        {t.presetKey ? <Badge tone="accent">храмовый пресет</Badge> : null}
+                        <Badge tone={t.enabled ? 'ok' : 'dim'}>{t.enabled ? 'включена' : 'выключена'}</Badge>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-dim">
+                        <span>{dayLabel(t.dayOfWeek)} · {t.timeLocal} · {t.timezone}</span>
+                        <span>модель: {t.model ?? 'По умолчанию'}</span>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+                        {lastRun ? (
+                          <>
+                            <Badge tone={lastRun.status === 'success' ? 'ok' : lastRun.status === 'error' ? 'err' : 'warn'}>{lastRun.status}</Badge>
+                            <span className="text-dim">{lastRun.startedAt}</span>
+                            {lastRun.message ? <span className="line-clamp-2 break-words text-dim">{lastRun.message}</span> : null}
+                          </>
+                        ) : (
+                          <span className="text-dim">запусков не было</span>
+                        )}
+                      </div>
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        <Button size="sm" onClick={() => { setEditingTask(t); setTaskError(null); setTaskDialogOpen(true); }}>Изменить</Button>
+                        <Button size="sm" onClick={() => { setTaskError(null); setRunTask(t); }} disabled={!t.enabled}>Выполнить сейчас</Button>
+                        <Button size="sm" variant="danger" onClick={() => { setTaskError(null); setDeleteTask(t); }}>Удалить</Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Card>
+        </div>
+      ) : null}
+
+      {tab === 'schedule' && !tasksV2 ? (
         <Card label="расписание постов (дни недели)">
           <div className="space-y-4">
             <p className="text-xs text-dim">
@@ -998,6 +1181,43 @@ export function BlogDetail({ slug }: { slug: string }) {
         tone={blog.status === 'archived' ? 'primary' : 'danger'}
         confirmLabel={blog.status === 'archived' ? 'Вернуть' : 'Архивировать'}
         body={<p>{blog.status === 'archived' ? 'Блог снова станет доступен для генерации.' : 'Данные сохранятся; автогенерация и расписание остановятся.'}</p>}
+      />
+
+      <ScheduleTaskDialog
+        open={taskDialogOpen}
+        task={editingTask}
+        slug={slug}
+        onClose={() => setTaskDialogOpen(false)}
+        onSaved={onTaskSaved}
+      />
+
+      <ConfirmDialog
+        open={runTask !== null}
+        onClose={() => setRunTask(null)}
+        onConfirm={runTaskNow}
+        title="Выполнить задачу сейчас?"
+        confirmLabel="Выполнить"
+        body={
+          <>
+            <p>Задача «{runTask?.title}» выполнится вне расписания: создастся черновик поста, без публикации в канал.</p>
+            {taskError ? <p className="mt-2 text-xs text-err">{taskError}</p> : null}
+          </>
+        }
+      />
+
+      <ConfirmDialog
+        open={deleteTask !== null}
+        onClose={() => setDeleteTask(null)}
+        onConfirm={deleteTaskNow}
+        title="Удалить задачу?"
+        tone="danger"
+        confirmLabel="Удалить"
+        body={
+          <>
+            <p>Задача «{deleteTask?.title}» будет удалена из расписания. История запусков и созданные посты сохранятся.</p>
+            {taskError ? <p className="mt-2 text-xs text-err">{taskError}</p> : null}
+          </>
+        }
       />
 
       <Dialog

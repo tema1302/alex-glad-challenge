@@ -156,3 +156,9 @@ export function getModelAllowlist(): readonly string[] {
 export function getDefaultModelLabel(): string | null {
   return getKeysStatus().activeModel;
 }
+
+// Чат-оператор расписания (план §3.4/§5, D14): флаг /api/operator и страницы /operator.
+// Дефолт 0; наружу только boolean.
+export function isOperatorEnabled(): boolean {
+  return process.env.OPERATOR_ENABLED?.trim() === '1';
+}

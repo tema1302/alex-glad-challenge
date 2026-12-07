@@ -192,6 +192,10 @@ export { TEMPLE_PRESETS, CHURCH_BLESSINGS, LEGACY_TEMPLE_TOPICS } from '@challen
 // (ожидаемо, plan-01 §6 «Интеграционные точки»); чужие файлы не править.
 export { loadChurchCalendar, ChurchCalendarError } from '@challenge/core/churchCalendar';
 export type { ChurchDay, ChurchCalendarLookup } from '@challenge/core/churchCalendar';
+// I5 (Wave 2): generic tool-loop оператора (§5.6/D9) + календарь для schedule_preview.
+export { runToolLoop, parseCall } from '@challenge/core/mcpAgentLoop';
+export type { ToolSpec, ToolLoopOptions, ParsedCall } from '@challenge/core/mcpAgentLoop';
+export { createChurchCalendarLookup, formatChurchDayBlock } from '@challenge/core/churchCalendar';
 export { cleanPostPlain, validateChurchPost, pickBlessing } from '@challenge/core/agents/churchPost';
 export { buildSchedulePrompt, recentExcerpt, nextOccurrenceLocalDate } from '@challenge/core/agents/schedulePrompt';
 export { assembleSchedulePrompt } from '@challenge/core/agents/blogScheduleRun';
