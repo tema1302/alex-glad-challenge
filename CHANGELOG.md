@@ -5,6 +5,76 @@
 
 ---
 
+## Храмовый блог: регулярные задачи v2 + чат-оператор (2026-12-07)
+**Ветка:** `feat/redteam-partner1-qwen25` (Wave 1 `e118e7c` — #346/#347/#348,
+Wave 2 `434a0d5` — #349/#350/#351; docs Wave 3 — #352)
+
+**Повод:** храмовому блогу нужны регулярные задачи с длинными инструкциями
+(голос батюшки, сверка с церковным календарём, притча, напутствие) и управление
+ими из чата; публикация — только после ручного одобрения, по умолчанию черновики.
+
+**Что сделано:**
+- Задачи расписания расширены: `title` (≤50), `instructions` (≤8000), `model`
+  (`null`/`cloud:<id>`/`local:<id>` из allowlist), `preset_key` (read-only,
+  server-managed), `auto_publish` per-task с наследованием правила блога.
+  Идемпотентная миграция `blog_schedules` (5 колонок), `schedule_meta`,
+  `operator_actions` в том же соединении.
+- Стабильные CRUD: `POST/PATCH/DELETE /api/blogs/[slug]/schedule[/:id]` +
+  `POST …/:id/run`; legacy `PUT` — preserve-by-slot (matching
+  `(day_of_week, time_local)`, клиентскому id не доверять; tri-state
+  absent/null/value; id/created_at сохраняются; регрессия дубля поста закрыта).
+- Seed v2: две храмовые задачи `nevsky-hram` (Сб/Вс 10:00 Europe/Moscow,
+  verbatim-инструкции, sha256-пины), создание только на новой БД, на легаси —
+  только legacy-обновление; удалённое не воскрешается; `autoPublish=0`.
+- Раннер: verbatim-режим (`cleanPostPlain` без шапки/подписи/угла),
+  fail-closed церковный календарь (локальный JSON, placeholder pending),
+  серверная ротация напутствий (окно 14 полных текстов, LRU, seed от slotKey;
+  промпт recent 8 head+tail), `validateChurchPost` + один corrective-retry +
+  warning-verdict блокирует публикацию в обоих путях; `runNow` — manual-слот,
+  всегда черновик; per-task модель (local — в конструкторе Ollama).
+- Чат-оператор `/operator` + `/api/operator` (JSON v1): 9 инструментов
+  (литеральный allowlist, per-tool zod), destructive через confirm-token
+  (TTL 10 мин, single-use, payload_hash re-check), awaiting_instructions
+  («verbatim modulo trim/control-chars»), rate-limit 10/мин (429+retryAfter),
+  аудит без текста инструкций; run_now — canary-раннер, публикация из чата
+  запрещена. `/chat` не менялся.
+- UI: карточки задач + модалка (счётчики 50/8000, model select из `/api/models`,
+  «Дополнительно»), PATCH по id, ConfirmDialog на delete/run, deep link
+  `?tab=schedule`; при flag-off — legacy-редактор.
+- Флаги `BLOG_TASKS_V2` / `OPERATOR_ENABLED` (дефолт 0): GET/PUT работают
+  всегда, новые мутации при flag-off → 503; seed v2 безусловен.
+
+**Коды:** schedule GET — 200/401/404; POST — 201/400/401/404/409/503;
+PATCH — 200/400/401/404/409/503; DELETE — 200/401/404/503; run —
+202/400/401/404/409/503 (ошибка генерации — 202 с `status:"error"`); PUT —
+200/400/401/404; `/api/models` — 200/401; `/api/operator` GET — 200/401/404/503,
+POST — 200/400/401/404/409/429(+retryAfter)/502/503.
+
+**Риски:** календарь #353 — блокер включения контента (до утверждения данных
+прогоны храмовых задач видимо падают в error без поста/публикации — ожидаемое
+поведение); S4a — на БД старше блога preset-задачи создаются вручную; смена
+дня/времени старым клиентом (PUT) теряет тексты preset-задачи (новый UI обязан
+PATCH); run_now ждёт LLM внутри HTTP (cloud ~10–30 с, local до 600 с);
+автопубликация по умолчанию выключена (seed `autoPublish=0`), warned-черновик
+не публикуется даже при override=1.
+
+**Обратная совместимость:** GET аддитивен (старые поля и `topic` сохранены,
+`features.tasksV2`); PUT-preservation безусловен (Android не затирает новые
+поля у совпавших слотов); Android не менялся (паритет — отдельная задача);
+manual-путь постов и `/chat` байт-в-байт. Откат: флаги выключают поверхности;
+колонки не удалять, `temple_presets_version` не сбрасывать.
+
+**Документы:** `docs/blog-studio.md` (раздел «Регулярные задачи v2 и
+чат-оператор»), `docs/church-calendar.md` (формат, процесс, fail-closed).
+
+**Валидация:** барьеры W1/W2 — challenge typecheck/test (718/718 → 744/744),
+web typecheck/test (763/763 → 871/871, `--maxWorkers=2`), web build зелёный
+(коммиты волн). Wave 3 — только документация: markdown-целостность и
+однострочность curl-примеров проверены; полный прогон и security-grep — на
+барьере W3 (оркестратор).
+
+---
+
 ## ADVANCED Day 10 — distill-v2: ученик без регресса (2026-11-11)
 
 **Повод:** v1-ученик day-09 дал регресс на eval-30: **18/30** против **24/30**
