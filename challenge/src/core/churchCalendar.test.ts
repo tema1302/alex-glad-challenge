@@ -1,6 +1,7 @@
-// Тесты церковного календаря: placeholder fail-closed, fixture-маркировка,
-// строгая валидация формы, coverage/weekday/missing-day, clean() строк.
-// Битый JSON/невалидные файлы — через явный путь (temp), без сети.
+// Тесты церковного календаря: guarded production-контракт (pending placeholder
+// ИЛИ approved full coverage), синтетическая approved-ветка, fixture-контракт,
+// placeholder fail-closed, строгая валидация формы, coverage/weekday/missing-day,
+// clean() строк. Битый JSON/невалидные файлы — через явный путь (temp), без сети.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,6 +17,7 @@ import {
   loadChurchCalendar,
   weekdayForDate,
   type ChurchCalendar,
+  type ChurchRank,
 } from './churchCalendar.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -87,20 +89,203 @@ function approvedFile(date = '2026-12-12'): TestCalendarFile {
   };
 }
 
-test('churchCalendar: production-placeholder загружается, но любой lookup fail-closed (pending)', () => {
-  const cal = loadChurchCalendar();
-  assert.equal(cal.meta.reviewedBy, 'pending');
-  assert.equal(cal.meta.source, 'pending owner approval');
-  assert.deepEqual(cal.meta.coverage, ['2026-12-01', '2027-12-31']);
-  assert.deepEqual(cal.days, {});
-  const lookup = createChurchCalendarLookup(cal);
-  assert.throws(() => lookup.lookup('2026-12-12'), ChurchCalendarError);
-  try {
-    lookup.lookup('2026-12-12');
-  } catch (e) {
-    assert.ok(e instanceof ChurchCalendarError);
-    assert.equal(e.reason, 'pending');
+const RANKS: readonly ChurchRank[] = [
+  'twelfth',
+  'great',
+  'feast',
+  'sunday',
+  'memorial',
+  'ordinary',
+];
+
+const PRESET_WEEKDAYS: ReadonlySet<string> = new Set(['суббота', 'воскресенье']);
+
+/** Ключевые даты approved-контракта: наличие + тема feast, без фиксации rank. */
+const APPROVED_KEY_DATES: ReadonlyArray<{
+  readonly date: string;
+  readonly label: string;
+  readonly feastRe: RegExp;
+}> = [
+  { date: '2027-01-07', label: 'Рождество', feastRe: /Рождеств/i },
+  { date: '2027-01-19', label: 'Крещение', feastRe: /Крещен/i },
+  { date: '2027-05-02', label: 'Пасха', feastRe: /Пасх/i },
+];
+
+/** Все даты YYYY-MM-DD включительно (полдень UTC — без DST-сдвигов). */
+function datesInRange(from: string, to: string): string[] {
+  const [y, m, d] = from.split('-').map(Number);
+  const end = Date.parse(`${to}T12:00:00Z`);
+  const dates: string[] = [];
+  for (let t = Date.UTC(y, m - 1, d, 12); t <= end; t += 86_400_000) {
+    dates.push(new Date(t).toISOString().slice(0, 10));
   }
+  return dates;
+}
+
+/**
+ * Требования к утверждённому production-календарю (#353). Пока production
+ * pending, helper не вызывается на нём; approved-ветка проверяется синтетикой.
+ * Конкретный rank ключевых дат не фиксируется — маппинг Пасхи (`pascha`) открыт.
+ */
+function assertApprovedCalendar(cal: ChurchCalendar): void {
+  const reviewed = cal.meta.reviewedBy.trim().toLowerCase();
+  assert.ok(reviewed.length > 0, 'reviewedBy утверждённого календаря не заполнен');
+  assert.ok(
+    reviewed !== 'pending' && reviewed !== 'fixture',
+    `reviewedBy «${cal.meta.reviewedBy}» не утверждён владельцем`,
+  );
+
+  const source = cal.meta.source.trim().toLowerCase();
+  assert.ok(source.length > 0, 'source утверждённого календаря пуст');
+  assert.ok(source !== 'pending owner approval', 'source всё ещё placeholder «pending owner approval»');
+
+  const [from, to] = cal.meta.coverage;
+  assert.ok(from <= '2026-12-01', `coverage начинается позже 2026-12-01: ${from}`);
+  assert.ok(to >= '2027-12-31', `coverage заканчивается раньше 2027-12-31: ${to}`);
+
+  const keys = Object.keys(cal.days);
+  assert.ok(keys.length > 0, 'days утверждённого календаря пуст');
+
+  for (const key of keys) {
+    assert.ok(key >= from && key <= to, `день ${key} вне coverage [${from}, ${to}]`);
+    const day = cal.days[key];
+    assert.equal(day.date, key, `days[${key}].date не совпадает с ключом`);
+    assert.equal(day.weekday, weekdayForDate(day.date), `weekday для ${key} не совпадает с вычисленным`);
+    assert.ok(RANKS.includes(day.rank), `rank «${day.rank}» для ${key} вне enum`);
+    assert.ok(
+      day.afterfeastOf === null || typeof day.afterfeastOf === 'string',
+      `afterfeastOf для ${key} должен быть строкой или null`,
+    );
+    assert.ok(
+      day.fasting === null || typeof day.fasting === 'string',
+      `fasting для ${key} должен быть строкой или null`,
+    );
+    assert.ok(Array.isArray(day.saints), `saints для ${key} должен быть массивом`);
+    assert.ok(Array.isArray(day.readings), `readings для ${key} должен быть массивом`);
+  }
+
+  // Пресетные дни (Сб/Вс) обязаны присутствовать на всём coverage: иначе
+  // утверждённый календарь даст missing-day на штатном храмовом слоте.
+  for (const date of datesInRange(from, to)) {
+    if (!PRESET_WEEKDAYS.has(weekdayForDate(date))) continue;
+    assert.ok(cal.days[date], `нет пресетного дня ${date} (${weekdayForDate(date)})`);
+  }
+
+  for (const { date, label, feastRe } of APPROVED_KEY_DATES) {
+    const day = cal.days[date];
+    assert.ok(day, `нет ключевой даты ${date} (${label})`);
+    assert.ok(day.feast.trim().length > 0, `пустой feast для ${date} (${label})`);
+    assert.match(day.feast, feastRe, `feast ${date} не упоминает ${label}: «${day.feast}»`);
+  }
+}
+
+/**
+ * Синтетический approved-календарь: только для проверки guard, НЕ production
+ * данные и не богослужебный источник. Все дни 2026-12-01…2027-12-31, чтобы
+ * прошли проверки плотности; праздники — заглушки, кроме ключевых дат.
+ */
+function syntheticApprovedFile(): TestCalendarFile {
+  const keyFeasts: Readonly<Record<string, string>> = {
+    '2027-01-07': 'Рождество Христово (синтетика)',
+    '2027-01-19': 'Крещение Господне (синтетика)',
+    '2027-05-02': 'Пасха (синтетика)',
+  };
+  const days: TestCalendarFile['days'] = {};
+  for (const date of datesInRange('2026-12-01', '2027-12-31')) {
+    days[date] = {
+      date,
+      weekday: weekdayForDate(date),
+      feast: keyFeasts[date] ?? 'Тестовый праздник (синтетика)',
+      rank: 'ordinary',
+      afterfeastOf: null,
+      fasting: null,
+      saints: [],
+      readings: [],
+    };
+  }
+  return {
+    meta: {
+      source: 'СИНТЕТИЧЕСКИЙ тестовый календарь — НЕ production данные',
+      generatedAt: '2026-12-07',
+      reviewedBy: 'synthetic-test-owner',
+      coverage: ['2026-12-01', '2027-12-31'],
+    },
+    days,
+  };
+}
+
+test('churchCalendar: production-файл — pending placeholder ИЛИ approved full coverage', () => {
+  const cal = loadChurchCalendar();
+  const reviewed = cal.meta.reviewedBy.trim().toLowerCase();
+
+  if (!reviewed || reviewed === 'pending' || reviewed === 'fixture') {
+    // Текущее ожидаемое состояние. reviewedBy='fixture' в production-файле —
+    // тоже дефект: утверждение владельцем не выполнено.
+    assert.equal(reviewed, 'pending', 'production-файл должен быть pending или утверждён');
+    assert.equal(cal.meta.source, 'pending owner approval');
+    assert.deepEqual(cal.meta.coverage, ['2026-12-01', '2027-12-31']);
+    assert.deepEqual(cal.days, {});
+
+    // Обязательный lookup: валидная по форме заглушка не должна отдавать данные.
+    const lookup = createChurchCalendarLookup(cal);
+    assert.throws(
+      () => lookup.lookup('2026-12-12'),
+      (e: unknown) => {
+        assert.ok(e instanceof ChurchCalendarError);
+        assert.equal(e.reason, 'pending');
+        return true;
+      },
+    );
+    return;
+  }
+
+  // Смена одного reviewedBy без полного покрытия/ключевых дат валит тест.
+  assertApprovedCalendar(cal);
+});
+
+test('churchCalendar: approved-ветка guard проходит на синтетическом календаре', () => {
+  withTempDir((dir) => {
+    const cal = loadChurchCalendar(writeCalendar(dir, syntheticApprovedFile()));
+    assertApprovedCalendar(cal); // положительный прогон: approved-ветка не мёртвая
+
+    // Мутация 1: пропала пресетная суббота → guard обязан упасть.
+    const missingWeekend = syntheticApprovedFile();
+    delete missingWeekend.days['2026-12-05'];
+    assert.throws(
+      () => assertApprovedCalendar(loadChurchCalendar(writeCalendar(dir, missingWeekend))),
+      /пресетного дня 2026-12-05/,
+    );
+
+    // Мутация 2: пропала ключевая дата (Рождество) → guard обязан упасть.
+    const missingFeast = syntheticApprovedFile();
+    delete missingFeast.days['2027-01-07'];
+    assert.throws(
+      () => assertApprovedCalendar(loadChurchCalendar(writeCalendar(dir, missingFeast))),
+      /ключевой даты 2027-01-07/,
+    );
+
+    // Мутация 3: сломан weekday → падает уже загрузчик (reason=weekday).
+    const badWeekday = syntheticApprovedFile();
+    badWeekday.days['2026-12-13'].weekday = 'понедельник';
+    assert.throws(
+      () => loadChurchCalendar(writeCalendar(dir, badWeekday)),
+      (e: unknown) => {
+        assert.ok(e instanceof ChurchCalendarError);
+        assert.equal(e.reason, 'weekday');
+        return true;
+      },
+    );
+
+    // Мутация 4: helper сам сверяет weekday, даже если объект собран в обход loader.
+    const tampered: ChurchCalendar = {
+      meta: cal.meta,
+      days: {
+        ...cal.days,
+        '2026-12-13': { ...cal.days['2026-12-13'], weekday: 'понедельник' },
+      },
+    };
+    assert.throws(() => assertApprovedCalendar(tampered), /weekday для 2026-12-13/);
+  });
 });
 
 test('churchCalendar: fixture-файл помечен fixture и не отдаёт данные (production-guard)', () => {
@@ -110,6 +295,24 @@ test('churchCalendar: fixture-файл помечен fixture и не отдаё
   assert.ok(Object.keys(cal.days).length >= 3, 'несколько дат');
   const lookup = createChurchCalendarLookup(cal);
   assert.throws(() => lookup.lookup('2026-12-06'), ChurchCalendarError);
+});
+
+test('churchCalendar: fixture-контракт — дни внутри coverage, date===key, weekday, rank, массивы', () => {
+  const cal = loadChurchCalendar(FIXTURE_PATH);
+  const [from, to] = cal.meta.coverage;
+  const keys = Object.keys(cal.days);
+  assert.ok(keys.length >= 3, 'фикстура содержит несколько дат');
+  for (const key of keys) {
+    assert.ok(key >= from && key <= to, `fixture-день ${key} вне coverage [${from}, ${to}]`);
+    const day = cal.days[key];
+    assert.equal(day.date, key, `fixture days[${key}].date не совпадает с ключом`);
+    assert.equal(day.weekday, weekdayForDate(day.date), `fixture weekday для ${key} не совпадает`);
+    assert.ok(RANKS.includes(day.rank), `fixture rank «${day.rank}» для ${key} вне enum`);
+    assert.ok(day.afterfeastOf === null || typeof day.afterfeastOf === 'string');
+    assert.ok(day.fasting === null || typeof day.fasting === 'string');
+    assert.ok(Array.isArray(day.saints), `fixture saints для ${key} должен быть массивом`);
+    assert.ok(Array.isArray(day.readings), `fixture readings для ${key} должен быть массивом`);
+  }
 });
 
 test('churchCalendar: утверждённый календарь из fixture-данных (DI) — lookup и попразднство', () => {
