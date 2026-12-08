@@ -200,6 +200,96 @@ class BlogModelsTest {
     }
 
     @Test
+    fun `schedule v2 декодирует title instructions model presetKey и features`() {
+        val payload = """
+            {
+              "ok": true,
+              "schedules": [
+                {
+                  "id": 12, "title": "Утреннее слово", "instructions": "Пиши дословно",
+                  "model": "cloud:deepseek", "presetKey": "temple-saturday",
+                  "dayOfWeek": 6, "timeLocal": "10:00", "timezone": "Europe/Moscow",
+                  "topic": "", "variants": 1, "autoPublish": null, "angle": null,
+                  "enabled": true,
+                  "createdAt": "2026-12-01 00:00:00", "updatedAt": "2026-12-02 00:00:00"
+                }
+              ],
+              "runs": [],
+              "features": {"tasksV2": true}
+            }
+        """.trimIndent()
+
+        val dto = json.decodeFromString<BlogScheduleResponse>(payload)
+
+        val task = dto.schedules.single()
+        assertEquals("Утреннее слово", task.title)
+        assertEquals("Пиши дословно", task.instructions)
+        assertEquals("cloud:deepseek", task.model)
+        assertEquals("temple-saturday", task.presetKey)
+        assertNull(task.autoPublish)
+        assertTrue(dto.features.tasksV2)
+    }
+
+    @Test
+    fun `schedule legacy без v2-полей даёт дефолты и tasksV2=false`() {
+        val payload = """
+            {
+              "ok": true,
+              "schedules": [
+                {
+                  "id": 3, "dayOfWeek": 0, "timeLocal": "09:00", "timezone": "Europe/Moscow",
+                  "topic": "старый слот", "variants": 1, "autoPublish": true,
+                  "enabled": true,
+                  "createdAt": "2026-01-01 00:00:00", "updatedAt": "2026-01-01 00:00:00"
+                }
+              ],
+              "runs": []
+            }
+        """.trimIndent()
+
+        val dto = json.decodeFromString<BlogScheduleResponse>(payload)
+
+        val task = dto.schedules.single()
+        assertEquals("", task.title)
+        assertEquals("", task.instructions)
+        assertNull(task.model)
+        assertNull(task.presetKey)
+        assertFalse(dto.features.tasksV2)
+    }
+
+    @Test
+    fun `models декодирует allowlist и defaultLabel, ok игнорируется`() {
+        val dto = json.decodeFromString<ModelsResponse>(
+            """{"ok":true,"models":["cloud:deepseek","local:qwen"],"defaultLabel":"deepseek"}""",
+        )
+
+        assertEquals(listOf("cloud:deepseek", "local:qwen"), dto.models)
+        assertEquals("deepseek", dto.defaultLabel)
+    }
+
+    @Test
+    fun `schedule task response декодирует обновлённую задачу по id`() {
+        val payload = """
+            {
+              "ok": true,
+              "schedule": {
+                "id": 12, "title": "Новое имя", "instructions": "",
+                "dayOfWeek": 6, "timeLocal": "11:00", "timezone": "Europe/Moscow",
+                "variants": 1, "enabled": true,
+                "createdAt": "2026-12-01 00:00:00", "updatedAt": "2026-12-02 00:00:00"
+              }
+            }
+        """.trimIndent()
+
+        val dto = json.decodeFromString<BlogScheduleTaskResponse>(payload)
+
+        assertTrue(dto.ok)
+        assertEquals(12L, dto.schedule.id)
+        assertEquals("Новое имя", dto.schedule.title)
+        assertNull(dto.schedule.model)
+    }
+
+    @Test
     fun `one-off декодирует посты, missed и unknown-поля`() {
         val payload = """
             {

@@ -518,9 +518,23 @@ data class BlogScheduleDto(
     val autoPublish: Boolean? = null,
     /** human | short | reflection; null = автоматический порядок. */
     val angle: String? = null,
+    /** v2: название задачи; '' у legacy-строк. */
+    val title: String = "",
+    /** v2: дословные инструкции; '' у legacy-строк. */
+    val instructions: String = "",
+    /** v2: cloud:<id>/local:<id>; null = дефолт провайдера. */
+    val model: String? = null,
+    /** v2: temple-saturday|temple-sunday; server-managed, read-only. */
+    val presetKey: String? = null,
     val enabled: Boolean = true,
     val createdAt: String,
     val updatedAt: String,
+)
+
+/** GET-фича-флаги расписания; старый сервер без поля → задачи v2 выключены. */
+@Serializable
+data class BlogScheduleFeaturesDto(
+    val tasksV2: Boolean = false,
 )
 
 @Serializable
@@ -535,13 +549,28 @@ data class BlogScheduleRunDto(
     val finishedAt: String? = null,
 )
 
-/** GET /api/blogs/{slug}/schedule → {ok,blog,schedules,runs}. */
+/** GET /api/blogs/{slug}/schedule → {ok,blog,schedules,runs,features}. */
 @Serializable
 data class BlogScheduleResponse(
     val ok: Boolean,
     val blog: PostBlogRefDto? = null,
     val schedules: List<BlogScheduleDto> = emptyList(),
     val runs: List<BlogScheduleRunDto> = emptyList(),
+    val features: BlogScheduleFeaturesDto = BlogScheduleFeaturesDto(),
+)
+
+/** PATCH /api/blogs/{slug}/schedule/{id} → {ok,schedule}. */
+@Serializable
+data class BlogScheduleTaskResponse(
+    val ok: Boolean = true,
+    val schedule: BlogScheduleDto,
+)
+
+/** GET /api/models → allowlist имён (cloud:<id>/local:<id>) + метка дефолта. */
+@Serializable
+data class ModelsResponse(
+    val models: List<String> = emptyList(),
+    val defaultLabel: String? = null,
 )
 
 /** PUT /api/blogs/{slug}/schedule — ПОЛНАЯ замена, max 14 entries. */

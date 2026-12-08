@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import ru.memo7.artel.core.UiState
+import ru.memo7.artel.core.network.ApiError
 import ru.memo7.artel.core.network.ApiResult
 import ru.memo7.artel.data.ArtelRepository
 import ru.memo7.artel.data.api.AddStyleSampleRequest
@@ -38,6 +39,7 @@ import ru.memo7.artel.data.api.DigestGenerateRequest
 import ru.memo7.artel.data.api.DigestResponse
 import ru.memo7.artel.data.api.GeneratePostsRequest
 import ru.memo7.artel.data.api.GeneratePostsResponse
+import ru.memo7.artel.data.api.ModelsResponse
 import ru.memo7.artel.data.api.NewsPostCreateRequest
 import ru.memo7.artel.data.api.NewsPostDto
 import ru.memo7.artel.data.api.PostListItemDto
@@ -196,6 +198,14 @@ class BlogViewModel(
     private val _putSchedule = MutableStateFlow<OpState>(OpState.Idle)
     val putSchedule: StateFlow<OpState> = _putSchedule.asStateFlow()
 
+    /** Allowlist моделей v2-диалога; ошибка не блокирует расписание (доступен дефолт). */
+    private val _models = MutableStateFlow<UiState<ModelsResponse>>(UiState.Loading)
+    val models: StateFlow<UiState<ModelsResponse>> = _models.asStateFlow()
+
+    /** PATCH одной задачи (v2); успех заменяет элемент в _schedule по id. */
+    private val _saveScheduleTask = MutableStateFlow<OpState>(OpState.Idle)
+    val saveScheduleTask: StateFlow<OpState> = _saveScheduleTask.asStateFlow()
+
     private val _oneOffs = MutableStateFlow<UiState<BlogOneOffResponse>>(UiState.Loading)
     val oneOffs: StateFlow<UiState<BlogOneOffResponse>> = _oneOffs.asStateFlow()
 
@@ -306,6 +316,17 @@ class BlogViewModel(
                 is ApiResult.Success -> UiState.Success(result.data)
                 is ApiResult.Failure ->
                     UiState.Error(result.error.message ?: "Не удалось загрузить расписание")
+            }
+        }
+    }
+
+    fun loadModels() {
+        _models.value = UiState.Loading
+        viewModelScope.launch {
+            _models.value = when (val result = repository.models()) {
+                is ApiResult.Success -> UiState.Success(result.data)
+                is ApiResult.Failure ->
+                    UiState.Error(result.error.message ?: "Не удалось загрузить список моделей")
             }
         }
     }
@@ -727,6 +748,46 @@ class BlogViewModel(
                 }
                 is ApiResult.Failure ->
                     OpState.Failed(result.error.message ?: "Не удалось сохранить расписание")
+            }
+        }
+    }
+
+    /**
+     * PATCH одной задачи: только изменённые ключи из scheduleTaskPatchJson.
+     * Успех заменяет элемент по id новым BlogScheduleResponse (без Loading),
+     * чтобы UI пересобрал и карточки, и legacy PUT-entries.
+     */
+    fun patchScheduleTask(id: Long, body: JsonObject) {
+        val slug = blogSlug ?: run {
+            _saveScheduleTask.value = OpState.Failed("Блог не выбран")
+            return
+        }
+        if (_saveScheduleTask.value is OpState.Busy) return
+        _saveScheduleTask.value = OpState.Busy
+        viewModelScope.launch {
+            _saveScheduleTask.value = when (
+                val result = repository.patchBlogScheduleTask(slug, id, body)
+            ) {
+                is ApiResult.Success -> {
+                    val current = _schedule.value
+                    if (current is UiState.Success) {
+                        val updated = current.data.schedules.map {
+                            if (it.id == id) result.data.schedule else it
+                        }
+                        _schedule.value = UiState.Success(current.data.copy(schedules = updated))
+                    }
+                    OpState.Done("Задача сохранена")
+                }
+                is ApiResult.Failure -> {
+                    val error = result.error
+                    OpState.Failed(
+                        if (error is ApiError.Server && error.code == 404) {
+                            "Задача не найдена — обновите расписание"
+                        } else {
+                            error.message ?: "Не удалось сохранить задачу"
+                        },
+                    )
+                }
             }
         }
     }

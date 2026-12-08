@@ -240,6 +240,16 @@ interface ArtelApi {
         @Body body: PutBlogScheduleRequest,
     ): PutBlogScheduleResponse
 
+    @PATCH("api/blogs/{slug}/schedule/{id}")
+    suspend fun patchBlogScheduleTask(
+        @Path("slug") slug: String,
+        @Path("id") id: Long,
+        @Body body: RequestBody,
+    ): BlogScheduleTaskResponse
+
+    @GET("api/models")
+    suspend fun models(): ModelsResponse
+
     @GET("api/blogs/{slug}/one-off-posts")
     suspend fun blogOneOffs(@Path("slug") slug: String): BlogOneOffResponse
 

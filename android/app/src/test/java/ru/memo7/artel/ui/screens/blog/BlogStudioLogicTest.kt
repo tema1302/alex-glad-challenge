@@ -2,9 +2,13 @@ package ru.memo7.artel.ui.screens.blog
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.memo7.artel.data.api.BlogDto
+import ru.memo7.artel.data.api.BlogScheduleDto
+import ru.memo7.artel.data.api.autoPublishFromMode
+import ru.memo7.artel.data.api.autoPublishModeOf
 
 class BlogStudioLogicTest {
 
@@ -78,4 +82,68 @@ class BlogStudioLogicTest {
         assertEquals("Сб 10:00", scheduleSlotLabel(6, "10:00"))
         assertEquals("? 10:00", scheduleSlotLabel(99, "10:00"))
     }
+
+    @Test
+    fun `scheduleTaskTitle падает в topic, затем в Без названия`() {
+        assertEquals("Утреннее слово", scheduleTaskTitle(" Утреннее слово ", "тема"))
+        assertEquals("тема", scheduleTaskTitle("", " тема "))
+        assertEquals("Без названия", scheduleTaskTitle("   ", null))
+    }
+
+    @Test
+    fun `autoPublish mode round-trip inherit draft publish`() {
+        assertEquals("inherit", autoPublishModeOf(null))
+        assertEquals("draft", autoPublishModeOf(false))
+        assertEquals("publish", autoPublishModeOf(true))
+
+        assertNull(autoPublishFromMode("inherit"))
+        assertEquals(false, autoPublishFromMode("draft"))
+        assertEquals(true, autoPublishFromMode("publish"))
+        assertEquals("inherit", autoPublishModeOf(autoPublishFromMode("inherit")))
+        assertEquals("draft", autoPublishModeOf(autoPublishFromMode("draft")))
+        assertEquals("publish", autoPublishModeOf(autoPublishFromMode("publish")))
+    }
+
+    @Test
+    fun `presetBadgeLabel знает храмовые пресеты и игнорирует неизвестные`() {
+        assertEquals("храмовый пресет · суббота", presetBadgeLabel("temple-saturday"))
+        assertEquals("храмовый пресет · воскресенье", presetBadgeLabel("temple-sunday"))
+        assertNull(presetBadgeLabel(null))
+        assertNull(presetBadgeLabel("temple-future"))
+    }
+
+    @Test
+    fun `scheduleTaskHasV2Content защищает только задачи с v2-полями`() {
+        assertFalse(scheduleTaskHasV2Content(scheduleTask()))
+        assertTrue(scheduleTaskHasV2Content(scheduleTask(title = "Название")))
+        assertTrue(scheduleTaskHasV2Content(scheduleTask(instructions = "Инструкции")))
+        assertTrue(scheduleTaskHasV2Content(scheduleTask(presetKey = "temple-saturday")))
+        assertTrue(scheduleTaskHasV2Content(scheduleTask(model = "cloud:x")))
+    }
+
+    @Test
+    fun `autoPublishLabel человекочитаем, неизвестный режим — как у блога`() {
+        assertEquals("как у блога", autoPublishLabel("inherit"))
+        assertEquals("только черновик", autoPublishLabel("draft"))
+        assertEquals("публиковать", autoPublishLabel("publish"))
+        assertEquals("как у блога", autoPublishLabel("unknown"))
+    }
+
+    private fun scheduleTask(
+        title: String = "",
+        instructions: String = "",
+        model: String? = null,
+        presetKey: String? = null,
+    ) = BlogScheduleDto(
+        id = 1,
+        dayOfWeek = 6,
+        timeLocal = "10:00",
+        timezone = "Europe/Moscow",
+        title = title,
+        instructions = instructions,
+        model = model,
+        presetKey = presetKey,
+        createdAt = "2026-12-01 00:00:00",
+        updatedAt = "2026-12-01 00:00:00",
+    )
 }

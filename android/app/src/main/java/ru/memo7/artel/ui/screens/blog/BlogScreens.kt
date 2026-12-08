@@ -73,6 +73,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.serialization.json.JsonObject
 import ru.memo7.artel.core.UiState
 import ru.memo7.artel.data.api.BlogCreateRequest
 import ru.memo7.artel.data.api.BlogDto
@@ -80,16 +81,19 @@ import ru.memo7.artel.data.api.BlogOneOffCreateRequest
 import ru.memo7.artel.data.api.BlogOneOffDto
 import ru.memo7.artel.data.api.BlogOneOffResponse
 import ru.memo7.artel.data.api.BlogPipelineDto
+import ru.memo7.artel.data.api.BlogScheduleDto
 import ru.memo7.artel.data.api.BlogScheduleEntryDto
 import ru.memo7.artel.data.api.BlogScheduleResponse
 import ru.memo7.artel.data.api.DigestResponse
 import ru.memo7.artel.data.api.GeneratePostsResponse
+import ru.memo7.artel.data.api.ModelsResponse
 import ru.memo7.artel.data.api.NewsPostDto
 import ru.memo7.artel.data.api.PostListItemDto
 import ru.memo7.artel.data.api.PostTgDto
 import ru.memo7.artel.data.api.PublishedOutcomeDto
 import ru.memo7.artel.data.api.ScoutAgentDto
 import ru.memo7.artel.data.api.StyleSampleDto
+import ru.memo7.artel.data.api.autoPublishModeOf
 import ru.memo7.artel.data.api.blogGeneralPatchJson
 import ru.memo7.artel.di.AppContainer
 import ru.memo7.artel.ui.components.BentoCard
@@ -1900,11 +1904,14 @@ private fun BlogScheduleScreen(container: AppContainer, blog: BlogDto, onBack: (
     val vm = blogViewModel(container, "schedule", blog.slug)
     val schedule by vm.schedule.collectAsStateWithLifecycle()
     val putState by vm.putSchedule.collectAsStateWithLifecycle()
+    val models by vm.models.collectAsStateWithLifecycle()
+    val saveTaskState by vm.saveScheduleTask.collectAsStateWithLifecycle()
     val oneOffs by vm.oneOffs.collectAsStateWithLifecycle()
     val oneOffOp by vm.oneOffOp.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         vm.loadSchedule()
+        vm.loadModels()
         vm.loadOneOffs()
     }
 
@@ -1914,6 +1921,7 @@ private fun BlogScheduleScreen(container: AppContainer, blog: BlogDto, onBack: (
             state = schedule,
             onRetry = {
                 vm.loadSchedule()
+                vm.loadModels()
                 vm.loadOneOffs()
             },
             modifier = Modifier
@@ -1923,9 +1931,12 @@ private fun BlogScheduleScreen(container: AppContainer, blog: BlogDto, onBack: (
             ScheduleContent(
                 data = data,
                 putState = putState,
+                models = models,
+                saveTaskState = saveTaskState,
                 oneOffs = oneOffs,
                 oneOffOp = oneOffOp,
                 onSave = vm::putSchedule,
+                onPatchTask = vm::patchScheduleTask,
                 onCreateOneOff = vm::createOneOff,
                 onDeleteOneOff = vm::deleteOneOff,
                 onReloadOneOffs = vm::loadOneOffs,
@@ -1934,40 +1945,53 @@ private fun BlogScheduleScreen(container: AppContainer, blog: BlogDto, onBack: (
     }
 }
 
+/** Legacy PUT-строка + признаки, при которых перенос через PUT стёр бы v2-поля. */
+private data class ScheduleEntryEdit(
+    val v2Locked: Boolean,
+    val presetLocked: Boolean,
+    val entry: BlogScheduleEntryDto,
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ScheduleContent(
     data: BlogScheduleResponse,
     putState: OpState,
+    models: UiState<ModelsResponse>,
+    saveTaskState: OpState,
     oneOffs: UiState<BlogOneOffResponse>,
     oneOffOp: OpState,
     onSave: (List<BlogScheduleEntryDto>) -> Unit,
+    onPatchTask: (Long, JsonObject) -> Unit,
     onCreateOneOff: (BlogOneOffCreateRequest) -> Unit,
     onDeleteOneOff: (Long) -> Unit,
     onReloadOneOffs: () -> Unit,
 ) {
+    val tasksV2 = data.features.tasksV2
     var entries by remember(data) {
         mutableStateOf(
             data.schedules.map {
-                BlogScheduleEntryDto(
-                    dayOfWeek = it.dayOfWeek,
-                    timeLocal = it.timeLocal,
-                    timezone = it.timezone,
-                    topic = it.topic,
-                    variants = it.variants,
-                    autoPublishMode = when (it.autoPublish) {
-                        null -> "inherit"
-                        false -> "draft"
-                        true -> "publish"
-                    },
-                    // "" = явный auto: explicitNulls=false не отправит null,
-                    // иначе сервер сохранил бы прежний угол.
-                    angle = it.angle ?: "",
-                    enabled = it.enabled,
+                ScheduleEntryEdit(
+                    // v2-содержимое при смене day/time через PUT теряется безвозвратно.
+                    v2Locked = tasksV2 && scheduleTaskHasV2Content(it),
+                    presetLocked = tasksV2 && it.presetKey != null,
+                    entry = BlogScheduleEntryDto(
+                        dayOfWeek = it.dayOfWeek,
+                        timeLocal = it.timeLocal,
+                        timezone = it.timezone,
+                        topic = it.topic,
+                        variants = it.variants,
+                        autoPublishMode = autoPublishModeOf(it.autoPublish),
+                        // "" = явный auto: explicitNulls=false не отправит null,
+                        // иначе сервер сохранил бы прежний угол.
+                        angle = it.angle ?: "",
+                        enabled = it.enabled,
+                    ),
                 )
             },
         )
     }
+    var taskDialog by remember { mutableStateOf<BlogScheduleDto?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
 
     var oneOffDate by remember { mutableStateOf(LocalDate.now().toString()) }
@@ -1990,23 +2014,55 @@ private fun ScheduleContent(
     }
 
     fun updateEntry(index: Int, transform: (BlogScheduleEntryDto) -> BlogScheduleEntryDto) {
-        entries = entries.mapIndexed { i, entry -> if (i == index) transform(entry) else entry }
+        entries = entries.mapIndexed { i, item ->
+            if (i == index) item.copy(entry = transform(item.entry)) else item
+        }
     }
 
-    val publishOptions: List<Pair<String, String>> = listOf(
-        "как у блога" to "inherit",
-        "только черновик" to "draft",
-        "публиковать" to "publish",
-    )
+    taskDialog?.let { selected ->
+        ScheduleTaskDialog(
+            // Свежая версия из data, если PATCH уже обновил состояние.
+            task = data.schedules.firstOrNull { it.id == selected.id } ?: selected,
+            models = models,
+            saveState = saveTaskState,
+            onDismiss = { taskDialog = null },
+            onSave = { body -> onPatchTask(selected.id, body) },
+        )
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        item(key = "editor-title") { FieldLabel("Слоты публикации (не более $MAX_SCHEDULE_ENTRIES)") }
+        if (tasksV2) {
+            item(key = "tasks-v2-title") { FieldLabel("Задачи по расписанию") }
+            if (data.schedules.isEmpty()) {
+                item(key = "tasks-v2-empty") {
+                    Text(
+                        "Задач пока нет. Добавьте слот ниже и заполните карточку задачи.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                items(data.schedules, key = { "task-${it.id}" }) { task ->
+                    ScheduleTaskCard(task = task, onEdit = { taskDialog = task })
+                }
+            }
+        }
+        item(key = "editor-title") {
+            FieldLabel(
+                if (tasksV2) {
+                    "Слоты: тема, угол и варианты (legacy-редактор)"
+                } else {
+                    "Слоты публикации (не более $MAX_SCHEDULE_ENTRIES)"
+                },
+            )
+        }
         items(entries.size, key = { "entry-$it" }) { index ->
-            val entry = entries[index]
+            val item = entries[index]
+            val entry = item.entry
             BentoCard(modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -2018,12 +2074,20 @@ private fun ScheduleContent(
                             Icon(Icons.Rounded.Delete, contentDescription = "Убрать слот")
                         }
                     }
+                    if (item.v2Locked) {
+                        Text(
+                            "Тексты, модель, публикация и включение меняются в карточке задачи",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         DAY_NAMES.forEachIndexed { day, name ->
                             FilterChip(
                                 selected = entry.dayOfWeek == day,
                                 onClick = { updateEntry(index) { it.copy(dayOfWeek = day) } },
                                 label = { Text(name) },
+                                enabled = !item.v2Locked,
                             )
                         }
                     }
@@ -2036,6 +2100,12 @@ private fun ScheduleContent(
                             modifier = Modifier.weight(1f),
                             label = { Text("Время (HH:MM)") },
                             singleLine = true,
+                            enabled = !item.v2Locked,
+                            supportingText = if (item.v2Locked) {
+                                { Text("Меняйте в карточке задачи") }
+                            } else {
+                                null
+                            },
                         )
                         OutlinedTextField(
                             value = entry.timezone.orEmpty(),
@@ -2050,7 +2120,7 @@ private fun ScheduleContent(
                     OutlinedTextField(
                         value = entry.topic.orEmpty(),
                         onValueChange = { value ->
-                            updateEntry(index) { it.copy(topic = value.take(500).ifBlank { null }) }
+                            updateEntry(index) { it.copy(topic = value.take(MAX_TOPIC_LENGTH).ifBlank { null }) }
                         },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("Тема (необязательно)") },
@@ -2068,9 +2138,17 @@ private fun ScheduleContent(
                                     selected = (entry.variants ?: 1) == value,
                                     onClick = { updateEntry(index) { it.copy(variants = value) } },
                                     shape = SegmentedButtonDefaults.itemShape(index = optionIndex, count = 3),
+                                    enabled = !item.presetLocked,
                                 ) { Text("$value") }
                             }
                         }
+                    }
+                    if (item.presetLocked) {
+                        Text(
+                            "Храмовый пресет: всегда 1 вариант (verbatim)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                     FieldLabel("Угол публикации (первый вариант)")
                     FlowRow(
@@ -2087,11 +2165,12 @@ private fun ScheduleContent(
                     }
                     FieldLabel("Публикация")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        publishOptions.forEach { (label, value) ->
+                        BLOG_AUTO_PUBLISH_OPTIONS.forEach { (value, label) ->
                             FilterChip(
                                 selected = entry.autoPublishMode == value,
                                 onClick = { updateEntry(index) { it.copy(autoPublishMode = value) } },
                                 label = { Text(label) },
+                                enabled = !item.v2Locked,
                             )
                         }
                     }
@@ -2104,6 +2183,14 @@ private fun ScheduleContent(
                         Switch(
                             checked = entry.enabled ?: true,
                             onCheckedChange = { enabled -> updateEntry(index) { it.copy(enabled = enabled) } },
+                            enabled = !item.v2Locked,
+                        )
+                    }
+                    if (item.v2Locked) {
+                        Text(
+                            "День и время меняются в карточке задачи",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -2114,15 +2201,19 @@ private fun ScheduleContent(
                 if (entries.size < MAX_SCHEDULE_ENTRIES) {
                     TextButton(
                         onClick = {
-                            entries = entries + BlogScheduleEntryDto(
-                                dayOfWeek = 1,
-                                timeLocal = "09:00",
-                                timezone = null,
-                                topic = null,
-                                variants = 1,
-                                autoPublishMode = "inherit",
-                                angle = "",
-                                enabled = true,
+                            entries = entries + ScheduleEntryEdit(
+                                v2Locked = false,
+                                presetLocked = false,
+                                entry = BlogScheduleEntryDto(
+                                    dayOfWeek = 1,
+                                    timeLocal = "09:00",
+                                    timezone = null,
+                                    topic = null,
+                                    variants = 1,
+                                    autoPublishMode = "inherit",
+                                    angle = "",
+                                    enabled = true,
+                                ),
                             )
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -2138,13 +2229,13 @@ private fun ScheduleContent(
                     // Пустое расписание — валидное «выключить всё»; сервер удалит слоты.
                     enabled = true,
                     onClick = {
-                        val badTime = entries.firstOrNull { !TIME_LOCAL_REGEX.matches(it.timeLocal) }
+                        val badTime = entries.firstOrNull { !TIME_LOCAL_REGEX.matches(it.entry.timeLocal) }
                         if (badTime != null) {
                             error = "Время слота должно быть в формате ЧЧ:ММ (например, 09:30)"
                             return@ActionButton
                         }
                         error = null
-                        onSave(entries)
+                        onSave(entries.map { it.entry })
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )

@@ -42,6 +42,7 @@ import ru.memo7.artel.data.api.BlogPostResponse
 import ru.memo7.artel.data.api.BlogPostsResponse
 import ru.memo7.artel.data.api.BlogPulseResponse
 import ru.memo7.artel.data.api.BlogScheduleResponse
+import ru.memo7.artel.data.api.BlogScheduleTaskResponse
 import ru.memo7.artel.data.api.BlogScoutRequest
 import ru.memo7.artel.data.api.BlogsResponse
 import ru.memo7.artel.data.api.BlogSseParser
@@ -58,6 +59,7 @@ import ru.memo7.artel.data.api.GeneratePostsResponse
 import ru.memo7.artel.data.api.McpCallRequest
 import ru.memo7.artel.data.api.McpCallResponse
 import ru.memo7.artel.data.api.McpToolsResponse
+import ru.memo7.artel.data.api.ModelsResponse
 import ru.memo7.artel.data.api.PatchBlogResponse
 import ru.memo7.artel.data.api.PutBlogAgentPromptResponse
 import ru.memo7.artel.data.api.PatchPostRequest
@@ -773,6 +775,19 @@ class ArtelRepository(private val store: CredentialsStore) {
 
     suspend fun putBlogSchedule(slug: String, request: PutBlogScheduleRequest): ApiResult<PutBlogScheduleResponse> =
         call { api -> api.putBlogSchedule(slug, request) }
+
+    /** PATCH задачи v2: частичное тело, null-ключи — явная очистка (patchJson). */
+    suspend fun patchBlogScheduleTask(
+        slug: String,
+        id: Long,
+        body: JsonObject,
+    ): ApiResult<BlogScheduleTaskResponse> = call { api ->
+        val request = patchJson.encodeToString(JsonObject.serializer(), body)
+            .toRequestBody("application/json".toMediaType())
+        api.patchBlogScheduleTask(slug, id, request)
+    }
+
+    suspend fun models(): ApiResult<ModelsResponse> = call { api -> api.models() }
 
     suspend fun blogOneOffs(slug: String): ApiResult<BlogOneOffResponse> = call { api ->
         api.blogOneOffs(slug)

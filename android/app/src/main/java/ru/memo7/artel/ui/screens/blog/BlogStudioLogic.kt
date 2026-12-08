@@ -3,6 +3,7 @@
 package ru.memo7.artel.ui.screens.blog
 
 import ru.memo7.artel.data.api.BlogDto
+import ru.memo7.artel.data.api.BlogScheduleDto
 
 /** Число редактируемых блог-агентов (синхронно с core blogAgentPrompts.ts). */
 internal const val BLOG_AGENT_COUNT = 7
@@ -80,3 +81,32 @@ internal fun scheduleSlotLabel(dayOfWeek: Int, timeLocal: String): String {
     val day = DAY_LABELS.getOrNull(dayOfWeek) ?: "?"
     return "$day $timeLocal"
 }
+
+/* ---------- Задачи v2: подписи и защита legacy-редактора ---------- */
+
+/** title → topic → «Без названия» (legacy-слоты не имеют title). */
+internal fun scheduleTaskTitle(title: String, topic: String?): String = when {
+    title.isNotBlank() -> title.trim()
+    !topic.isNullOrBlank() -> topic.trim()
+    else -> "Без названия"
+}
+
+/** У задачи есть v2-содержимое: PUT при смене слота стёр бы его. */
+internal fun scheduleTaskHasV2Content(task: BlogScheduleDto): Boolean =
+    task.presetKey != null || task.title.isNotEmpty() || task.instructions.isNotEmpty() || task.model != null
+
+/** Известные пресеты; неизвестный ключ не показываем (сервер добавит — обновим UI). */
+internal fun presetBadgeLabel(presetKey: String?): String? = when (presetKey) {
+    "temple-saturday" -> "храмовый пресет · суббота"
+    "temple-sunday" -> "храмовый пресет · воскресенье"
+    else -> null
+}
+
+internal val BLOG_AUTO_PUBLISH_OPTIONS = listOf(
+    "inherit" to "как у блога",
+    "draft" to "только черновик",
+    "publish" to "публиковать",
+)
+
+internal fun autoPublishLabel(mode: String): String =
+    BLOG_AUTO_PUBLISH_OPTIONS.firstOrNull { it.first == mode }?.second ?: "как у блога"
