@@ -8,6 +8,8 @@
 import { normalizeName } from './botNames.js';
 import type { AuthorEntry } from './botNames.js';
 import type { InlineKeyboard, OutboundMessage } from './botQueue.js';
+import { shuffleInPlace } from './shuffle.js';
+import { truncateGraphemes } from './tgText.js';
 
 const IMPROV_COLLECT_MS = 180_000;
 const IMPROV_MIN_WINDOW_MS = 45_000;
@@ -15,7 +17,8 @@ const IMPROV_VOTE_MS = 90_000;
 const IMPROV_MAX_ENTRIES = 3;
 const IMPROV_MIN_ENTRIES = 2;
 const IMPROV_ENTRY_MAX_LEN = 300;
-const REAL_TEXT_MAX = 400;
+// Длина не должна выдавать настоящую: кап тот же, что у пародий.
+const REAL_TEXT_MAX = IMPROV_ENTRY_MAX_LEN;
 /** Межраундовый кулдаун (выключен; включается опцией cooldownMs в конструкторе). */
 const IMPROV_COOLDOWN_MS = 0;
 
@@ -84,6 +87,7 @@ interface ImprovRound {
   author: AuthorEntry;
   theme: string;
   announceMsgId: number | null;
+  voteMsgId: number | null;
   real: ImprovRealQuote;
   entries: Map<string, ImprovEntry>; // userId → запись
   seenNorms: Map<string, string>; // нормализованный текст → userId (дедуп)
@@ -162,6 +166,7 @@ export class ImprovGame {
       author: p.author,
       theme: p.theme,
       announceMsgId: null,
+      voteMsgId: null,
       real: p.real,
       entries: new Map(),
       seenNorms: new Map(),
@@ -227,7 +232,12 @@ export class ImprovGame {
       await refuse('Такое уже сдают, перезапиши 🙂');
       return;
     }
-    if (round.entries.size >= IMPROV_MAX_ENTRIES && !round.entries.has(ev.userId)) return; // «первые 3»
+    if (round.entries.size >= IMPROV_MAX_ENTRIES && !round.entries.has(ev.userId)) {
+      // Мест нет — но сообщение всё равно скрываем: иначе оно остаётся с авторством.
+      await this.deleteQuiet(ev.chatId, ev.msgId);
+      await refuse(`Мест нет: первые ${IMPROV_MAX_ENTRIES} записи уже приняты.`);
+      return;
+    }
     const outcome = await this.deleteQuiet(ev.chatId, ev.msgId);
     // пока шло удаление, раунд могли закрыть (/off, дедлайн) или перезаписать — запись в него не принимаем
     if (this.rounds.get(ev.chatId) !== round || round.finished || round.phase !== 'collect') return;
@@ -237,7 +247,7 @@ export class ImprovGame {
     }
     if (outcome === 'error') {
       // транзиентный сбой сети: анонимность записи не подтверждена — раунд гасим без ложного текста про админку
-      this.dropRound(round, 'Не получилось обработать запись, попробуй ещё раз. Раунд отменён.');
+      this.dropRound(round, 'Запись не сохранилась — раунд отменён. Попробуй ещё раз позже.');
       return;
     }
     const prev = round.entries.get(ev.userId);
@@ -334,7 +344,7 @@ export class ImprovGame {
       const text =
         candidates.length === 0
           ? 'Не набралось пародий — раунд отменён.'
-          : 'Для розыгрыша нужно минимум две пародии — раунд отменён.';
+          : 'Для голосования нужно минимум две пародии — раунд отменён.';
       this.dropRound(round, text);
       return;
     }
@@ -358,7 +368,7 @@ export class ImprovGame {
         authorName: round.author.name,
       },
     ];
-    variants.sort(() => Math.random() - 0.5);
+    shuffleInPlace(variants);
     variants.forEach((v, i) => {
       v.idx = i + 1;
     });
@@ -376,7 +386,7 @@ export class ImprovGame {
   private async postVariants(round: ImprovRound): Promise<void> {
     if (!round.variants) return;
     const buttons = round.variants.map((v) => ({
-      text: String(v.idx),
+      text: `Вариант ${v.idx}`,
       callback_data: `vote:${round.token}:${v.idx}`,
     }));
     const msgId = await this.sendQuiet({
@@ -384,6 +394,7 @@ export class ImprovGame {
       text: variantsPostText(round.author.name, round.variants),
       markup: { inline_keyboard: [buttons] },
     });
+    if (msgId !== null) round.voteMsgId = msgId;
     if (msgId === null && this.rounds.get(round.chatId) === round && !round.finished) {
       // варианты никто не увидел — честно гасим раунд (дроп после ретраев редок)
       this.dropRound(round, 'Не получилось собрать голосование — раунд отменён.');
@@ -404,8 +415,11 @@ export class ImprovGame {
         const v = round.variants.find((x) => x.idx === idx);
         if (!v) continue;
         if (v.authorUserId === null) {
-          this.deps.addScore(chatId, voterId, round.voterNames.get(voterId) ?? 'участник', 1);
-          this.deps.awardGame?.(chatId, voterId, 'play', round.seq);
+          // Изображаемый автор узнаёт свою цитату даром — очко не начисляем.
+          if (voterId !== round.author.fromId) {
+            this.deps.addScore(chatId, voterId, round.voterNames.get(voterId) ?? 'участник', 1);
+            this.deps.awardGame?.(chatId, voterId, 'play', round.seq);
+          }
         } else {
           this.deps.addScore(chatId, v.authorUserId, v.authorName, 1);
           parodyVotes.set(idx, (parodyVotes.get(idx) ?? 0) + 1);
@@ -413,8 +427,10 @@ export class ImprovGame {
       }
       let best = 0;
       for (const n of parodyVotes.values()) if (n > best) best = n;
+      // Золотой шарж — только при явном лиде (≥2 голоса). Ничья 1–1 давала
+      // двум сговорившимся аккаунтам по +1 просто за взаимный голос.
       const bestParodies =
-        best > 0
+        best >= 2
           ? round.variants.filter((v) => (parodyVotes.get(v.idx) ?? 0) === best && v.authorUserId !== null)
           : [];
       for (const v of bestParodies) {
@@ -424,12 +440,12 @@ export class ImprovGame {
 
       const real = round.variants[round.realIdx];
       const lines = [
-        `🕵️ Раскрытие! Настоящая — вариант ${real.idx}: ${round.author.name} · [${fmtDate(round.real.dateIso)}] · 🔥 ${round.real.reactions}`,
+        `🕵️ Раскрытие! Настоящая — вариант ${real.idx}: ${round.author.name} · [${fmtDate(round.real.dateIso)}] · реакций: ${round.real.reactions}`,
         `«${cut(round.real.text, REAL_TEXT_MAX)}»`,
       ];
       for (const v of round.variants) {
         if (v.authorUserId === null) continue;
-        const self = v.authorUserId === round.author.fromId ? ' — изобразил сам себя' : '';
+        const self = v.authorUserId === round.author.fromId ? ' — автопародия' : '';
         // «Пародия» вместо 🎭: 🎭 — маркер выдумки духа, а не подписи человека.
         lines.push(`Пародия · вариант ${v.idx} — ${v.authorName}${self}`);
       }
@@ -439,8 +455,20 @@ export class ImprovGame {
         );
       }
       const top = this.deps.topScores(chatId);
-      if (top) lines.push(`🏆 Сессия: ${top}`);
+      if (top) lines.push(`🏆 Счёт: ${top}`);
       await this.sendQuiet({ chatId, text: lines.join('\n') });
+      // Снять клавиатуру голосования: кнопки после ревила — мёртвые.
+      if (round.voteMsgId !== null) {
+        void this.deps
+          .edit(round.chatId, round.voteMsgId, 'Голосование завершено — ответ выше.', {
+            inline_keyboard: [],
+          })
+          .catch((err: unknown) =>
+            this.deps.log(
+              `клавиатура не снята: ${err instanceof Error ? err.message : String(err)}`,
+            ),
+          );
+      }
       this.lastEndAt.set(chatId, this.deps.now());
     } catch (err) {
       this.deps.log(`ревил упал: ${err instanceof Error ? err.message : String(err)}`);
@@ -525,7 +553,7 @@ function fmtDate(dateIso: string): string {
 }
 
 function cut(s: string, max: number): string {
-  return s.length > max ? `${s.slice(0, max).trimEnd()}…` : s;
+  return truncateGraphemes(s, max);
 }
 
 function announceText(round: ImprovRound, now: number, minWindowMs: number): string {
@@ -533,16 +561,17 @@ function announceText(round: ImprovRound, now: number, minWindowMs: number): str
   const n = round.entries.size;
   const startingNow = n >= IMPROV_MAX_ENTRIES && now - round.collectStartsAt < minWindowMs;
   return [
-    `🎭 Изобрази ${round.author.name}${theme}`,
-    'Реплаем на это сообщение спародируй его манеру. Одна запись на человека, можно перезаписать; в дело пойдут первые 3.',
-    '⏱ 3 минуты — потом угадываем, где настоящая цитата.',
-    `✍️ Принято: ${n}/${IMPROV_MAX_ENTRIES}${startingNow ? ' — стартую…' : ''}`,
+    `🎭 Изобрази: ${round.author.name}${theme}`,
+    `Реплаем на это сообщение спародируй манеру ${round.author.name}. Одна запись на человека, можно перезаписать; в дело пойдут первые ${IMPROV_MAX_ENTRIES}.`,
+    `Для голосования нужно минимум ${IMPROV_MIN_ENTRIES} пародии.`,
+    `⏱ ${Math.round(IMPROV_COLLECT_MS / 1000)} секунд — потом угадываем, где настоящая цитата.`,
+    `✍️ Принято: ${n} из ${IMPROV_MAX_ENTRIES}${startingNow ? ' — стартую…' : ''}`,
   ].join('\n');
 }
 
 function variantsPostText(authorName: string, variants: ImprovVariant[]): string {
-  const header = `Изобрази ${authorName}: голосование!`;
-  const frame = `Один из ${variants.length} вариантов — настоящая цитата ${authorName}. Голосуй, где не врём 😏`;
+  const header = `Изобрази: ${authorName} — голосование!`;
+  const frame = `Один из ${variants.length} вариантов — настоящая цитата ${authorName}. На голосование ${Math.round(IMPROV_VOTE_MS / 1000)} секунд. Голосуй, где не врём 😏`;
   // Дат в бюллетене нет ни у кого: дата у одного варианта выдала бы настоящую.
   return [
     header,

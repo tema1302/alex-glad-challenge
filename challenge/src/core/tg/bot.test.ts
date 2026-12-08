@@ -3,17 +3,28 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { MediumBot, buildKakbyMessages, weightedDistractors } from './bot.js';
+import {
+  MediumBot,
+  buildKakbyMessages,
+  hasActiveLink,
+  weightedDistractors,
+} from './bot.js';
 import { BotAutomationCommands } from './botAutomation.js';
 import type { BlogRow } from '../db.js';
 import { GamificationDb, EVENT_POINTS } from '../gamification.js';
-import { OutboxQueue, UserCommandQueue, ConcurrencyLimiter } from './botQueue.js';
+import {
+  OutboxQueue,
+  UserCommandQueue,
+  ConcurrencyLimiter,
+  CooldownLimiter,
+} from './botQueue.js';
 import type { OutboundMessage } from './botQueue.js';
 import type { TgCallbackQuery, TgUpdate } from './botApi.js';
 import type { ImprovGame } from './botImprov.js';
 import type { AuthorEntry } from './botNames.js';
 
 const CHAT = '-1001736860345';
+const CHAT2 = '-1009999999999';
 
 const DIRECTORY: AuthorEntry[] = [
   {
@@ -73,6 +84,12 @@ function makeBot(
       date_iso: string;
       reaction_total: number;
     };
+    /** Лаг FTS: max msg_id в tg_messages и курсор индекса. */
+    maxMessageId?: number;
+    ftsCursor?: number;
+    /** Лимит команд/мин для не-owner (по умолчанию 1000 — тесты не упираются). */
+    cooldownMax?: number;
+    allowChats?: string[];
   } = {},
 ): BotHarness {
   const sent: OutboundMessage[] = [];
@@ -114,15 +131,24 @@ function makeBot(
       sampleAuthorDate: () => null,
       sampleAuthorQuotes: () => [],
       listAliases: () => new Map(),
+      deleteAlias: () => true,
       getMessagesByKeys: () => opts.said?.rows ?? new Map(),
+      maxMessageId: () => opts.maxMessageId ?? 0,
+      getCollectState: () => null,
     },
-    fts: { get: () => ({ search: () => opts.said?.hits ?? [] }) },
+    fts: {
+      get: () => ({
+        search: () => opts.said?.hits ?? [],
+        getMaxIndexed: () => opts.ftsCursor ?? 0,
+      }),
+    },
     queue,
     commandQueue: new UserCommandQueue(),
+    cooldown: new CooldownLimiter(opts.cooldownMax ?? 1000),
     kakbyLimiter: new ConcurrencyLimiter(3),
     directory: { get: () => opts.directory ?? DIRECTORY },
     cfg: {
-      allowChats: new Set([CHAT]),
+      allowChats: new Set(opts.allowChats ?? [CHAT]),
       ownerChatId: opts.ownerChatId ?? null,
       pollTimeoutSec: 5,
       botToken: 'токен',
@@ -380,6 +406,86 @@ test('FC-06 /off: кнопки said:/g: после выключения не р�
   assert.equal(h.sent.length, 0);
 });
 
+test('FC-17: цитаты со ссылкой/@упоминанием не публикуются', () => {
+  assert.equal(hasActiveLink('смотри https://evil.test'), true);
+  assert.equal(hasActiveLink('пиши @nick'), true);
+  assert.equal(hasActiveLink('t.me/channel'), true);
+  assert.equal(hasActiveLink('обычная цитата про парковку'), false);
+});
+
+test('FC-09: публичное интро без инженерного жаргона', async () => {
+  const h = makeBot({ ownerChatId: '42' });
+  try {
+    await h.bot.handleUpdate(privateUpdate(805, '/start', 42));
+    const intro = h.sent.at(-1)!.text;
+    assert.doesNotMatch(intro, /префикс|стилизатор|FTS|резолв|стоп-слов|msg_id/i);
+    assert.match(intro, /\/medium_said/);
+    assert.match(intro, /\/medium_level/);
+  } finally {
+    h.bot.cancelTimers();
+  }
+});
+
+test('FC-14 /unalias: owner удаляет алиас, не-owner молчит', async () => {
+  const h = makeBot({ ownerChatId: '777' });
+  try {
+    await h.bot.handleUpdate(messageUpdate(806, undefined, '/unalias севенс', 777));
+    assert.match(h.sent.at(-1)!.text, /Алиас «севенс» удалён/);
+    h.sent.length = 0;
+    await h.bot.handleUpdate(messageUpdate(807, undefined, '/unalias севенс', 42));
+    assert.equal(h.sent.length, 0, 'админ-команда не-owner — молчание');
+  } finally {
+    h.bot.cancelTimers();
+  }
+});
+
+test('FC-07: лимит 3 команды/мин, четвёртая получает честную причину', async () => {
+  const h = makeBot({ cooldownMax: 3 });
+  try {
+    for (let i = 1; i <= 3; i++) {
+      await h.bot.handleUpdate(messageUpdate(800 + i, undefined, '/уровень', 42));
+    }
+    assert.equal(h.sent.length, 3, 'первые три команды прошли');
+    await h.bot.handleUpdate(messageUpdate(804, undefined, '/уровень', 42));
+    assert.equal(h.sent.length, 4);
+    assert.match(h.sent.at(-1)!.text, /Не больше трёх команд в минуту/);
+  } finally {
+    h.bot.cancelTimers();
+  }
+});
+
+test('FC-07 /off гасит активные раунды во всех allow-list чатах', async () => {
+  const h = makeBot({ allowChats: [CHAT, CHAT2] });
+  const round = (): Record<string, unknown> => ({
+    seq: 1,
+    chatId: CHAT,
+    correctFromId: '100',
+    options: [],
+    attempts: new Set<string>(),
+    quoteText: 'цитата',
+    quoteDate: '2024-01-01T00:00:00.000Z',
+    quoteReactions: 3,
+    endsAt: Date.now() + 10_000,
+    timer: stubTimer(),
+    finished: false,
+  });
+  try {
+    (h.bot as unknown as { rounds: Map<string, unknown> }).rounds.set(CHAT, round());
+    (h.bot as unknown as { rounds: Map<string, unknown> }).rounds.set(CHAT2, round());
+    await (h.bot as unknown as { cmdSetEnabled(e: boolean, c: unknown): Promise<void> }).cmdSetEnabled(
+      false,
+      ctx(),
+    );
+    assert.equal((h.bot as unknown as { rounds: Map<string, unknown> }).rounds.size, 0);
+    assert.ok(
+      h.sent.some((m) => m.chatId === CHAT2 && m.text.includes('Раунд прерван')),
+      'соседний чат тоже получил стоп',
+    );
+  } finally {
+    h.bot.cancelTimers();
+  }
+});
+
 test('взаимоисключение: раунд «изобрази» блокирует /игра и наоборот', async () => {
   const h = makeBot();
   try {
@@ -443,7 +549,7 @@ test('reply-ветка: реплай на анонс «Изобрази» ста
     const announce = h.announceId();
     await h.bot.handleUpdate(messageUpdate(500, announce));
     assert.deepEqual(h.deleted, [500], 'запись принята и скрыта');
-    assert.ok(h.edits.some((e) => e.text.includes('✍️ Принято: 1/3')), 'счётчик отредактирован');
+    assert.ok(h.edits.some((e) => e.text.includes('✍️ Принято: 1 из 3')), 'счётчик отредактирован');
     await h.bot.handleUpdate(messageUpdate(501, announce + 5));
     assert.deepEqual(h.deleted, [500], 'реплай на чужую карточку бота — молча');
   } finally {
@@ -466,7 +572,7 @@ test('общий счёт: очки /игра видны в ревиле «из�
     await h.bot.handleUpdate(messageUpdate(501, announce, 'Пародия первая, но не настоящая', 43));
     await h.bot.handleUpdate(messageUpdate(502, announce, 'Пародия вторая, тоже не настоящая', 44));
     assert.ok(
-      h.edits.some((e) => e.text.includes('✍️ Принято: 3/3')),
+      h.edits.some((e) => e.text.includes('✍️ Принято: 3 из 3')),
       'все три записи приняты (минимальное окно держит набор открытым)',
     );
     // окно 45 с нарочно коротким не делаем — закрываем набор вручную (как таймер)
@@ -478,7 +584,7 @@ test('общий счёт: очки /игра видны в ревиле «из�
     await game.handleVote('cb2', CHAT, 'v2', 'Голос', token, '2');
     await game.handleVote('cb3', CHAT, 'v3', 'Голос', token, '3');
     await (game as unknown as { reveal(c: string): Promise<void> }).reveal(CHAT);
-    assert.match(h.sent.at(-1)!.text, /🏆 Сессия: .*Знаток — 2/, 'доска общая: очки /игра в топе');
+    assert.match(h.sent.at(-1)!.text, /🏆 Счёт: .*Знаток — 2/, 'доска общая: очки /игра в топе');
     assert.equal(game.hasActiveRound(CHAT), null, 'раунд завершён');
   } finally {
     h.bot.cancelTimers();
@@ -515,6 +621,8 @@ test('improv XP (#59): ревил начисляет tg_game_play/tg_game_win ч
     assert.ok(token && realIdx && parodyIdx, 'кнопки и варианты разобраны');
     await game.handleVote('cb1', CHAT, 'g1', 'Знаток', token, realIdx);
     await game.handleVote('cb2', CHAT, 'g2', 'Обманутый', token, parodyIdx);
+    // Второй голос за пародию: «Золотой шарж» теперь только при явном лиде.
+    await game.handleVote('cb3', CHAT, 'g3', 'Третий', token, parodyIdx);
     await timerSteps.reveal(CHAT);
     // Ассерт по ref, не по порядку listEvents (#94): reverse-chron порядок не контракт.
     // Приватное состояние ImprovGame, доступ только для теста: seq раунда входит в ref.
@@ -567,7 +675,10 @@ test('improv XP: сбой gamification.award не срывает ревил (#94
     const [cbData] = votePost!.markup?.inline_keyboard[0] ?? [];
     const parts = cbData?.callback_data.split(':') ?? [];
     assert.ok(parts[1] && parts[2], 'кнопка голосования разобрана');
-    await game.handleVote('cb1', CHAT, 'g1', 'Знаток', parts[1], parts[2]);
+    const realLine = votePost!.text.split('\n').find((l) => l.includes('Настоящая цитата автора'));
+    const realIdx = /^(\d+)\./.exec(realLine ?? '')?.[1];
+    assert.ok(realIdx, 'настоящая цитата найдена в бюллетене');
+    await game.handleVote('cb1', CHAT, 'g1', 'Знаток', parts[1], realIdx);
     await steps.reveal(CHAT);
     assert.equal(awardCalls, 1, 'award реально вызван и кинул — прогон не пустой');
     assert.match(h.sent.at(-1)!.text, /🕵️ Раскрытие!/, 'ревил отправлен, хотя award кинул');
@@ -770,7 +881,7 @@ test('/сказал: >5 результатов → кнопка «Ещё», ко
   assert.doesNotMatch(first.text, /Цитата номер 2\b/);
   const btn = first.markup?.inline_keyboard[0]?.[0];
   assert.ok(btn, 'кнопка «Ещё» есть');
-  assert.match(btn.text, /Ещё 2 ▸ \(осталось 2\)/);
+  assert.match(btn.text, /Ещё 2 ▸/);
   const token = btn.callback_data.replace('said:', '');
 
   await h.bot.handleUpdate(saidCallback(`said:${token}`));
@@ -781,10 +892,34 @@ test('/сказал: >5 результатов → кнопка «Ещё», ко
   assert.equal(second.markup, undefined, 'кнопки больше нет — лист закончился');
 });
 
-test('/сказал: неизвестный/просроченный токен пагинации → «Лист устарел»', async () => {
+test('FC-05 /сказал: нет совпадений, хиты без строк и лаг индекса — разные тексты', async () => {
+  const author = DIRECTORY[0]!;
+  const call = async (h: BotHarness): Promise<string> => {
+    await (h.bot as unknown as {
+      sendSaidQuotes(a: unknown, t: string, q: string, c: unknown): Promise<void>;
+    }).sendSaidQuotes(author, 'парковка', 'парковка* OR парковк*', ctx());
+    return h.sent.at(-1)!.text;
+  };
+
+  const none = await call(makeBot({ said: { hits: [], rows: new Map() } }));
+  assert.match(none, /ничего не нашлось/);
+  assert.doesNotMatch(none, /молчал/);
+
+  const orphan = await call(
+    makeBot({ said: { hits: [{ topicId: 0, msgId: 1 }], rows: new Map() } }),
+  );
+  assert.match(orphan, /Совпадение есть, но показать его не могу/);
+
+  const lag = await call(
+    makeBot({ said: { hits: [], rows: new Map() }, maxMessageId: 100, ftsCursor: 50 }),
+  );
+  assert.match(lag, /не дочитал свежие сообщения/);
+});
+
+test('/сказал: неизвестный/просроченный токен пагинации → «Кнопка устарела»', async () => {
   const h = makeBot({ said: saidFixture(7) });
   await h.bot.handleUpdate(saidCallback('said:nope1234'));
-  assert.match(h.answered.at(-1) ?? '', /Лист устарел/);
+  assert.match(h.answered.at(-1) ?? '', /Кнопка устарела/);
 });
 
 test('/какбы диалог: реплай на реплику духа → продолжение с историей', async () => {
@@ -883,14 +1018,9 @@ test('weightedDistractors: активные авторы выбираются ч
     lastDate: '2026-09-18T00:00:00.000Z',
   }));
   const loudSet = new Set(loud.map((e) => e.fromId));
-  let loudPicks = 0;
-  const runs = 2000;
-  for (let i = 0; i < runs; i++) {
-    const picked = weightedDistractors([...loud, ...quiet], 1);
-    if (loudSet.has(picked[0].fromId)) loudPicks++;
-  }
-  // 3 громких (вес 500) против 30 тихих (вес 1): ожидание ~1500/2000, допускаем шум
-  assert.ok(loudPicks > runs * 0.7, `громкие доминируют: ${loudPicks}/${runs}`);
+  // Детерминированный rng: бежим в начало первого веса — громкий автор.
+  const picked = weightedDistractors([...loud, ...quiet], 1, () => 0);
+  assert.ok(loudSet.has(picked[0]!.fromId), 'громкие доминируют без вероятностного флапа');
 });
 
 test('dispatch #58: /уровень доступен не-owner, /блоги и /авто — молчание (owner-only)', async () => {

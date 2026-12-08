@@ -16,6 +16,7 @@ import {
   formatGameQuestion,
   truncate,
   formatDate,
+  daysWord,
 } from './bot.js';
 import { buildFtsQuery } from './botFtsQuery.js';
 
@@ -99,6 +100,9 @@ test('BotStore: state, seed-алиасы, каталог, случайные ц�
     assert.equal(s.bot.countAliases(), 2);
     s.bot.upsertAlias('севенс', '300');
     assert.equal(s.bot.getAlias('севенс'), '300', 'upsert перезаписывает');
+    assert.equal(s.bot.deleteAlias('@Севенс,'), true, 'удаление нормализует пунктуацию/@');
+    assert.equal(s.bot.getAlias('севенс'), null);
+    assert.equal(s.bot.deleteAlias('севенс'), false, 'повторное удаление — false');
 
     // каталог авторов: бот-канал и NULL-авторы не участвуют
     const entries = s.bot.getAuthorDirectory(CHAT, BOT_TOPIC_ID, BOT_CHANNEL_FROM_ID);
@@ -245,6 +249,61 @@ test('BotStore: randomAuthorGameQuote (40–400/реакции/no-http/avoid) и
   }
 });
 
+test('daysWord: 1 день / 2 дня / 5 дней', () => {
+  assert.equal(daysWord(1), 'день');
+  assert.equal(daysWord(2), 'дня');
+  assert.equal(daysWord(5), 'дней');
+  assert.equal(daysWord(11), 'дней');
+  assert.equal(daysWord(21), 'день');
+  assert.equal(daysWord(22), 'дня');
+});
+
+test('FtsStore: единый нормализатор — падежи, ё, короткие токены, счёт', () => {
+  const s = makeStores();
+  try {
+    const base = makeRows(1)[0]!;
+    s.tg.upsertMessages([
+      { ...base, msg_id: 1, text: 'Обсуждали парковки у ТТК', from_id: '100', from_name: 'Saveliy' },
+      { ...base, msg_id: 2, text: 'Ёлка и подъезд', from_id: '100' },
+      { ...base, msg_id: 3, text: 'Счёт 3:0 в нашу пользу', from_id: '100' },
+      { ...base, msg_id: 4, text: 'Про ИИ и модели', from_id: '100' },
+    ]);
+    catchUpFtsIndex(s.bot, s.fts);
+    assert.equal(s.fts.search(CHAT, buildFtsQuery('парковка'), '100', 10).length, 1, 'падеж');
+    assert.equal(s.fts.search(CHAT, buildFtsQuery('ёлка'), '100', 10).length, 1, 'ё в запросе');
+    assert.equal(s.fts.search(CHAT, buildFtsQuery('елка'), '100', 10).length, 1, 'е вместо ё');
+    assert.equal(s.fts.search(CHAT, buildFtsQuery('3:0'), '100', 10).length, 1, 'счёт фразой');
+    assert.equal(s.fts.search(CHAT, buildFtsQuery('ИИ'), '100', 10).length, 1, 'короткий токен');
+  } finally {
+    s.close();
+  }
+});
+
+test('пул: сообщения бота исключаются из FTS и каталога авторов', () => {
+  const s = makeStores();
+  try {
+    const base = makeRows(15);
+    s.tg.upsertMessages([
+      ...base,
+      {
+        ...base[0]!,
+        msg_id: 999,
+        from_id: '999',
+        from_name: 'Медиум',
+        text: '🎭 Это воображаемая реплика в манере Saveliy, не настоящая',
+      },
+    ]);
+    catchUpFtsIndex(s.bot, s.fts, ['999']);
+    assert.equal(s.fts.countDocs(), 10, 'реплика бота не проиндексирована');
+    assert.equal(s.fts.search(CHAT, 'воображаемая*', '999', 10).length, 0);
+
+    const dir = s.bot.getAuthorDirectory(CHAT, BOT_TOPIC_ID, [BOT_CHANNEL_FROM_ID, '999']);
+    assert.ok(!dir.some((e) => e.fromId === '999'), 'бота нет в каталоге');
+  } finally {
+    s.close();
+  }
+});
+
 test('FtsStore + catchUpFtsIndex: сборка, инкремент, поиск по автору и морфологии', () => {
   const s = makeStores();
   try {
@@ -309,12 +368,12 @@ test('формат цитаты: дата ВСЕГДА в выводе (guardrai
   assert.equal(truncate('abcdef', 4), 'abcd…');
   assert.equal(truncate('abc', 4), 'abc');
   assert.equal(formatDate('2026-09-24T05:00:00Z'), '24.09.2026');
-  assert.equal(formatDate('мусор'), 'мусор');
+  assert.equal(formatDate('мусор'), 'дата неизвестна', 'битая дата не даёт пустые скобки');
 });
 
 test('вопрос /игра: дата есть, автора нет (guardrail G2 + не спойлерим)', () => {
   const q = formatGameQuestion({ text: 'Реальная цитата раунда', date_iso: '2024-03-12T18:30:00.000Z' });
-  assert.ok(q.startsWith('🎯 Кто это сказал?'));
+  assert.ok(q.startsWith('🎯 Игра: кто это сказал?'));
   assert.match(q, /\[12\.03\.2024\]/, 'дата обязана быть в вопросе');
   assert.ok(q.includes('«Реальная цитата раунда»'));
   assert.ok(!q.includes('Saveliy'), 'имя автора в вопросе не раскрывается');
@@ -322,5 +381,5 @@ test('вопрос /игра: дата есть, автора нет (guardrail 
   const long = 'х'.repeat(500);
   const cut = formatGameQuestion({ text: long, date_iso: '2024-03-12T00:00:00Z' });
   assert.ok(cut.length < 600, 'цитата в вопросе усечена');
-  assert.ok(cut.endsWith('…»\n\n⏱ 90 секунд'));
+  assert.ok(cut.endsWith('…»\n\n⏱ На ответ 90 секунд. Одна попытка на игрока.'));
 });

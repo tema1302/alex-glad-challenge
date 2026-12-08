@@ -4,6 +4,7 @@
 // Long polling: timeout сек в payload, timeoutMs строго больше (спек research-infra §3).
 
 import { netFetch } from '../net.js';
+import { truncateGraphemes } from './tgText.js';
 
 export interface TgUser {
   id: number;
@@ -67,6 +68,7 @@ export class BotApiClient {
     payload?: Record<string, unknown>,
     timeoutMs = 15_000,
     signal?: AbortSignal,
+    retryOnNetworkError = true,
   ): Promise<T> {
     let res: Response;
     try {
@@ -77,6 +79,7 @@ export class BotApiClient {
         timeoutMs,
         label: 'Telegram Bot API',
         signal,
+        retryOnNetworkError,
       });
     } catch (err) {
       if (signal?.aborted) throw err;
@@ -148,9 +151,14 @@ export class BotApiClient {
         text,
         disable_web_page_preview: true,
         reply_to_message_id: opts.replyTo,
+        // Reply на удалённое сообщение не должен убивать отправку.
+        allow_sending_without_reply: true,
         reply_markup: opts.markup,
       },
       15_000,
+      undefined,
+      // sendMessage неидемпотентен: сетевой ретрай создал бы дубль.
+      false,
     );
     return typeof result['message_id'] === 'number' ? result['message_id'] : null;
   }
@@ -177,7 +185,9 @@ export class BotApiClient {
       );
       return true;
     } catch (err) {
-      if (err instanceof BotApiError && (err.code === 400 || err.code === 403)) return false;
+      if (err instanceof BotApiError && err.code === 403) return false;
+      // «message to delete not found» = сообщение уже скрыто: анонимность соблюдена.
+      if (err instanceof BotApiError && err.code === 400 && /not found/i.test(err.message)) return true;
       throw err;
     }
   }
@@ -196,7 +206,7 @@ export class BotApiClient {
         {
           chat_id: Number(chatId),
           message_id: messageId,
-          text,
+          text: truncateGraphemes(text, 4000),
           disable_web_page_preview: true,
           reply_markup: opts.markup,
         },

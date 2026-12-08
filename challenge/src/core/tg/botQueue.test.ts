@@ -38,22 +38,26 @@ test('splitText: режет по границе строки внутри окн
 interface Sent {
   text: string;
   at: number;
+  markup?: OutboundMessage['markup'];
 }
 
-test('OutboxQueue: порядок и гэп между сообщениями чата', async () => {
+test('OutboxQueue: порядок и запрошенный гэп между сообщениями (без реального сна)', async () => {
   const sent: Sent[] = [];
+  const sleeps: number[] = [];
   const queue = new OutboxQueue({
     sender: async (m: OutboundMessage) => {
-      sent.push({ text: m.text, at: Date.now() });
+      sent.push({ text: m.text, at: Date.now(), markup: m.markup });
       return 1;
     },
     gapMs: 25,
-    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    sleep: async (ms) => {
+      sleeps.push(ms);
+    },
   });
   await queue.enqueue({ chatId: '1', text: 'первое' });
   await queue.enqueue({ chatId: '1', text: 'второе' });
   assert.deepEqual(sent.map((s) => s.text), ['первое', 'второе']);
-  assert.ok(sent[1].at - sent[0].at >= 20, `гэп между сообщениями (в тесте укорочен): ${sent[1].at - sent[0].at} мс`);
+  assert.ok(sleeps.length >= 2 && sleeps.every((ms) => ms === 25), 'гэп запрошен для каждого куска');
   assert.equal(queue.size(), 0);
 });
 
@@ -61,7 +65,7 @@ test('OutboxQueue: пагинация 4096 → куски ≤3900 с нумер�
   const sent: Sent[] = [];
   const queue = new OutboxQueue({
     sender: async (m: OutboundMessage) => {
-      sent.push({ text: m.text, at: Date.now() });
+      sent.push({ text: m.text, at: Date.now(), markup: m.markup });
       return 1;
     },
     gapMs: 1,
@@ -69,11 +73,17 @@ test('OutboxQueue: пагинация 4096 → куски ≤3900 с нумер�
   });
   const long = Array.from({ length: 2000 }, (_, i) => `line ${i}`).join('\n');
   assert.ok(long.length > 4096);
-  await queue.enqueue({ chatId: '1', text: long });
+  await queue.enqueue({
+    chatId: '1',
+    text: long,
+    markup: { inline_keyboard: [[{ text: 'Ещё', callback_data: 'said:x' }]] },
+  });
   assert.ok(sent.length > 1);
-  for (const s of sent) assert.ok(s.text.length <= 3900 + 8);
-  assert.match(sent[0].text, /^1\/\d+\n/);
-  assert.match(sent[sent.length - 1].text, /^\d+\/\d+\n/);
+  for (const s of sent) assert.ok(s.text.length <= 3900 + 16);
+  assert.match(sent[0].text, /^Часть 1 из \d+\n/);
+  assert.match(sent[sent.length - 1].text, /^Часть \d+ из \d+\n/);
+  assert.equal(sent[0].markup, undefined, 'клавиатура не дублируется на первом куске');
+  assert.ok(sent[sent.length - 1].markup, 'клавиатура — только на последнем');
 });
 
 test('OutboxQueue: 429 → sleep(retry_after+1) и ретрай того же куска', async () => {
@@ -84,7 +94,7 @@ test('OutboxQueue: 429 → sleep(retry_after+1) и ретрай того же к
     sender: async (m: OutboundMessage) => {
       attempts++;
       if (attempts === 1) throw new SendError('Too Many Requests: retry after 2', 2);
-      sent.push({ text: m.text, at: Date.now() });
+      sent.push({ text: m.text, at: Date.now(), markup: m.markup });
       return 1;
     },
     gapMs: 1,

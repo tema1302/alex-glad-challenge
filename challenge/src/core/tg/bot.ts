@@ -20,13 +20,22 @@ import { BotStore } from './botStore.js';
 import type { TgMessageRow } from './tgStore.js';
 import { FtsStore } from './ftsStore.js';
 import { buildFtsQuery, scoreQuote, themeFromReplyText, tokenizeTheme } from './botFtsQuery.js';
-import { resolveAuthor, resolveGreedyName, collectAliasCandidates } from './botNames.js';
+import { resolveAuthor, resolveGreedyName, collectAliasCandidates, normalizeName } from './botNames.js';
 import type { AuthorEntry, ResolveResult } from './botNames.js';
-import { extractInvocation, BOT_COMMAND_DESCRIPTIONS } from './botCommands.js';
+import { extractInvocation, BOT_COMMAND_DESCRIPTIONS, mentionsBot } from './botCommands.js';
 import type { ParsedCommand } from './botCommands.js';
-import { OutboxQueue, SendError, UserCommandQueue, ConcurrencyLimiter, errText } from './botQueue.js';
+import {
+  OutboxQueue,
+  SendError,
+  UserCommandQueue,
+  ConcurrencyLimiter,
+  CooldownLimiter,
+  errText,
+} from './botQueue.js';
 import type { OutboundMessage, InlineKeyboard } from './botQueue.js';
 import { ImprovGame, looksLikeReal } from './botImprov.js';
+import { shuffleInPlace } from './shuffle.js';
+import { truncateBytes, truncateGraphemes } from './tgText.js';
 import {
   guardImaginedReply,
   kakbyRefusalReason,
@@ -53,27 +62,27 @@ const SEED_ALIASES: Readonly<Record<string, string>> = {
   'севенс': '587493810',
   'краснобелый': '1321375335',
   'краснобелий': '1321375335',
-  'тема': '514816799',
-  'тёма': '514816799',
+  // «тема»/«дед» — бытовые слова: убраны из seed (перекрывали обычные запросы).
   'темыч': '514816799',
   'темич': '514816799',
-  'дед': '5155693649',
   'уберпончик': '5155693649',
   'uberponchik': '5155693649',
 };
 
 const GAME_ROUND_MS = 90_000;
+/** Как часто бот догоняет FTS, пока tg-collect пишет новые сообщения. */
+const FTS_CATCHUP_MS = 60_000;
 const RESOLVE_TTL_MS = 60_000;
 const SAID_PAGE_TTL_MS = 10 * 60_000;
 const KAKBY_SESSION_TTL_MS = 10 * 60_000;
-const SPAM_HINT = 'Слишком много команд подряд — отдохни немного.';
+const SPAM_HINT = 'Слишком много команд одновременно — подожди, я догоню.';
 const START_INTRO = [
-  '🎭 О, здравствуйте! Я — Медиум, дух-память чата «Факты в чате».',
+  '🎭 О, привет! Я — Медиум, дух-память чата «Факты в чате».',
   '',
-  'Я прочитал этот чат целиком: от первого сообщения 2021 года',
-  'до последнего «ахахаха». Ничего не забыл. Ни-че-го.',
+  'Помню историю чата с 2021 года. Свежие сообщения могу ещё не видеть —',
+  'если не нашёл, скажу честно.',
   '',
-  'Команды (в группе — с префиксом medium_):',
+  'Команды бота (в группе — с приставкой medium_):',
   '/medium_quote — случайная жемчужина из истории чата',
   '/medium_quote Вася — жемчужина конкретного человека',
   '/medium_said Вася парковка — всё, что Вася говорил про парковку',
@@ -84,7 +93,7 @@ const START_INTRO = [
   '/medium_asif стоп — отпустить духа. Реплики духа — выдумка, помечены 🎭.',
   '/medium_level — XP, уровень и серия.',
   '',
-  'Имя пишите как привыкли: ник, имя, прозвище — разберусь.',
+  'Имя пиши как привык: ник, имя, прозвище — разберусь.',
   'Если кандидатов несколько — предложу кнопки на выбор.',
   'Играем в самом чате «Факты в чате» — там я и обитаю.',
 ].join('\n');
@@ -204,14 +213,20 @@ export async function runTgBot(opts: RunTgBotOpts = {}): Promise<void> {
   });
 
   const session = { startedAt: Date.now(), updatesSeen: 0, enabled: store.getState('enabled') !== '0' };
+  // Свои реплики бота — не «реальные цитаты»: убираем их из индекса после getMe
+  // (стартовый catch-up идёт до getMe и ещё не знает bot_id).
+  const removedBotDocs = fts.get().deleteByFromIds([String(me.id), BOT_CHANNEL_FROM_ID]);
+  if (removedBotDocs > 0) console.error(`[tg-bot] FTS: убрано сообщений бота: ${removedBotDocs}`);
+
   const bot = new MediumBot({
     api,
     store,
     fts,
     queue,
     commandQueue: new UserCommandQueue(),
+    cooldown: new CooldownLimiter(3),
     kakbyLimiter: new ConcurrencyLimiter(3),
-    directory: new AuthorDirectory(store),
+    directory: new AuthorDirectory(store, [BOT_CHANNEL_FROM_ID, String(me.id)]),
     cfg,
     session,
     botId: String(me.id),
@@ -221,6 +236,7 @@ export async function runTgBot(opts: RunTgBotOpts = {}): Promise<void> {
   });
 
   let offset = Number(store.getState('poll_offset') ?? '0') || 0;
+  let nextFtsCatchUp = 0;
   const seen = new Set<number>();
   let backoffMs = 0;
   let shuttingDown = false;
@@ -246,6 +262,13 @@ export async function runTgBot(opts: RunTgBotOpts = {}): Promise<void> {
         fts.close();
         process.exit(1);
       }
+      // 429 — не сетевой сбой: ждём ровно retry_after, а не общий backoff.
+      if (err instanceof BotApiError && err.retryAfterSec != null) {
+        const waitMs = (err.retryAfterSec + 1) * 1000;
+        console.error(`[tg-bot] poll 429: жду ${waitMs} мс (retry_after=${err.retryAfterSec})`);
+        await sleepAbortable(waitMs, abort.signal);
+        continue;
+      }
       // Сетевой сбой → backoff ×2 (cap 30 с), НЕ exit (спек §2).
       backoffMs = backoffMs === 0 ? 1000 : Math.min(backoffMs * 2, 30_000);
       console.error(`[tg-bot] poll error (${errText(err)}); пауза ${backoffMs} мс`);
@@ -269,6 +292,19 @@ export async function runTgBot(opts: RunTgBotOpts = {}): Promise<void> {
       offset = u.update_id + 1;
       store.setState('poll_offset', String(offset));
     }
+    // Живой индекс: tg-collect пишет в ту же БД, но FTS догоняется только на
+    // старте и /reindex — новые сообщения иначе не находятся до рестарта.
+    if (Date.now() >= nextFtsCatchUp) {
+      nextFtsCatchUp = Date.now() + FTS_CATCHUP_MS;
+      try {
+        const caught = catchUpFtsIndex(store, fts.get(), [String(me.id), BOT_CHANNEL_FROM_ID]);
+        if (caught.added > 0) {
+          console.error(`[tg-bot] FTS: догнал ${caught.added} док. (курсор msg_id=${caught.maxId})`);
+        }
+      } catch (err) {
+        console.error(`[tg-bot] FTS catch-up: ${errText(err)}`);
+      }
+    }
   }
 
   bot.cancelTimers();
@@ -288,6 +324,8 @@ interface MediumDeps {
   fts: FtsHolder;
   queue: OutboxQueue;
   commandQueue: UserCommandQueue;
+  /** Лимит 3 команды/мин для не-owner. */
+  cooldown: CooldownLimiter;
   kakbyLimiter: ConcurrencyLimiter;
   directory: AuthorDirectory;
   cfg: NonNullable<ReturnType<typeof getTgBotRuntimeConfig>>;
@@ -361,6 +399,8 @@ interface GameRound {
   options: Array<{ fromId: string; label: string; name: string }>;
   /** Кто уже потратил попытку: одна попытка на игрока за раунд. */
   attempts: Set<string>;
+  /** id сообщения с вопросом — чтобы снять клавиатуру после ревила. */
+  questionMsgId?: number | null;
   quoteText: string;
   quoteDate: string;
   quoteReactions: number;
@@ -461,9 +501,7 @@ export class MediumBot {
           const replyToSpirit =
             msg.reply_to_message !== undefined &&
             session.botMsgIds.has(msg.reply_to_message.message_id);
-          const mention = this.d.botUsername
-            ? rawText.toLowerCase().includes(`@${this.d.botUsername.toLowerCase()}`)
-            : false;
+          const mention = mentionsBot(rawText, this.d.botUsername);
           if (replyToSpirit) {
             kakbyText = rawText;
           } else if (mention) {
@@ -478,13 +516,11 @@ export class MediumBot {
     }
 
     // Голый пинг «@бот» без команды — подсказка вместо тишины.
-    const ping = this.d.botUsername
-      ? rawText.toLowerCase().includes(`@${this.d.botUsername.toLowerCase()}`)
-      : false;
+    const ping = mentionsBot(rawText, this.d.botUsername);
     if (cmd === null && !kakbyText && ping) {
       await this.reply(
         chatId,
-        '🎭 Слушаю. Команды: /medium_quote [имя], /medium_said <имя> <тема>, /medium_game, /medium_improv <имя>, /medium_asif <имя> [тема] — или /start.',
+        '🎭 Слушаю. Что сделать? Список команд — /start.',
         msg.message_id,
       );
       return;
@@ -525,7 +561,7 @@ export class MediumBot {
           await this.dispatch(cmd, ctx);
         } catch (err) {
           console.error(`[tg-bot] команда /${cmd.name} упала (chat=${chatId} user=${userId}): ${errText(err)}`);
-          await this.reply(chatId, '⚠️ Внутренняя ошибка, попробуй ещё раз.', ctx.replyTo);
+          await this.reply(chatId, 'Не получилось выполнить — попробуй ещё раз.', ctx.replyTo);
         }
         return;
       }
@@ -548,6 +584,17 @@ export class MediumBot {
     if (isOwner) {
       await run();
       return;
+    }
+    // 3 команды/мин на человека: переполнение очереди — не та причина, о
+    // которой стоит молчать или врать «спам».
+    if (cmd) {
+      const cd = this.d.cooldown.check(userId, Date.now());
+      if (!cd.allowed) {
+        if (cd.hint) {
+          await this.reply(chatId, 'Не больше трёх команд в минуту. Подожди немного.', msg.message_id);
+        }
+        return;
+      }
     }
     const accepted = this.d.commandQueue.submit(userId, run);
     if (accepted) {
@@ -584,6 +631,8 @@ export class MediumBot {
         return this.cmdAlias(cmd.args, ctx);
       case 'алиасскан':
         return this.cmdAliasScan(cmd.args, ctx);
+      case 'unalias':
+        return this.cmdUnalias(cmd.args, ctx);
       case 'off':
         return this.cmdSetEnabled(false, ctx);
       case 'on':
@@ -592,25 +641,25 @@ export class MediumBot {
         return this.cmdStat(ctx);
       case 'блоги':
         if (!this.d.automationCommands) {
-          await this.reply(ctx.chatId, 'Автоматизация не сконфигурирована.', ctx.replyTo);
+          await this.reply(ctx.chatId, 'Блоги не настроены — проверь доступ к базе блогов.', ctx.replyTo);
           return;
         }
         return this.d.automationCommands.cmdBlogs(ctx.chatId, ctx.replyTo);
       case 'авто':
         if (!this.d.automationCommands) {
-          await this.reply(ctx.chatId, 'Автоматизация не сконфигурирована.', ctx.replyTo);
+          await this.reply(ctx.chatId, 'Блоги не настроены — проверь доступ к базе блогов.', ctx.replyTo);
           return;
         }
         return this.d.automationCommands.cmdAuto(cmd.args, ctx.chatId, ctx.replyTo);
       case 'пост':
         if (!this.d.automationCommands) {
-          await this.reply(ctx.chatId, 'Автоматизация не сконфигурирована.', ctx.replyTo);
+          await this.reply(ctx.chatId, 'Блоги не настроены — проверь доступ к базе блогов.', ctx.replyTo);
           return;
         }
         return this.d.automationCommands.cmdPost(cmd.args, ctx.chatId, ctx.replyTo);
       case 'отложить':
         if (!this.d.automationCommands) {
-          await this.reply(ctx.chatId, 'Автоматизация не сконфигурирована.', ctx.replyTo);
+          await this.reply(ctx.chatId, 'Блоги не настроены — проверь доступ к базе блогов.', ctx.replyTo);
           return;
         }
         return this.d.automationCommands.cmdSchedule(cmd.args, ctx.chatId, ctx.replyTo);
@@ -631,7 +680,7 @@ export class MediumBot {
     await this.reply(
       ctx.chatId,
       `🏆 Уровень ${s.level} · ${s.xp} XP (до уровня ${s.level + 1} — ${s.nextLevelXp} XP, прогресс ${pct}%).\n` +
-        `🔥 Серия: ${s.streak} дн. (рекорд: ${s.bestStreak} дн.)`,
+        `🔥 Серия: ${s.streak} ${daysWord(s.streak)} (рекорд: ${s.bestStreak} ${daysWord(s.bestStreak)})`,
       ctx.replyTo,
     );
   }
@@ -647,8 +696,8 @@ export class MediumBot {
         excludeFromId: BOT_CHANNEL_FROM_ID,
         avoidMsgIds: avoid,
       });
-      if (!row) {
-        await this.reply(ctx.chatId, 'Топ-цитаты кончились (или база пуста).', ctx.replyTo);
+      if (!row || hasActiveLink(row.text) || row.from_id === this.d.botId) {
+        await this.reply(ctx.chatId, 'Не нашёл подходящих цитат — попробуй позже.', ctx.replyTo);
         return;
       }
       this.rememberQuote(ctx.chatId, row.msg_id);
@@ -663,7 +712,7 @@ export class MediumBot {
       if (theme) {
         const matchQuery = buildFtsQuery(theme);
         if (!matchQuery) {
-          await this.reply(ctx.chatId, 'В теме одни стоп-слова. Конкретизируй.', ctx.replyTo);
+          await this.reply(ctx.chatId, 'В теме только служебные или слишком короткие слова — по ним не ищу. Назови тему одним словом: /medium_said <имя> <тема>.', ctx.replyTo);
           return;
         }
         await this.sendSaidQuotes(nameResult.author, theme, matchQuery, ctx);
@@ -703,7 +752,7 @@ export class MediumBot {
     }
     const matchQuery = buildFtsQuery(theme);
     if (!matchQuery) {
-      await this.reply(ctx.chatId, 'В теме одни стоп-слова. Конкретизируй.', ctx.replyTo);
+      await this.reply(ctx.chatId, 'В теме только служебные или слишком короткие слова — по ним не ищу. Назови тему одним словом: /medium_said <имя> <тема>.', ctx.replyTo);
       return;
     }
     if (nameResult.kind === 'ok') {
@@ -749,21 +798,27 @@ export class MediumBot {
         expiresAt: Date.now() + RESOLVE_TTL_MS,
       });
       const buttons = options.map((o, i) => ({
-        text: `${truncate(o.name, 20)} · ${o.textMessages} сообщ. · ${o.firstDate.slice(0, 4)}–${o.lastDate.slice(0, 4)}`,
+        // ≤60 UTF-8 байт: лимит inline-кнопки считает байты, а не символы.
+        text: truncateBytes(
+          `${truncateGraphemes(o.name, 18)} · ${o.textMessages} · ${o.firstDate.slice(2, 4)}–${o.lastDate.slice(2, 4)}`,
+          60,
+        ),
         callback_data: `res:${token}:${i}`,
       }));
+      const rows: typeof buttons[] = [];
+      for (let i = 0; i < buttons.length; i += 2) rows.push(buttons.slice(i, i + 2));
       await this.send({
         chatId: ctx.chatId,
-        text: `«${query}» — уточни, кто именно:`,
+        text: `«${query}» — это несколько человек. Кто именно? Кнопки живут 60 секунд.`,
         replyTo: ctx.replyTo,
-        markup: { inline_keyboard: [buttons] },
+        markup: { inline_keyboard: rows },
       });
       return;
     }
     const names = r.suggestions.map((s) => s.name).join(', ');
     await this.reply(
       ctx.chatId,
-      `Не знаю автора «${query}».${names ? ` Ближайшие: ${names}.` : ''}`,
+      `Не знаю автора «${query}».${names ? ` Может, ты имел в виду: ${names}.` : ''}`,
       ctx.replyTo,
     );
   }
@@ -772,10 +827,10 @@ export class MediumBot {
     // кап окна: пул одного автора узкий, avoid в COUNT+OFFSET вычитает дочерна
     const avoid = this.lastQuotesFor(ctx.chatId, MediumBot.QUOTE_AVOID_NARROW);
     const row = this.d.store.randomAuthorQuote(BOT_CHAT_KEY, BOT_TOPIC_ID, author.fromId, 3, avoid);
-    if (!row) {
+    if (!row || hasActiveLink(row.text)) {
       await this.reply(
         ctx.chatId,
-        `У ${author.name} пока нет цитат в топе. Попробуй /medium_said ${author.name} <тема>.`,
+        `У ${author.name} не нашлось подходящих цитат. Попробуй /medium_said ${author.name} <тема>.`,
         ctx.replyTo,
       );
       return;
@@ -791,7 +846,7 @@ export class MediumBot {
     ctx: CommandCtx,
   ): Promise<void> {
     if (!matchQuery) {
-      await this.reply(ctx.chatId, 'В теме одни стоп-слова. Конкретизируй.', ctx.replyTo);
+      await this.reply(ctx.chatId, 'В теме только служебные или слишком короткие слова — по ним не ищу. Назови тему одним словом: /medium_said <имя> <тема>.', ctx.replyTo);
       return;
     }
     // Тема для показа — без стоп-слов («про Кайседо» → «Кайседо»), регистр сохраняем.
@@ -808,7 +863,14 @@ export class MediumBot {
       return;
     }
     if (result.scored.length === 0) {
-      await this.reply(ctx.chatId, `Про «${displayTheme}» ${author.name} молчал.`, ctx.replyTo);
+      // Причина важнее формулировки: «молчал» — ложное утверждение о человеке.
+      const text =
+        result.total > 0
+          ? 'Совпадение есть, но показать его не могу — сформулируй иначе.'
+          : this.isIndexLagging()
+            ? 'Ещё не дочитал свежие сообщения — попробуй через минуту.'
+            : `По теме «${displayTheme}» у ${author.name} ничего не нашлось. Попробуй другое слово или форму: /medium_said ${author.name} <другое слово>.`;
+      await this.reply(ctx.chatId, text, ctx.replyTo);
       return;
     }
     await this.sendSaidBatch(
@@ -828,6 +890,7 @@ export class MediumBot {
     );
     const now = Date.now();
     const scored = [...rows.values()]
+      .filter((row) => !hasActiveLink(row.text))
       .map((row) => ({ row, score: scoreQuote(row.reaction_total, row.date_iso, now) }))
       .sort((a, b) => b.score - a.score);
     return { scored, total: hits.length };
@@ -842,7 +905,7 @@ export class MediumBot {
   ): Promise<void> {
     const batch = result.scored.slice(page.offset, page.offset + 5);
     if (batch.length === 0) {
-      await this.send({ chatId, text: `Про «${page.theme}» больше ничего нет.`, replyTo });
+      await this.send({ chatId, text: `Про «${page.theme}» больше не нашёл.`, replyTo });
       return;
     }
     const items = batch
@@ -855,7 +918,9 @@ export class MediumBot {
     const remaining = result.scored.length - (page.offset + batch.length);
     const footer =
       remaining === 0 && result.total > result.scored.length
-        ? `\n\n(показаны лучшие ${result.scored.length} из ${result.total} найденных)`
+        ? result.total >= 200
+          ? `\n\n(показаны ${result.scored.length} из первых 200 совпадений — уточни тему)`
+          : `\n\n(показаны ${result.scored.length} из ${result.total} найденных)`
         : '';
     let markup: InlineKeyboard | undefined;
     if (remaining > 0) {
@@ -872,7 +937,7 @@ export class MediumBot {
       });
       markup = {
         inline_keyboard: [
-          [{ text: `Ещё ${Math.min(5, remaining)} ▸ (осталось ${remaining})`, callback_data: `said:${token}` }],
+          [{ text: `Ещё ${Math.min(5, remaining)} ▸`, callback_data: `said:${token}` }],
         ],
       };
     }
@@ -902,8 +967,8 @@ export class MediumBot {
       excludeFromId: BOT_CHANNEL_FROM_ID,
       avoidMsgIds: avoid,
     });
-    if (!quote || !quote.from_id) {
-      await this.reply(ctx.chatId, 'Не нашёл цитату для раунда (база пуста?).', ctx.replyTo);
+    if (!quote || !quote.from_id || hasActiveLink(quote.text) || quote.from_id === this.d.botId) {
+      await this.reply(ctx.chatId, 'Не нашёл цитату для раунда — попробуй позже.', ctx.replyTo);
       return;
     }
     // Дедуп по имени: два from_id с одинаковым from_name дали бы одинаковые кнопки.
@@ -924,7 +989,10 @@ export class MediumBot {
     const labelFor = (name: string): string | null => {
       for (let n = 1; n <= 9; n++) {
         const suffix = n === 1 ? '' : ` ·${n}`;
-        const cand = `${truncate(name, Math.max(8, 24 - suffix.length))}${suffix}`;
+        const cand = truncateBytes(
+          `${truncateGraphemes(name, Math.max(8, 24 - suffix.length))}${suffix}`,
+          60,
+        );
         if (!usedLabels.has(cand)) {
           usedLabels.add(cand);
           return cand;
@@ -943,7 +1011,7 @@ export class MediumBot {
       await this.reply(ctx.chatId, 'Мало разных имён для вариантов — попробуй позже.', ctx.replyTo);
       return;
     }
-    options.sort(() => Math.random() - 0.5);
+    shuffleInPlace(options);
     this.rememberQuote(ctx.chatId, quote.msg_id);
 
     const seq = ++this.roundSeq;
@@ -966,12 +1034,13 @@ export class MediumBot {
     this.rounds.set(ctx.chatId, round);
 
     const buttons = options.map((o, i) => ({ text: o.label, callback_data: `g:${seq}:${i}` }));
-    await this.send({
+    const questionId = await this.send({
       chatId: ctx.chatId,
       text: formatGameQuestion(quote),
       replyTo: ctx.replyTo,
       markup: { inline_keyboard: [buttons] },
     });
+    if (questionId !== null) round.questionMsgId = questionId;
   }
 
   private async revealRound(chatId: string, timedOut: boolean): Promise<void> {
@@ -997,12 +1066,23 @@ export class MediumBot {
     const variant = correctIdx >= 0 ? `Вариант ${correctIdx + 1} — ${name}` : name;
     const lines = [
       timedOut ? '⏰ Время вышло!' : '🎉 Есть попадание!',
-      `${timedOut ? '👉' : '✅'} ${variant} · [${formatDate(round.quoteDate)}] · 🔥 ${round.quoteReactions}`,
+      `${timedOut ? '👉' : '✅'} ${variant} · [${formatDate(round.quoteDate)}] · реакций: ${round.quoteReactions}`,
       `«${truncate(round.quoteText, 400)}»`,
     ];
     const top = this.topScoresLine(chatId);
-    if (top) lines.push(`🏆 Сессия: ${top}`);
+    if (top) lines.push(`🏆 Счёт: ${top}`);
     await this.send({ chatId, text: lines.join('\n') });
+    // Снять клавиатуру вопроса: после ревила кнопки — мёртвые.
+    if (round.questionMsgId != null) {
+      try {
+        await this.d.api.editMessageText(chatId, round.questionMsgId, 'Раунд завершён — ответ выше.', {
+          markup: { inline_keyboard: [] },
+        });
+      } catch (err) {
+        // Снятие клавиатуры — косметика; ревил уже доставлен.
+        console.error(`[tg-bot][игра] клавиатура не снята: ${errText(err)}`);
+      }
+    }
   }
 
   // --- изобрази ---
@@ -1044,7 +1124,7 @@ export class MediumBot {
     );
     const theme = themeWords.join(' ');
     if (themeWords.length > 0 && !buildFtsQuery(theme)) {
-      await this.reply(ctx.chatId, 'В теме одни стоп-слова. Конкретизируй.', ctx.replyTo);
+      await this.reply(ctx.chatId, 'В теме только служебные или слишком короткие слова — по ним не ищу. Назови тему одним словом: /medium_said <имя> <тема>.', ctx.replyTo);
       return;
     }
     if (nameResult.kind === 'ok') {
@@ -1079,14 +1159,14 @@ export class MediumBot {
       );
       const now = Date.now();
       const best = [...rows.values()]
-        .filter((r) => r.text.length >= 40 && r.text.length <= 400 && !r.text.includes('http'))
+        .filter((r) => r.text.length >= 40 && r.text.length <= 400 && !hasActiveLink(r.text))
         .map((row) => ({ row, score: scoreQuote(row.reaction_total, row.date_iso, now) }))
         .sort((a, b) => b.score - a.score)[0];
       real = best
         ? { msgId: best.row.msg_id, text: best.row.text, dateIso: best.row.date_iso, reactions: best.row.reaction_total }
         : null;
       if (!real) {
-        await this.reply(ctx.chatId, `Про «${theme}» ${author.name} молчал.`, ctx.replyTo);
+        await this.reply(ctx.chatId, `По теме «${theme}» не нашёл подходящей цитаты ${author.name}. Попробуй другую тему.`, ctx.replyTo);
         return;
       }
     } else {
@@ -1241,7 +1321,7 @@ export class MediumBot {
         );
         const now = Date.now();
         const best = [...rows.values()]
-          .filter((r) => r.text.length >= 40 && r.text.length <= 400 && !r.text.includes('http'))
+          .filter((r) => r.text.length >= 40 && r.text.length <= 400 && !hasActiveLink(r.text))
           .map((row) => ({ row, score: scoreQuote(row.reaction_total, row.date_iso, now) }))
           .sort((a, b) => b.score - a.score)
           .slice(0, 5);
@@ -1315,7 +1395,7 @@ export class MediumBot {
       const page = this.saidPages.get(token);
       if (!page || page.expiresAt < Date.now() || page.chatId !== chatId) {
         this.saidPages.delete(token);
-        await this.safeAnswer(cb.id, 'Лист устарел, вызови /medium_said заново');
+        await this.safeAnswer(cb.id, 'Кнопка устарела — вызови /medium_said заново');
         return;
       }
       await this.safeAnswer(cb.id, undefined);
@@ -1324,7 +1404,7 @@ export class MediumBot {
         await this.sendSaidBatch(chatId, page, result);
       } catch (err) {
         console.error(`[tg-bot] said-page упал: ${errText(err)}`);
-        await this.send({ chatId, text: '⚠️ Внутренняя ошибка, попробуй ещё раз.' });
+        await this.send({ chatId, text: 'Не получилось выполнить — попробуй ещё раз.' });
       }
       return;
     }
@@ -1407,7 +1487,7 @@ export class MediumBot {
     const idx = rebuildFtsFull(this.d.store, this.d.fts);
     await this.reply(
       ctx.chatId,
-      `♻️ FTS пересобран: ${idx.added} док. за ${(idx.ms / 1000).toFixed(1)} с, курсор msg_id=${idx.maxId}.`,
+      `♻️ Индекс пересобран: ${idx.added} сообщений за ${(idx.ms / 1000).toFixed(1)} с.`,
       ctx.replyTo,
     );
   }
@@ -1423,15 +1503,15 @@ export class MediumBot {
     const r = this.resolveOnce(authorName);
     if (r.kind === 'none') {
       const names = r.suggestions.map((s) => s.name).join(', ');
-      await this.reply(ctx.chatId, `Не нашёл «${authorName}».${names ? ` Ближайшие: ${names}.` : ''}`, ctx.replyTo);
+      await this.reply(ctx.chatId, `Не нашёл «${authorName}».${names ? ` Может, ты имел в виду: ${names}.` : ''}`, ctx.replyTo);
       return;
     }
     if (r.kind === 'ambiguous') {
       const names = r.options
         .slice(0, 8)
-        .map((o) => `• ${o.name} (${o.textMessages} сообщ.)`)
+        .map((o) => `• ${o.name} (${o.textMessages} сообщений)`)
         .join('\n');
-      await this.reply(ctx.chatId, `«${authorName}» неоднозначно, уточни имя:\n${names}`, ctx.replyTo);
+      await this.reply(ctx.chatId, `«${authorName}» — это несколько человек. Кто именно?\n${names}`, ctx.replyTo);
       return;
     }
     this.d.store.upsertAlias(nick, r.author.fromId);
@@ -1440,6 +1520,19 @@ export class MediumBot {
 
   /** /алиасскан <имя-автора> — найти частые слова из сообщений, где упоминается автор.
    *  Кандидаты в прозвища выводятся списком; не конфликтующие можно сохранить командой /алиас. */
+  private async cmdUnalias(args: string, ctx: CommandCtx): Promise<void> {
+    const alias = args.trim();
+    if (!alias) {
+      await this.reply(ctx.chatId, 'Формат: /unalias <алиас>', ctx.replyTo);
+      return;
+    }
+    if (!this.d.store.deleteAlias(alias)) {
+      await this.reply(ctx.chatId, `Алиас «${alias}» не найден.`, ctx.replyTo);
+      return;
+    }
+    await this.reply(ctx.chatId, `Алиас «${normalizeName(alias)}» удалён.`, ctx.replyTo);
+  }
+
   private async cmdAliasScan(args: string, ctx: CommandCtx): Promise<void> {
     const words = args.split(/\s+/).filter(Boolean);
     if (words.length === 0) {
@@ -1490,7 +1583,7 @@ export class MediumBot {
     const header = `🔎 Кандидаты в прозвища для ${author.name}:\n\n`;
     const footer = safe.length
       ? '\n\nСохранить: /alias <слово> <имя-автора>'
-      : '\n\nВсе найденные слова уже резолвятся в других авторов — добавлять осторожно.';
+      : '\n\nВсе найденные слова уже заняты другими авторами — добавлять осторожно.';
     await this.reply(ctx.chatId, header + lines + footer, ctx.replyTo);
   }
 
@@ -1498,14 +1591,17 @@ export class MediumBot {
     this.d.session.enabled = enabled;
     this.d.store.setState('enabled', enabled ? '1' : '0');
     if (!enabled) {
-      // рубильник гасит активный раунд ЛЮБОЙ игры в этом чате (и /игра, и /изобрази)
-      const round = this.rounds.get(ctx.chatId);
-      if (round && !round.finished) {
-        clearTimeout(round.timer);
-        this.rounds.delete(ctx.chatId);
-        await this.send({ chatId: ctx.chatId, text: '🛑 Раунд прерван владельцем' });
+      // Рубильник глобальный: гасим активные раунды ЛЮБОЙ игры во всех
+      // allow-list чатах, иначе /изобрази в соседнем чате продолжает жить.
+      for (const chatId of this.d.cfg.allowChats) {
+        const round = this.rounds.get(chatId);
+        if (round && !round.finished) {
+          clearTimeout(round.timer);
+          this.rounds.delete(chatId);
+          await this.send({ chatId, text: '🛑 Раунд прерван владельцем' });
+        }
+        this.improv.cancelActive(chatId);
       }
-      this.improv.cancelActive(ctx.chatId);
       // Кнопки не переживают рубильник: иначе said:/res: продолжают отдавать
       // данные и запускать игры после /off.
       this.pending.clear();
@@ -1518,14 +1614,31 @@ export class MediumBot {
     );
   }
 
+  private isIndexLagging(): boolean {
+    try {
+      return (
+        this.d.store.maxMessageId(BOT_CHAT_KEY, BOT_TOPIC_ID) > this.d.fts.get().getMaxIndexed()
+      );
+    } catch {
+      return false;
+    }
+  }
+
   private async cmdStat(ctx: CommandCtx): Promise<void> {
     const d = this.d;
     const uptimeSec = Math.round((Date.now() - d.session.startedAt) / 1000);
+    const cursor = d.fts.get().getMaxIndexed();
+    const maxMsg = d.store.maxMessageId(BOT_CHAT_KEY, BOT_TOPIC_ID);
+    const collect = d.store.getCollectState(BOT_CHAT_KEY, BOT_TOPIC_ID);
     const lines = [
       `Апдейтов за сессию: ${d.session.updatesSeen}`,
       `Очередь отправки: ${d.queue.size()}`,
       `Бот: ${d.session.enabled ? 'включён' : 'выключен'}`,
-      `FTS: ${d.fts.get().countDocs()} док., курсор msg_id=${d.fts.get().getMaxIndexed()}, файл ${(d.fts.get().fileSizeBytes() / 1024 / 1024).toFixed(1)} МБ`,
+      `Индекс: ${d.fts.get().countDocs()} сообщений, дошёл до ${cursor}, файл ${(d.fts.get().fileSizeBytes() / 1024 / 1024).toFixed(1)} МБ`,
+      cursor >= maxMsg ? 'Свежие сообщения: все в индексе' : `Свежие сообщения: ещё ${maxMsg - cursor} не в индексе`,
+      collect
+        ? `Сборщик: ${collect.completed ? 'полный проход завершён' : 'проход не завершён'}, дошёл до ${collect.maxMsgId}`
+        : 'Сборщик: состояние недоступно',
       `Алиасов: ${d.store.countAliases()}`,
       `Каталог авторов: ${d.directory.get().length}`,
       `Аптайм: ${Math.floor(uptimeSec / 60)} мин ${uptimeSec % 60} с`,
@@ -1611,12 +1724,15 @@ class AuthorDirectory {
   private builtAt = 0;
   private static readonly TTL_MS = 15 * 60_000;
 
-  constructor(private readonly store: BotStore) {}
+  constructor(
+    private readonly store: BotStore,
+    private readonly excludeFromIds: readonly string[] = [BOT_CHANNEL_FROM_ID],
+  ) {}
 
   get(): AuthorEntry[] {
     if (!this.entries || Date.now() - this.builtAt > AuthorDirectory.TTL_MS) {
       const t0 = Date.now();
-      this.entries = this.store.getAuthorDirectory(BOT_CHAT_KEY, BOT_TOPIC_ID, BOT_CHANNEL_FROM_ID);
+      this.entries = this.store.getAuthorDirectory(BOT_CHAT_KEY, BOT_TOPIC_ID, this.excludeFromIds);
       this.builtAt = Date.now();
       console.error(`[tg-bot] каталог авторов: ${this.entries.length} записей за ${Date.now() - t0} мс`);
     }
@@ -1690,7 +1806,11 @@ function rebuildFtsFull(store: BotStore, fts: FtsHolder): {
 // --- FTS-догон (батчи по 50k: коммит/курсор реже — полная сборка ~2× быстрее;
 // курсор переживает рестарт, незакоммиченный хвост пересобирается) ---
 
-export function catchUpFtsIndex(store: BotStore, fts: FtsStore): {
+export function catchUpFtsIndex(
+  store: BotStore,
+  fts: FtsStore,
+  excludeFromIds: readonly string[] = [],
+): {
   added: number;
   ms: number;
   maxId: number;
@@ -1706,7 +1826,11 @@ export function catchUpFtsIndex(store: BotStore, fts: FtsStore): {
     const rows = ahead;
     maxId = rows[rows.length - 1].msg_id;
     ahead = store.iterMessagesAfter(BOT_CHAT_KEY, BOT_TOPIC_ID, maxId, BATCH);
-    fts.indexRows(rows);
+    const indexable =
+      excludeFromIds.length > 0
+        ? rows.filter((r) => r.from_id === null || !excludeFromIds.includes(r.from_id))
+        : rows;
+    fts.indexRows(indexable);
     fts.setMaxIndexed(maxId);
     added += rows.length;
   }
@@ -1718,7 +1842,7 @@ export function catchUpFtsIndex(store: BotStore, fts: FtsStore): {
 export function formatDate(dateIso: string): string {
   const d = dateIso.slice(0, 10);
   const [y, m, day] = d.split('-');
-  if (!y || !m || !day) return dateIso;
+  if (!y || !m || !day) return 'дата неизвестна';
   return `${day}.${m}.${y}`;
 }
 
@@ -1783,13 +1907,30 @@ function stripSpiritMarker(text: string): string {
   return first.trimStart().startsWith('🎭') ? (nl < 0 ? '' : text.slice(nl + 1).trim()) : text;
 }
 
+/** Активная ссылка/@упоминание: Telegram авто-линкует, бот не должен это постить. */
+export function hasActiveLink(text: string): boolean {
+  return /https?:\/\/|www\.|t\.me\/|(?<![a-z0-9_])@[a-z0-9_]{3,}/i.test(text);
+}
+
+/** 1 день / 2 дня / 5 дней — для серии и рекорда. */
+export function daysWord(n: number): string {
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 === 1 && mod100 !== 11) return 'день';
+  if (mod10 >= 2 && mod10 <= 4 && !(mod100 >= 12 && mod100 <= 14)) return 'дня';
+  return 'дней';
+}
+
 export function truncate(s: string, max: number): string {
-  return s.length > max ? `${s.slice(0, max).trimEnd()}…` : s;
+  return truncateGraphemes(s, max);
 }
 
 /** Вопрос /игра: дата обязательна (реальная цитата), имя автора НЕ показываем. */
 export function formatGameQuestion(quote: { text: string; date_iso: string }): string {
-  return `🎯 Кто это сказал?\n\n[${formatDate(quote.date_iso)}] «${truncate(quote.text, 400)}»\n\n⏱ 90 секунд`;
+  return (
+    `🎯 Игра: кто это сказал?\n\n[${formatDate(quote.date_iso)}] «${truncate(quote.text, 400)}»\n\n` +
+    `⏱ На ответ ${Math.round(GAME_ROUND_MS / 1000)} секунд. Одна попытка на игрока.`
+  );
 }
 
 /**
@@ -1797,12 +1938,16 @@ export function formatGameQuestion(quote: { text: string; date_iso: string }): s
  * вес = textMessages, активные участники попадаются чаще, «молчуны» остаются в игре,
  * но редко. Известный (правильный) автор исключён фильтром выше по потоку.
  */
-export function weightedDistractors(pool: AuthorEntry[], k: number): AuthorEntry[] {
+export function weightedDistractors(
+  pool: AuthorEntry[],
+  k: number,
+  rng: () => number = Math.random,
+): AuthorEntry[] {
   const items = pool.map((e) => ({ e, w: Math.max(1, e.textMessages) }));
   const picked: AuthorEntry[] = [];
   while (picked.length < k && items.length > 0) {
     const total = items.reduce((s, it) => s + it.w, 0);
-    let r = Math.random() * total;
+    let r = rng() * total;
     let idx = 0;
     for (; idx < items.length; idx++) {
       r -= items[idx].w;

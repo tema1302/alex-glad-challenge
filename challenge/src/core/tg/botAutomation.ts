@@ -62,8 +62,8 @@ export interface BotAutomationDeps {
 const AUTO_USAGE = 'Формат: /авто <блог> on|off|status|run (блог — slug или id; список: /блоги)';
 const AUTO_ACTIONS = ['on', 'off', 'status', 'run'] as const;
 const POST_USAGE =
-  'Формат: /пост <блог> [publish] <тема> [| комментарий]\n' +
-  'publish — сразу отправить в TG; без него создаётся черновик. Список блогов: /блоги';
+  'Формат: /пост <блог> <тема> [| комментарий]\n' +
+  'Создаёт черновик; публикация — из веб-хаба. Список блогов: /блоги';
 const SCHEDULE_USAGE =
   'Формат: /отложить <блог> <ГГГГ-ММ-ДД> <ЧЧ:ММ> [draft] <тема> [| комментарий]\n' +
   'draft — оставить черновиком; без него пост опубликуется в канал блога. Список: /блоги';
@@ -165,6 +165,15 @@ export class BotAutomationCommands {
       publish = true;
       words.shift();
     }
+    if (publish) {
+      // Публикация из бота вышла бы за allow-list (канал блога/fallback TG_CHAT_ID).
+      await this.d.send(
+        chatId,
+        'Публикация из TG-бота выключена — собери пост и опубликуй из веб-хаба. Без publish создам черновик.',
+        replyTo,
+      );
+      return;
+    }
     const rest = words.join(' ').trim();
     const sep = rest.indexOf('|');
     const topic = (sep >= 0 ? rest.slice(0, sep) : rest).trim();
@@ -180,7 +189,7 @@ export class BotAutomationCommands {
       return;
     }
     if (!this.d.postTopic) {
-      await this.d.send(chatId, 'Автоматизация не сконфигурирована.', replyTo);
+      await this.d.send(chatId, 'Блоги не настроены — проверь доступ к базе блогов.', replyTo);
       return;
     }
 

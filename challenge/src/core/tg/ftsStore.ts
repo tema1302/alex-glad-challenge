@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { TgMessageRow } from './tgStore.js';
+import { normalizeFtsText } from './ftsText.js';
 
 const SCHEMA = `
 CREATE VIRTUAL TABLE IF NOT EXISTS fts_msg USING fts5(
@@ -86,6 +87,15 @@ export class FtsStore {
       .run(String(msgId));
   }
 
+  /** Удалить из индекса сообщения указанных авторов (свои реплики бота). */
+  deleteByFromIds(fromIds: readonly string[]): number {
+    if (fromIds.length === 0) return 0;
+    const stmt = this.db.prepare('DELETE FROM fts_msg WHERE from_id = ?');
+    let removed = 0;
+    for (const id of fromIds) removed += Number(stmt.run(id).changes);
+    return removed;
+  }
+
   countDocs(): number {
     const row = this.db.prepare('SELECT COUNT(*) AS n FROM fts_msg').get() as { n: number };
     return row.n;
@@ -97,7 +107,14 @@ export class FtsStore {
     this.db.exec('BEGIN');
     try {
       for (const r of rows) {
-        this.insertStmt.run(r.text, r.chat_id, r.topic_id, r.from_id, r.msg_id, r.date_iso);
+        this.insertStmt.run(
+          normalizeFtsText(r.text),
+          r.chat_id,
+          r.topic_id,
+          r.from_id,
+          r.msg_id,
+          r.date_iso,
+        );
       }
       this.db.exec('COMMIT');
     } catch (err) {

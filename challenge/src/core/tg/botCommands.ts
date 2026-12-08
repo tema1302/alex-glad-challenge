@@ -16,6 +16,7 @@ export const BOT_COMMANDS = [
   'reindex',
   'алиас',
   'алиасскан',
+  'unalias',
   'блоги',
   'авто',
   'пост',
@@ -73,6 +74,7 @@ export const BOT_COMMAND_DESCRIPTIONS = {
   reindex: 'Адм: дотянуть FTS-индекс',
   alias: 'Адм: алиасы ников (/алиас)',
   aliasscan: 'Адм: поиск прозвищ в базе (/алиасскан)',
+  unalias: 'Адм: удалить алиас',
   blogs: 'Адм: блоги и правила автоматизации (/блоги)',
   auto: 'Адм: /авто <блог> on|off|status|run',
   post: 'Адм: /пост <блог> [publish] <тема>',
@@ -119,8 +121,8 @@ export function extractInvocation(
   const trimmed = text.trim();
   if (trimmed.startsWith('/')) return parseCommand(trimmed, botUsername);
   if (!botUsername) return null;
+  if (!mentionsBot(trimmed, botUsername)) return null;
   const at = `@${botUsername.toLowerCase()}`;
-  if (!trimmed.toLowerCase().includes(at)) return null;
   const rest = trimmed.replaceAll(new RegExp(escapeRe(at), 'gi'), ' ').trim();
   if (!rest) return null;
   if (rest.startsWith('/')) return parseCommand(rest, botUsername);
@@ -128,6 +130,13 @@ export function extractInvocation(
   if (said) return { name: 'сказал', args: said[1].trim() };
   if (/как\s+бы/is.test(rest)) return { name: 'какбы', args: '' };
   return null;
+}
+
+/** Упоминание с границей: @MediumBotBot — не наш бот. */
+export function mentionsBot(text: string | null | undefined, botUsername?: string): boolean {
+  if (!text || !botUsername) return false;
+  const re = new RegExp(`(^|\\s)@${escapeRe(botUsername)}(?![\\p{L}\\p{N}_])`, 'iu');
+  return re.test(text);
 }
 
 function escapeRe(s: string): string {

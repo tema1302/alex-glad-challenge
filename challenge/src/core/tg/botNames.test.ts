@@ -21,10 +21,12 @@ function entry(fromId: string, name: string, textMessages: number): AuthorEntry 
   };
 }
 
-test('normalizeName: trim, lower, ё→е, пробелы', () => {
+test('normalizeName: trim, lower, ё→е, @ и пунктуация, пробелы', () => {
   assert.equal(normalizeName('  СеВенс  '), 'севенс');
   assert.equal(normalizeName('Ёж Ёлка'), 'еж елка');
   assert.equal(normalizeName('  a   b  '), 'a b');
+  assert.equal(normalizeName('@saveliy,'), 'saveliy');
+  assert.equal(normalizeName('Савелий!'), 'савелий');
 });
 
 test('resolveAuthor: точный алиас бьёт подстроку', () => {
@@ -42,13 +44,17 @@ test('resolveAuthor: подстрока латиницей, один автор 
   if (r.kind === 'ok') assert.equal(r.author.fromId, '1');
 });
 
-test('resolveAuthor: неоднозначное имя → варианты, отсортированы по объёму', () => {
+test('resolveAuthor: точное имя бьёт префиксы, префикс — ambiguous', () => {
   const entries = [entry('1', 'Вячеслав', 30), entry('2', 'krasnobeliy2 Вячеслав', 90), entry('3', 'Polygonchik', 80)];
-  const r = resolveAuthor('вячеслав', entries, new Map());
-  assert.equal(r.kind, 'ambiguous');
-  if (r.kind === 'ambiguous') {
-    assert.equal(r.options.length, 2);
-    assert.equal(r.options[0].fromId, '2');
+  const exact = resolveAuthor('вячеслав', entries, new Map());
+  assert.equal(exact.kind, 'ok', 'точное «Вячеслав» не уходит в ambiguous');
+  if (exact.kind === 'ok') assert.equal(exact.author.fromId, '1');
+
+  const prefix = resolveAuthor('вячес', entries, new Map());
+  assert.equal(prefix.kind, 'ambiguous');
+  if (prefix.kind === 'ambiguous') {
+    assert.equal(prefix.options.length, 2);
+    assert.equal(prefix.options[0].fromId, '2');
   }
 });
 
@@ -99,7 +105,7 @@ test('resolveGreedyName: амбигуальный первый токен → ж
   // Кейс ревью: «/сказал Вячеслав Назаренко парковка» — «вячеслав» амбигвален,
   // но «вячеслав назаренко» резолвится однозначно; кнопки не нужны.
   const entries = [
-    entry('1', 'Вячеслав', 40),
+    entry('1', 'Вячеслав Старый', 40),
     entry('2', 'krasnobeliy2 Вячеслав', 90),
     entry('3', 'Вячеслав Назаренко', 3),
   ];

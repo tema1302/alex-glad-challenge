@@ -77,18 +77,18 @@ test('computeNextNudgeAt: битая эпоха — напутствий нет'
   assert.ok(next >= 8.64e15);
 });
 
-test('toCapsText: верхний регистр и восклицания', () => {
-  assert.equal(toCapsText('с продом повнимательнее'), 'С ПРОДОМ ПОВНИМАТЕЛЬНЕЕ!!!');
-  assert.equal(toCapsText('переводи в ревью!'), 'ПЕРЕВОДИ В РЕВЬЮ!');
+test('toCapsText: без CAPS и восклицаний — публичное «повышение голоса» убрано', () => {
+  assert.equal(toCapsText('с продом повнимательнее'), 'с продом повнимательнее');
+  assert.equal(toCapsText('переводи в ревью!'), 'переводи в ревью!');
+  assert.doesNotMatch(toCapsText('тесты сами себя не прогонят'), /!!!/);
 });
 
-test('buildCapsMessage: капс + пинги, без пингов — только капс', () => {
+test('buildCapsMessage: не пингует реальных людей без запроса', () => {
   assert.equal(
     buildCapsMessage('с продом повнимательнее', ['sevens', 'temi4']),
-    'С ПРОДОМ ПОВНИМАТЕЛЬНЕЕ!!!\n@sevens @temi4',
+    'с продом повнимательнее',
   );
-  assert.equal(buildCapsMessage('переводи в ревью', []), 'ПЕРЕВОДИ В РЕВЬЮ!!!');
-  assert.equal(buildCapsMessage('переводи в ревью', ['']), 'ПЕРЕВОДИ В РЕВЬЮ!!!');
+  assert.doesNotMatch(buildCapsMessage('переводи в ревью', ['sevens']), /@sevens/);
 });
 
 test('parseMaximCommand: префиксные команды, аргументы, @суффикс', () => {
