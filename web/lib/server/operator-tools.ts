@@ -24,6 +24,7 @@ import {
 } from './challenge';
 import { getBlogDb } from './db';
 import { getBlogScheduleStore } from './blog-schedule-service';
+import { toPresetKey } from './blog-schedule-dto';
 import { getModelAllowlist } from './env';
 import {
   OPERATOR_TOOL_NAMES,
@@ -179,11 +180,6 @@ export function redactArgs(call: ParsedOperatorCall): Record<string, unknown> {
     }
   }
   return args;
-}
-
-// preset_key в БД — string|null; наружу только литеральный набор (runtime-сужение).
-function toPresetKey(v: string | null): 'temple-saturday' | 'temple-sunday' | null {
-  return v === 'temple-saturday' || v === 'temple-sunday' ? v : null;
 }
 
 /** DTO задачи (§3.3) для diff-карточки и schedule_get. */

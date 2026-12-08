@@ -69,7 +69,17 @@ export function getBlogScheduleRunner(): BlogScheduleRunner {
   return runner;
 }
 
-/** Прогон due-слотов; ошибки слотов уже изолированы внутри runner. */
+/**
+ * Прогон due-слотов; ошибки слотов уже изолированы внутри runner.
+ * Намеренно вне withDb (#356): тик длится минуты (LLM/TG), а withDb — глобальная
+ * внутрипроцессная очередь web-БД; обёртка заблокировала бы route/UI. Store
+ * синхронный и атомарный (BEGIN IMMEDIATE, UNIQUE(slot_key), lease 15 минут),
+ * поэтому очередь не нужна. In-flight прогон не отменяется: удаление/правка/
+ * выключение задачи применяются к следующим запускам, а уже начатый авто-прогон
+ * может завершиться (создать пост/черновик); manual-run всегда черновик. Runs
+ * остаются историей. Это известное поведение, отмена in-flight — отдельная
+ * задача; контракт запинен core-тестом blogScheduleRun.test.ts.
+ */
 export async function runDueSchedules(): Promise<void> {
   await getBlogScheduleRunner().runDue();
 }

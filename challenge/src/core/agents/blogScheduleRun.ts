@@ -87,6 +87,8 @@ export interface ScheduleRunOutcome {
   readonly kind: 'weekly' | 'oneoff';
   /** id недельного слота; для oneoff — 0. */
   readonly scheduleId: number;
+  /** id записи blog_schedule_runs/blog_one_off_runs текущей попытки. */
+  readonly runId: number;
   readonly oneOffId?: number;
   readonly blogId: number;
   readonly slotKey: string;
@@ -455,6 +457,7 @@ export function createBlogScheduleRunner(
         return {
           kind: 'weekly',
           scheduleId: task.id,
+          runId,
           blogId: slot.blogId,
           slotKey: slot.slotKey,
           status: 'error',
@@ -465,6 +468,7 @@ export function createBlogScheduleRunner(
       return {
         kind: 'weekly',
         scheduleId: task.id,
+        runId,
         blogId: slot.blogId,
         slotKey: slot.slotKey,
         status: 'success',
@@ -477,6 +481,7 @@ export function createBlogScheduleRunner(
       return {
         kind: 'weekly',
         scheduleId: task.id,
+        runId,
         blogId: slot.blogId,
         slotKey: slot.slotKey,
         status: 'error',
@@ -523,6 +528,7 @@ export function createBlogScheduleRunner(
         return {
           kind: 'weekly',
           scheduleId: slot.schedule.id,
+          runId,
           blogId: slot.blogId,
           slotKey: slot.slotKey,
           status: 'error',
@@ -533,6 +539,7 @@ export function createBlogScheduleRunner(
       return {
         kind: 'weekly',
         scheduleId: slot.schedule.id,
+        runId,
         blogId: slot.blogId,
         slotKey: slot.slotKey,
         status: 'success',
@@ -545,6 +552,7 @@ export function createBlogScheduleRunner(
       return {
         kind: 'weekly',
         scheduleId: slot.schedule.id,
+        runId,
         blogId: slot.blogId,
         slotKey: slot.slotKey,
         status: 'error',
@@ -597,6 +605,7 @@ export function createBlogScheduleRunner(
         return {
           kind: 'oneoff',
           scheduleId: 0,
+          runId,
           oneOffId: slot.oneOff.id,
           blogId: slot.blogId,
           slotKey: slot.slotKey,
@@ -608,6 +617,7 @@ export function createBlogScheduleRunner(
       return {
         kind: 'oneoff',
         scheduleId: 0,
+        runId,
         oneOffId: slot.oneOff.id,
         blogId: slot.blogId,
         slotKey: slot.slotKey,
@@ -621,6 +631,7 @@ export function createBlogScheduleRunner(
       return {
         kind: 'oneoff',
         scheduleId: 0,
+        runId,
         oneOffId: slot.oneOff.id,
         blogId: slot.blogId,
         slotKey: slot.slotKey,
@@ -657,6 +668,7 @@ export function createBlogScheduleRunner(
         return {
           kind: 'oneoff',
           scheduleId: 0,
+          runId,
           oneOffId: slot.oneOff.id,
           blogId: slot.blogId,
           slotKey: slot.slotKey,
@@ -668,6 +680,7 @@ export function createBlogScheduleRunner(
       return {
         kind: 'oneoff',
         scheduleId: 0,
+        runId,
         oneOffId: slot.oneOff.id,
         blogId: slot.blogId,
         slotKey: slot.slotKey,
@@ -681,6 +694,7 @@ export function createBlogScheduleRunner(
       return {
         kind: 'oneoff',
         scheduleId: 0,
+        runId,
         oneOffId: slot.oneOff.id,
         blogId: slot.blogId,
         slotKey: slot.slotKey,
@@ -711,6 +725,7 @@ export function createBlogScheduleRunner(
       return {
         kind: 'oneoff',
         scheduleId: 0,
+        runId,
         oneOffId: slot.oneOff.id,
         blogId: slot.blogId,
         slotKey: slot.slotKey,
@@ -749,6 +764,7 @@ export function createBlogScheduleRunner(
           out.push({
             kind: 'weekly',
             scheduleId: slot.schedule.id,
+            runId,
             blogId: slot.blogId,
             slotKey: slot.slotKey,
             status: 'error',

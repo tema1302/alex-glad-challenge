@@ -34,8 +34,9 @@ export async function register(): Promise<void> {
       runDue: async () => {
         const errors: string[] = [];
         try {
-          // Не оборачиваем весь прогон в withDb: внутри publishToTelegram
-          // снова вызывает withDb, очередь нереентрантна — был бы deadlock.
+          // Не оборачиваем весь прогон в withDb: withDb реентрантен (ALS), но
+          // обёртка держала бы единственную web-очередь на минуты LLM/TG
+          // (head-of-line blocking). Поэтому оба источника идут вне withDb.
           await getAutomation().runDue();
         } catch (e: unknown) {
           errors.push(`automation: ${e instanceof Error ? e.message : String(e)}`);

@@ -11,90 +11,15 @@ import { NextRequest } from 'next/server';
 
 import { requireApiAuth } from '../../../../../lib/auth';
 import { blogScheduleSchema, blogScheduleTaskCreateSchema } from '../../../../../lib/shared/forms';
+import { toScheduleTaskDto } from '../../../../../lib/server/blog-schedule-dto';
 import { getBlogScheduleStore } from '../../../../../lib/server/blog-schedule-service';
-import {
-  autoPublishFromColumn,
-  ScheduleConflictError,
-  ScheduleNotFoundError,
-} from '../../../../../lib/server/challenge';
 import { getBlogDb, withDb } from '../../../../../lib/server/db';
 import { getModelAllowlist, isBlogTasksV2Enabled } from '../../../../../lib/server/env';
 import { jsonError, jsonOk } from '../../../../../lib/server/http';
-import { safeMessage } from '../../../../../lib/server/safe-message';
-import { humanizeBlogError } from '../../../../../lib/shared/blog-errors';
+import { scheduleRouteError } from '../../../../../lib/server/schedule-route-error';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-
-interface BlogScheduleTaskDto {
-  id: number;
-  title: string;
-  instructions: string;
-  model: string | null;
-  presetKey: 'temple-saturday' | 'temple-sunday' | null;
-  dayOfWeek: number;
-  timeLocal: string;
-  timezone: string;
-  topic: string;
-  variants: number;
-  /** null = наследовать automation_rules.auto_publish. */
-  autoPublish: boolean | null;
-  /** human | short | reflection; null = автоматический порядок. */
-  angle: string | null;
-  enabled: boolean;
-  createdAt: string;
-  updatedAt: string;
-}
-
-// preset_key в БД — string|null; наружу только литеральный набор (runtime-сужение).
-function toPresetKey(v: string | null): 'temple-saturday' | 'temple-sunday' | null {
-  return v === 'temple-saturday' || v === 'temple-sunday' ? v : null;
-}
-
-function toDto(r: {
-  id: number;
-  day_of_week: number;
-  time_local: string;
-  timezone: string;
-  topic: string;
-  title: string;
-  instructions: string;
-  model: string | null;
-  preset_key: string | null;
-  variants: number;
-  auto_publish: number;
-  angle: string | null;
-  enabled: number;
-  created_at: string;
-  updated_at: string;
-}): BlogScheduleTaskDto {
-  return {
-    id: r.id,
-    title: r.title,
-    instructions: r.instructions,
-    model: r.model,
-    presetKey: toPresetKey(r.preset_key),
-    dayOfWeek: r.day_of_week,
-    timeLocal: r.time_local,
-    timezone: r.timezone,
-    topic: r.topic,
-    variants: r.variants,
-    autoPublish: autoPublishFromColumn(r.auto_publish),
-    angle: r.angle ?? null,
-    enabled: r.enabled === 1,
-    createdAt: r.created_at,
-    updatedAt: r.updated_at,
-  };
-}
-
-// Типизированные ошибки core → коды контракта (§3.4): конфликт 409, not-found 404,
-// RangeError/zod и прочее → 400 (humanize — как в main). Наружу — safeMessage.
-function scheduleError(e: unknown): Response {
-  const message = safeMessage(e instanceof Error ? e.message : 'schedule request failed');
-  if (e instanceof ScheduleConflictError) return jsonError(message, 409);
-  if (e instanceof ScheduleNotFoundError) return jsonError(message, 404);
-  return jsonError(humanizeBlogError(message), 400);
-}
 
 export async function GET(
   req: NextRequest,
@@ -110,7 +35,7 @@ export async function GET(
     const store = getBlogScheduleStore();
     return {
       blog: { id: blog.id, slug: blog.slug, name: blog.name },
-      schedules: store.list(blog.id).map(toDto),
+      schedules: store.list(blog.id).map(toScheduleTaskDto),
       runs: store.listRuns(10, blog.id).map((r) => ({
         id: r.id,
         scheduleId: r.schedule_id,
@@ -153,9 +78,9 @@ export async function POST(
       return getBlogScheduleStore().createSchedule(blog.id, input);
     });
     if (!row) return jsonError('not found', 404);
-    return jsonOk({ schedule: toDto(row) }, 201);
+    return jsonOk({ schedule: toScheduleTaskDto(row) }, 201);
   } catch (e) {
-    return scheduleError(e);
+    return scheduleRouteError(e);
   }
 }
 
@@ -190,8 +115,8 @@ export async function PUT(
       return getBlogScheduleStore().replaceForBlog(blog.id, entries);
     });
     if (!rows) return jsonError('not found', 404);
-    return jsonOk({ schedules: rows.map(toDto) });
+    return jsonOk({ schedules: rows.map(toScheduleTaskDto) });
   } catch (e) {
-    return scheduleError(e);
+    return scheduleRouteError(e);
   }
 }

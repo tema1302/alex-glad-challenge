@@ -108,19 +108,6 @@ const ROW = {
   updated_at: '2026-10-01 10:00:00',
 };
 
-const MANUAL_RUN = {
-  id: 42,
-  schedule_id: 3,
-  blog_id: 7,
-  slot_key: 'manual:3:1765000000000',
-  status: 'success',
-  attempts: 1,
-  post_id: 55,
-  message: 'Создано вариантов: 1 (черновики)',
-  started_at: '2026-12-07T07:00:00.000Z',
-  finished_at: '2026-12-07T07:00:02.000Z',
-};
-
 beforeEach(() => {
   mocks.getBlogBySlug.mockReset().mockReturnValue(BLOG);
   mocks.list.mockReset().mockReturnValue([ROW]);
@@ -217,6 +204,7 @@ beforeEach(() => {
   mocks.runNow.mockReset().mockResolvedValue({
     kind: 'weekly',
     scheduleId: 3,
+    runId: 42,
     blogId: 7,
     slotKey: 'manual:3:1765000000000',
     status: 'success',
@@ -797,11 +785,12 @@ describe('/api/blogs/[slug]/schedule/[id]/run', () => {
   });
 
   it('run → 202 {ok, runId, status, postId, message}; publish не вызван (черновик)', async () => {
-    mocks.listRuns.mockReturnValue([MANUAL_RUN]);
     const res = await RUN(req('POST', {}, true, PATH), idCtx());
     expect(res.status).toBe(202);
     expect(mocks.runNow).toHaveBeenCalledWith(7, 3);
     expect(mocks.publishToTelegram).not.toHaveBeenCalled();
+    // #357: route больше не ищет run в истории — runId приходит из outcome.
+    expect(mocks.listRuns).not.toHaveBeenCalled();
     await expect(res.json()).resolves.toMatchObject({
       ok: true,
       runId: 42,
@@ -812,7 +801,6 @@ describe('/api/blogs/[slug]/schedule/[id]/run', () => {
   });
 
   it('run без тела (пустой body) → 202', async () => {
-    mocks.listRuns.mockReturnValue([MANUAL_RUN]);
     const res = await RUN(req('POST', undefined, true, PATH), idCtx());
     expect(res.status).toBe(202);
   });
@@ -827,18 +815,19 @@ describe('/api/blogs/[slug]/schedule/[id]/run', () => {
     mocks.runNow.mockResolvedValue({
       kind: 'weekly',
       scheduleId: 3,
+      runId: 43,
       blogId: 7,
       slotKey: 'manual:3:1765000000000',
       status: 'error',
       postId: null,
       message: 'Календарь не утверждён (fail-closed)',
     });
-    mocks.listRuns.mockReturnValue([{ ...MANUAL_RUN, status: 'error', post_id: null }]);
     const res = await RUN(req('POST', {}, true, PATH), idCtx());
     expect(res.status).toBe(202);
+    expect(mocks.listRuns).not.toHaveBeenCalled();
     await expect(res.json()).resolves.toMatchObject({
       ok: true,
-      runId: 42,
+      runId: 43,
       status: 'error',
       postId: null,
     });

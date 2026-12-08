@@ -176,9 +176,15 @@ describe('instrumentation register', () => {
         | { runDue: () => Promise<unknown> }
         | undefined;
       expect(typeof ctorOpts?.runDue).toBe('function');
+      // #356: тик расписания не обёрнут в withDb — очередь держит только
+      // retention ниже; LLM/TG-прогон не должен блокировать web-БД.
+      mocks.runDueSchedules.mockImplementation(async () => {
+        expect(mocks.withDb).not.toHaveBeenCalled();
+      });
       await ctorOpts?.runDue();
-      // automation.runDue идёт без withDb (иначе deadlock с publish),
-      // withDb остаётся только у retention.
+      // automation.runDue и schedule.runDue — вне withDb: withDb реентрантен
+      // (ALS), но обёртка держала бы web-очередь на минуты LLM/TG; withDb
+      // остаётся только у retention.
       expect(mocks.withDb).toHaveBeenCalledTimes(1);
       expect(runDue).toHaveBeenCalledTimes(1);
       expect(mocks.runDueSchedules).toHaveBeenCalledTimes(1);

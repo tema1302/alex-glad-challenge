@@ -236,6 +236,10 @@ test('scheduleRun: создаёт варианты по теме без авто
     assert.equal(first.length, 1);
     assert.equal(first[0].status, 'success');
     assert.notEqual(first[0].postId, null);
+    // #357: outcome несёт id run-записи; история согласована с исходом.
+    assert.ok(first[0].runId > 0);
+    assert.equal(store.getRun(first[0].runId)?.status, 'success');
+    assert.equal(store.getRun(first[0].runId)?.post_id, first[0].postId);
 
     const posts = db.recentPosts(10, blog.id);
     assert.equal(posts.length, 2);
@@ -570,6 +574,8 @@ test('scheduleRun: разовый пост публикуется по дате 
     assert.equal(outcomes[0].kind, 'oneoff');
     assert.equal(outcomes[0].status, 'success');
     assert.equal(outcomes[0].oneOffId, 1);
+    assert.ok(outcomes[0].runId > 0);
+    assert.equal(store.getOneOffRun(outcomes[0].runId)?.status, 'success');
     assert.equal(calls.length, 1);
     assert.equal(db.recentPosts(10, blog.id)[0].topic, 'Рождество');
     assert.deepEqual(await runner.runDue(), [], 'разовый пост не повторяется');
@@ -1208,6 +1214,8 @@ test('scheduleRun: отказ календаря (pending/битый/вне cove
       const [outcome] = await runner.runDue();
       assert.equal(outcome.status, 'error', reason);
       assert.equal(outcome.postId, null, reason);
+      assert.ok(outcome.runId > 0, reason);
+      assert.equal(s.store.getRun(outcome.runId)?.status, 'error', reason);
       assert.equal(calls.length, 0, `генерация не вызывалась (${reason})`);
       assert.equal(s.db.recentPosts(10, s.blog.id).length, 0, reason);
       assert.equal(publishCalls, 0, reason);
@@ -1575,6 +1583,8 @@ test('scheduleRun: runNow — manual slot_key, черновик при override=
     const manual = await runner.runNow(s.blog.id, task.id);
     assert.equal(manual.status, 'success');
     assert.equal(manual.slotKey, `manual:${task.id}:${s.now.getTime()}`);
+    assert.ok(manual.runId > 0);
+    assert.equal(s.store.getRun(manual.runId)?.slot_key, manual.slotKey);
     assert.notEqual(manual.postId, null);
     assert.equal(publishCalls, 0, 'forceDraft: publish не вызывается никогда');
     assert.equal(s.db.recentPosts(10, s.blog.id).length, 1);
@@ -1916,6 +1926,65 @@ test('scheduleRun: options-объект runSlot не теряет forceDraft (ta
     assert.equal(manual.status, 'success');
     assert.equal(publishCalls, 0, 'forceDraft из options-объекта дошёл до publish-предиката');
     assert.match(manual.message, /черновики/);
+  } finally {
+    cleanup(s);
+  }
+});
+
+// --- #356: web-мутация между claim и finish ---
+
+test('scheduleRun: delete задачи во время LLM не рвёт прогон; run и пост остаются историей (#356)', async () => {
+  const s = setup();
+  try {
+    s.store.replaceForBlog(s.blog.id, [
+      { dayOfWeek: 6, timeLocal: '10:00', topic: 'Праздник', variants: 1 },
+    ]);
+    const task = s.store.list(s.blog.id)[0];
+
+    // Deferred-гейт: LLM-вызов ждёт, пока тест не выполнит web-мутацию.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered!: () => void;
+    const enteredP = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const client = fakeClient();
+    client.chat = async () => {
+      entered();
+      await gate;
+      return 'Текст после удаления';
+    };
+
+    const runner = createBlogScheduleRunner({
+      blogDb: s.db,
+      store: s.store,
+      client,
+      getRule: () => null,
+      now: () => s.now,
+    });
+
+    const runP = runner.runNow(s.blog.id, task.id);
+    await enteredP;
+
+    // web-мутация между claim и finish: удаление задачи (runs не каскадятся).
+    // Прогон не отменяется, run-запись и пост остаются историей; следующий тик
+    // не находит удалённый слот.
+    assert.equal(s.store.deleteSchedule(s.blog.id, task.id), true);
+    release();
+
+    const outcome = await runP;
+    assert.equal(outcome.status, 'success');
+    assert.ok(outcome.runId > 0);
+    const run = s.store.getRun(outcome.runId);
+    assert.ok(run, 'run-запись существует после удаления задачи');
+    assert.equal(run?.status, 'success');
+    assert.equal(run?.schedule_id, task.id);
+    assert.notEqual(outcome.postId, null, 'сгенерированный пост сохранён');
+    assert.equal(s.db.recentPosts(10, s.blog.id).length, 1);
+    assert.equal(s.store.list(s.blog.id).length, 0, 'задача удалена');
+    assert.deepEqual(await runner.runDue(), [], 'следующий тик — no-op');
   } finally {
     cleanup(s);
   }

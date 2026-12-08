@@ -10,19 +10,16 @@ import { NextRequest } from 'next/server';
 
 import { requireApiAuth } from '../../../../../../../lib/auth';
 import { blogScheduleRunSchema } from '../../../../../../../lib/shared/forms';
+import { parseScheduleId } from '../../../../../../../lib/shared/schedule';
 import {
   getBlogScheduleRunner,
   getBlogScheduleStore,
 } from '../../../../../../../lib/server/blog-schedule-service';
-import {
-  ScheduleConflictError,
-  ScheduleNotFoundError,
-} from '../../../../../../../lib/server/challenge';
 import { getBlogDb, withDb } from '../../../../../../../lib/server/db';
 import { isBlogTasksV2Enabled } from '../../../../../../../lib/server/env';
 import { jsonError, jsonOk } from '../../../../../../../lib/server/http';
 import { safeMessage } from '../../../../../../../lib/server/safe-message';
-import { humanizeBlogError } from '../../../../../../../lib/shared/blog-errors';
+import { scheduleRouteError } from '../../../../../../../lib/server/schedule-route-error';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -34,20 +31,6 @@ type RunPrecheck =
   | { kind: 'no-task' }
   | { kind: 'disabled' };
 
-// Типизированные ошибки core → коды контракта (§3.4): конфликт 409 (в т.ч. claim),
-// not-found 404, RangeError и прочее → 400 (humanize — как в main). Наружу — safeMessage.
-function scheduleError(e: unknown): Response {
-  const message = safeMessage(e instanceof Error ? e.message : 'schedule run failed');
-  if (e instanceof ScheduleConflictError) return jsonError(message, 409);
-  if (e instanceof ScheduleNotFoundError) return jsonError(message, 404);
-  return jsonError(humanizeBlogError(message), 400);
-}
-
-function parseId(raw: string): number | null {
-  const id = Number(raw);
-  return Number.isInteger(id) && id > 0 ? id : null;
-}
-
 export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ slug: string; id: string }> },
@@ -57,7 +40,7 @@ export async function POST(
   if (!isBlogTasksV2Enabled()) return jsonError('Задачи v2 выключены (BLOG_TASKS_V2=0)', 503);
 
   const { slug, id: idRaw } = await params;
-  const id = parseId(idRaw);
+  const id = parseScheduleId(idRaw);
   if (id === null) return jsonError('invalid schedule id', 400);
 
   const parsed = blogScheduleRunSchema.safeParse(await req.json().catch(() => ({})));
@@ -87,19 +70,9 @@ export async function POST(
   try {
     const outcome = await getBlogScheduleRunner().runNow(pre.blogId, id);
 
-    // runId: замороженный ScheduleRunOutcome не содержит id запуска — резолвим
-    // свежий manual-run по слот-ключу `manual:<scheduleId>:<epochMs>` (listRuns
-    // отсортирован id DESC; первый совпавший — текущий прогон).
-    const runId = await withDb(() => {
-      const run = getBlogScheduleStore()
-        .listRuns(50, pre.blogId)
-        .find((r) => r.schedule_id === id && r.slot_key.startsWith('manual:'));
-      return run?.id ?? null;
-    });
-
     return jsonOk(
       {
-        runId,
+        runId: outcome.runId,
         status: outcome.status,
         postId: outcome.postId,
         message: safeMessage(outcome.message),
@@ -107,6 +80,6 @@ export async function POST(
       202,
     );
   } catch (e) {
-    return scheduleError(e);
+    return scheduleRouteError(e, 'schedule run failed');
   }
 }
