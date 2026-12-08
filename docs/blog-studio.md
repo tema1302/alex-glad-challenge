@@ -147,15 +147,26 @@ camelCase `BlogDto`; `sources` всегда массив, `counts` — стат�
 - «Блоги» — хаб со сводкой, готовностью и созданием; архивные блоги видны и
   возвращаются из карточки.
 - Внутри блога: «Промпты агентов» (все 7), «Настройки» (общие поля + архив),
-  «Расписание» (слоты, `autoPublishMode`, угол, разовые посты и история).
+  «Расписание»: v2-карточки задач и диалог задачи, ниже — legacy-редактор слотов.
+- Карточка/диалог задачи (при `features.tasksV2=true`) правят через
+  `PATCH /api/blogs/[slug]/schedule/[id]` title/instructions/model/enabled/
+  autoPublish (tri-state), день/время/timezone и `variants`; уходят только
+  изменённые ключи (`SchedulePatchJson`, явный JSON null). `presetKey` —
+  read-only бейдж, у preset-задачи `variants=1` (verbatim).
+- Legacy PUT (`/schedule` целиком, `autoPublishMode: inherit|draft|publish`,
+  `angle: ""` = auto, topic) сохранён для `tasksV2=false` и для
+  angle/topic/legacy-слотов. У задач с v2-содержимым (`presetKey`/title/
+  instructions/model) в legacy-редакторе disabled день, время, autoPublish и
+  enabled — их меняют в карточке задачи.
 - «Scout» — те же переключатели X, handles и refresh; «Агенты-источники»
   открывают диалог с кандидатами и ошибками по каждому агенту.
 - Статусы истории — русские: `success → готово`, `error → ошибка`,
   `running → выполняется`, `missed → пропущен`; неизвестный статус нейтрален.
-- PATCH отправляет только изменённые ключи; `prompt: null` уходит явным JSON null.
+- PATCH настроек блога отправляет только изменённые ключи; `prompt: null` уходит
+  явным JSON null.
 - Android-клиент совместим с новыми полями (ignoreUnknownKeys). Для сброса
-  слота в «как у блога» используется `autoPublishMode: inherit` (JSON null при
-  `explicitNulls=false` не отправляется), для auto-угла — `angle: ""`.
+  legacy-слота в «как у блога» используется `autoPublishMode: inherit` (JSON null
+  при `explicitNulls=false` не отправляется), для auto-угла — `angle: ""`.
 
 ### Telegram
 
@@ -194,8 +205,9 @@ Core защищает инварианты сам: `title` > 50 и `instructions
 
 - `PATCH /api/blogs/[slug]/schedule/[id]` — точечное обновление по стабильному
   `id`. Новый UI (карточки задач) обязан использовать PATCH.
-- `PUT /api/blogs/[slug]/schedule` с `{entries:[…]}` — legacy-замена для Android
-  и старого web-редактора. Это **preserve-by-slot**: matching только по
+- `PUT /api/blogs/[slug]/schedule` с `{entries:[…]}` — legacy-замена для
+  fallback-режима (`tasksV2=false`), angle/topic/legacy-слотов Android и старого
+  web-редактора. Это **preserve-by-slot**: matching только по
   `(day_of_week, time_local)`, клиентскому `id` не доверяем; совпавшие строки
   обновляются in-place (`id`/`created_at` сохраняются), отсутствующие в entries
   удаляются, новые вставляются. Дубли во входе — 400 до записи.
@@ -215,9 +227,10 @@ Tri-state новых полей (PUT и PATCH):
 поэтому смена `dayOfWeek`/`timeLocal` существующей задачи через PUT — это новый
 слот: старая строка удаляется, новая создаётся с дефолтами, и тексты
 preset-задачи (`title`/`instructions`) теряются. Это неустранимо в slot-match.
-Новый UI обязан PATCH; Android в этой фиче не менялся (паритет — отдельная
-задача). PUT не воскрешает удалённые preset-строки: полная замена остаётся
-полной заменой (защита от воскрешения — только в seed).
+Новый UI (web и Android) правит через PATCH по id; старый путь PUT остаётся
+только fallback для `tasksV2=false` и angle/topic/legacy-слотов. PUT не
+воскрешает удалённые preset-строки: полная замена остаётся полной заменой
+(защита от воскрешения — только в seed).
 
 ### Эндпоинты и коды
 
@@ -495,6 +508,14 @@ Production-файл календаря — placeholder (`reviewedBy="pending"`, 
 - `runNow` web и TG-бота защищён DB-арендой `automation_leases` (15 минут):
   второй процесс получает `skipped` без второго поста; после падения stale
   аренда перехватывается, зависшая run-запись закрывается `error`.
+- Тик расписания идёт вне `withDb` (#356): `withDb` — внутрипроцессная очередь
+  web-БД, а не кросс-процессный lock; обёртка держала бы её на минуты LLM/TG
+  (head-of-line). Корректность держат SQLite-транзакции (`BEGIN IMMEDIATE`),
+  `UNIQUE(slot_key)` и 15-минутный lease. Удаление/правка/выключение задачи
+  применяются к следующим запускам; уже начатый авто-прогон не отменяется и
+  может завершиться (создать пост/черновик), manual-run всегда черновик. Runs
+  остаются историей. Это известное поведение, отмена in-flight — отдельная
+  задача; контракт запинен core-тестом `blogScheduleRun.test.ts`.
 - Retention: runs расписания/one-off error+missed/автоматизации — 90 дней,
   outbox — 180 дней с сохранением последней записи поста, error-claims — 180
   дней. `ok`-claims и ambiguous-tombstone не удаляются: это ledger

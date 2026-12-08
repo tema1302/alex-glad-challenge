@@ -5,6 +5,54 @@
 
 ---
 
+## Church tasks v2 — follow-up: DTO/runId, Android-паритет, guarded-календарь (2026-12-08)
+**Ветка:** `feat/church-tasks-wp` (W1 — #356/#357, W2 — Android A+, W3 — #353)
+
+**Что сделано:**
+- #356 — контракт конкурентности расписания: тик `runDueSchedules` намеренно
+  вне `withDb` (это внутрипроцессная очередь web-БД, обёртка держала бы её на
+  минуты LLM/TG); корректность держат SQLite `BEGIN IMMEDIATE`,
+  `UNIQUE(slot_key)` и 15-минутный lease. Устаревший комментарий про deadlock
+  заменён (withDb реентрантен через ALS); поведение запинено тестами: тик
+  расписания не вызывает `withDb`, а core-тест удаляет задачу между claim и
+  finish. In-flight авто-прогон не отменяется (может завершиться постом/
+  черновиком), manual-run всегда черновик — известное поведение, отмена
+  in-flight остаётся отдельной задачей.
+- #357 — общий DTO расписания: типы в `web/lib/shared/schedule.ts`, чистый
+  маппер `web/lib/server/blog-schedule-dto.ts` (`server-only`, без БД/сервисов),
+  общая граничная ошибка `web/lib/server/schedule-route-error.ts`; routes и
+  operator переиспользуют маппер. `ScheduleRunOutcome.runId` стал обязательным
+  (14 конструкторов), run-route больше не ищет свежий manual-run эвристикой
+  `listRuns(50)` — `runId` приходит из outcome; HTTP-ответ `202 {runId,…}` не
+  изменился.
+- Android A+ — v2-карточки и диалог задачи: title/instructions/model/enabled/
+  autoPublish (tri-state), день/время/timezone и variants через PATCH по id;
+  `presetKey` read-only, у preset-задачи `variants=1`; changed-only JSON с
+  явным null (`SchedulePatchJson`). Legacy PUT с `autoPublishMode`/углом
+  сохранён для `tasksV2=false` и angle/topic/legacy-слотов; у задач с
+  v2-содержимым в legacy-редакторе disabled день/время/autoPublish/enabled.
+- #353 — guarded production-тест церковного календаря: pending → placeholder +
+  `lookup()` с `reason=pending`; approved → coverage, пресетные Сб/Вс, weekday
+  и ключевые даты (approved-ветка — на синтетическом календаре).
+  Production-данные остаются `pending`, генератор/данные — после решения
+  владельца.
+
+**Коды:** HTTP-контракт не менялся: schedule GET — 200/401/404; POST —
+201/400/401/404/409/503; PATCH — 200/400/401/404/409/503; DELETE — 200/401/404/503;
+run — 202/400/401/404/409/503 (ошибка генерации — 202 + `status:"error"`);
+PUT — 200/400/401/404. Внутренний контракт: `ScheduleRunOutcome` + обязательный
+`runId`.
+
+**Риски:** #356 — in-flight авто-прогон не отменяется (пост/черновик может
+появиться после удаления/правки); отмена — отдельная задача. #353 — production-
+календарь `pending`, поэтому храмовые preset-прогоны fail-closed (видимый error
+без поста). Android `CredentialsStoreTest` — pre-existing environment failure,
+вне scope.
+
+**Не входит:** WP-4 (optional) — не делался, остаётся в Next.
+
+---
+
 ## Храмовый блог: регулярные задачи v2 + чат-оператор (2026-12-07)
 **Ветка:** `feat/redteam-partner1-qwen25` (Wave 1 `e118e7c` — #346/#347/#348,
 Wave 2 `434a0d5` — #349/#350/#351; docs Wave 3 — #352)
